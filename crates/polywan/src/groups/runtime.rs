@@ -89,6 +89,14 @@ impl GroupSpec {
         self.unit().is_some_and(|u| u.ends_with(".service"))
     }
 
+    /// The launcher group's name (FR-GRP-3).
+    pub fn launcher(&self) -> Option<&str> {
+        match &self.key {
+            GroupKey::Launcher(n) => Some(n),
+            _ => None,
+        }
+    }
+
     fn value(&self) -> FieldValue {
         FieldValue::group(self.number)
     }
@@ -296,6 +304,13 @@ struct Attachment {
     since: String,
 }
 
+impl Attachment {
+    /// A launcher group's attachment (FR-GRP-3).
+    fn launch(&self) -> bool {
+        matches!(self.key, GroupKey::Launcher(_))
+    }
+}
+
 /// One attachment in the record file (D9).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordEntry {
@@ -438,13 +453,55 @@ pub trait Kernel: Send + 'static {
     fn remove(&mut self, pin: &Path) -> io::Result<()>;
     fn write_record(&mut self, record: &Record) -> Result<(), String>;
     fn read_record(&mut self) -> Option<Record>;
+    /// Attaches PolyWAN's program for `value` to `cg` and holds the link
+    /// unpinned (a launch's order: attach, record, pin; design note 15
+    /// D5); returns the control group's full ID as the link reports it,
+    /// checked to designate `cg`.
+    fn attach_held(&mut self, value: FieldValue, cg: &Opened) -> Result<u64, AttachError>;
+    /// Pins the held link as `group`'s for `cgroup_id`; on a failure the
+    /// link is dropped, which detaches it.
+    fn pin_held(&mut self, group: Number, cgroup_id: u64) -> Result<PathBuf, AttachError>;
+    /// Drops the held link, which detaches it.
+    fn drop_held(&mut self);
+    /// The paths of the control groups with these IDs (D5's walk).
+    fn find(&mut self, ids: &BTreeSet<u64>) -> Result<BTreeMap<u64, String>, String>;
+    /// PolyWAN's own control group.
+    fn own_cgroup(&mut self) -> Option<String>;
+    /// Watches the directory `dir` for its sub-directories' removal (D6);
+    /// returns the watch descriptor (the same for the same directory).
+    fn watch(&mut self, dir: &Opened) -> io::Result<i32>;
+    fn unwatch(&mut self, wd: i32);
+    /// The watcher's events; `None` when it cannot be created.
+    fn events(&mut self) -> Option<WatchStream>;
 }
+
+/// An event of the launch scopes' watcher (D6), by watch descriptor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WatchEvent {
+    /// A sub-directory named `name` of the watched directory was removed.
+    Deleted { wd: i32, name: String },
+    /// The watch ended (its directory removed).
+    Ignored(i32),
+    /// Events were lost.
+    Overflow,
+    /// The watcher cannot be read any more.
+    Failed(String),
+}
+
+pub type WatchStream = std::pin::Pin<Box<dyn futures_util::Stream<Item = WatchEvent> + Send>>;
+
+/// The walk for unrecorded launch pins visits at most this many control
+/// groups (D5, C6).
+pub const WALK_LIMIT: usize = 65_536;
 
 /// The real kernel: aya's loader, bpffs pins, the runtime directory.
 pub struct Real {
     mask: FwMask,
     programs: BTreeMap<u8, program::Loaded>,
     record: PathBuf,
+    held: Option<aya::programs::links::FdLink>,
+    watches: Option<inotify::Watches>,
+    wds: BTreeMap<i32, inotify::WatchDescriptor>,
 }
 
 impl Real {
@@ -453,6 +510,9 @@ impl Real {
             mask,
             programs: BTreeMap::new(),
             record: runtime_dir.join(RECORD),
+            held: None,
+            watches: None,
+            wds: BTreeMap::new(),
         }
     }
 
@@ -527,6 +587,91 @@ impl Kernel for Real {
             }
         }
     }
+
+    fn attach_held(&mut self, value: FieldValue, cg: &Opened) -> Result<u64, AttachError> {
+        let error = |e: program::Error| AttachError {
+            errno: e.errno(),
+            detail: e.to_string(),
+        };
+        pins::ensure_dir().map_err(|e| AttachError {
+            errno: None,
+            detail: e.to_string(),
+        })?;
+        self.held = None;
+        let link = self.loaded(value).map_err(error)?.attach(&cg.dir).map_err(error)?;
+        let id = pins::link_designates(&link, cg.inode).map_err(|detail| AttachError { errno: None, detail })?;
+        self.held = Some(link);
+        Ok(id)
+    }
+
+    fn pin_held(&mut self, group: Number, cgroup_id: u64) -> Result<PathBuf, AttachError> {
+        let link = self.held.take().ok_or_else(|| AttachError {
+            errno: None,
+            detail: "no link is held".into(),
+        })?;
+        pins::pin_named_in(pins::dir(), link, group, cgroup_id).map_err(|detail| AttachError { errno: None, detail })
+    }
+
+    fn drop_held(&mut self) {
+        self.held = None;
+    }
+
+    fn find(&mut self, ids: &BTreeSet<u64>) -> Result<BTreeMap<u64, String>, String> {
+        cgroup::find(ids, WALK_LIMIT)
+    }
+
+    fn own_cgroup(&mut self) -> Option<String> {
+        cgroup::Process::current().and_then(|p| p.cgroup())
+    }
+
+    fn watch(&mut self, dir: &Opened) -> io::Result<i32> {
+        use std::os::fd::AsRawFd;
+        let watches = self
+            .watches
+            .as_mut()
+            .ok_or_else(|| io::Error::other("the watcher is not running"))?;
+        // Through the opened descriptor: the directory whose identity was
+        // read, never a path that may designate a newer one (C7).
+        let wd = watches.add(
+            format!("/proc/self/fd/{}", dir.dir.as_raw_fd()),
+            inotify::WatchMask::DELETE | inotify::WatchMask::ONLYDIR,
+        )?;
+        let id = wd.get_watch_descriptor_id();
+        self.wds.insert(id, wd);
+        Ok(id)
+    }
+
+    fn unwatch(&mut self, wd: i32) {
+        if let (Some(w), Some(d)) = (self.watches.as_mut(), self.wds.remove(&wd)) {
+            // Already gone with its directory: nothing to do.
+            let _ = w.remove(d);
+        }
+    }
+
+    fn events(&mut self) -> Option<WatchStream> {
+        use futures_util::StreamExt;
+        use inotify::EventMask;
+        let stream = match inotify::Inotify::init().and_then(|i| i.into_event_stream([0u8; 4096])) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(
+                    "the control group watcher cannot be created ({e}): ended launch scopes are found by a check every minute instead"
+                );
+                return None;
+            }
+        };
+        self.watches = Some(stream.watches());
+        self.wds.clear();
+        Some(Box::pin(stream.map(|e| match e {
+            Ok(e) if e.mask.contains(EventMask::Q_OVERFLOW) => WatchEvent::Overflow,
+            Ok(e) if e.mask.contains(EventMask::IGNORED) => WatchEvent::Ignored(e.wd.get_watch_descriptor_id()),
+            Ok(e) => WatchEvent::Deleted {
+                wd: e.wd.get_watch_descriptor_id(),
+                name: e.name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            },
+            Err(e) => WatchEvent::Failed(e.to_string()),
+        })))
+    }
 }
 
 /// A command of the State to the task.
@@ -543,6 +688,9 @@ pub enum Command {
     /// A handshake's answer, for the status, with the control group ID of
     /// the start it answered when resolved.
     Noted(String, Outcome, bool, Option<u64>),
+    /// A launch or `attach NAME --pid` whose control group the request
+    /// checked and opened (FR-GRP-3, design note 15 D3, D4).
+    Launch(Box<super::request::Request>, oneshot::Sender<Outcome>),
 }
 
 /// The State's handle on the task.
@@ -588,6 +736,13 @@ impl Handle {
     pub async fn handshake(&self, r: handshake::Request) -> Option<Outcome> {
         let (tx, rx) = oneshot::channel();
         self.tx.send(Command::Handshake(Box::new(r), tx)).await.ok()?;
+        rx.await.ok()
+    }
+
+    /// The task's part of a launch; `None` when the task ended.
+    pub async fn launch(&self, r: super::request::Request) -> Option<Outcome> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(Command::Launch(Box::new(r), tx)).await.ok()?;
         rx.await.ok()
     }
 
@@ -678,6 +833,13 @@ struct Task<K: Kernel> {
     retest_backoff: Duration,
     started: bool,
     last: Option<Snapshot>,
+    /// The launch attachments to verify at the next pass (D6), or all.
+    launch_dirty: BTreeSet<(Number, u64)>,
+    launch_all: bool,
+    watch: launch::Watching,
+    /// The check of every launch attachment while one is unwatched or the
+    /// watcher is not running (D6).
+    sweep: Option<Instant>,
 }
 
 fn now() -> String {
@@ -738,6 +900,10 @@ impl<K: Kernel> Task<K> {
             retest_backoff: BACKOFF_MIN,
             started: false,
             last: None,
+            launch_dirty: BTreeSet::new(),
+            launch_all: false,
+            watch: launch::Watching::default(),
+            sweep: None,
         }
     }
 
@@ -764,7 +930,13 @@ impl<K: Kernel> Task<K> {
         wrap: fn(Published) -> T,
     ) {
         self.apply_setup(setup).await;
+        let mut events: Option<WatchStream> = None;
         loop {
+            if events.is_none() && !self.watch.failed && self.has_launch() {
+                events = self.kernel.as_mut().and_then(K::events);
+                self.watch.running = events.is_some();
+                self.watch.failed = events.is_none();
+            }
             self.pass().await;
             self.check_effective().await;
             if let Some(p) = self.publish()
@@ -801,6 +973,7 @@ impl<K: Kernel> Task<K> {
                         if let Some(m) = &self.manager {
                             m.resync();
                         }
+                        self.launch_all = true;
                     }
                     Some(Command::RemoveAll(tx)) => {
                         // The daemon stops: nothing is attached after it.
@@ -817,8 +990,22 @@ impl<K: Kernel> Task<K> {
                             self.answered.insert(name, Answered::new(outcome, fail_closed, incarnation));
                         }
                     }
+                    Some(Command::Launch(r, tx)) => {
+                        let o = self.launch(*r).await;
+                        let _ = tx.send(o);
+                    }
                     None => return,
                 },
+                e = launch::next_event(&mut events), if events.is_some() => {
+                    if !self.on_watch_event(e) {
+                        events = None;
+                    }
+                }
+                () = tokio::time::sleep_until(self.sweep.unwrap_or(far)), if self.sweep.is_some() => {
+                    self.sweep = None;
+                    self.watch.unwatched.clear();
+                    self.launch_all = true;
+                }
                 () = tokio::time::sleep_until(self.retry.unwrap_or(far)), if self.retry.is_some() => {
                     self.retry = None;
                 }
@@ -1028,10 +1215,15 @@ impl<K: Kernel> Task<K> {
             self.write_record().await;
             return;
         }
+        // The launch work never waits for the system manager (C11).
+        self.launch_pass().await;
         if !self.connected() {
             // The attachments made stay; nothing is judged without a
             // resolution (FR-GRP-1).
             self.write_record().await;
+            if self.waiting.keys().any(|p| self.launch_pin(p)) {
+                self.schedule_retry();
+            }
             return;
         }
         // A service seen running since its handshake stopped it is no
@@ -1086,7 +1278,12 @@ impl<K: Kernel> Task<K> {
 
     /// D4 with C4's three outcomes, for the pins waiting.
     async fn judge_waiting(&mut self) {
-        let waiting: Vec<(PathBuf, Name)> = self.waiting.iter().map(|(p, (n, _))| (p.clone(), *n)).collect();
+        let waiting: Vec<(PathBuf, Name)> = self
+            .waiting
+            .iter()
+            .filter(|(p, _)| !self.launch_pin(p))
+            .map(|(p, (n, _))| (p.clone(), *n))
+            .collect();
         for (path, name) in waiting {
             let Name::Group { group, cgroup_id } = name else {
                 continue;
@@ -1171,13 +1368,21 @@ impl<K: Kernel> Task<K> {
         let pin = a.pin.clone();
         if self.unlink(pin).await {
             self.attachments.remove(&key);
+            self.forget_watch(key).await;
         }
     }
 
     /// The attachments kept: still needed by their group, still on the
     /// control group resolved now (by identity, within one inspection).
     async fn verify(&mut self) {
-        let keys: Vec<(Number, u64)> = self.attachments.keys().copied().collect();
+        // Launch attachments are verified by the watcher's events, full
+        // reconciliations and the start (D7 a).
+        let keys: Vec<(Number, u64)> = self
+            .attachments
+            .iter()
+            .filter(|(_, a)| !a.launch())
+            .map(|(k, _)| *k)
+            .collect();
         for key in keys {
             let a = self.attachments[&key].clone();
             let expected = match self.expected(a.group).await {
@@ -1194,6 +1399,7 @@ impl<K: Kernel> Task<K> {
                         Inspection::Gone => {
                             // Removed by someone else: made again.
                             self.attachments.remove(&key);
+                            self.forget_watch(key).await;
                             continue;
                         }
                         Inspection::Unknown(_) => true,
@@ -1861,6 +2067,8 @@ impl<K: Kernel> Task<K> {
         })
     }
 }
+
+mod launch;
 
 #[cfg(test)]
 mod tests;

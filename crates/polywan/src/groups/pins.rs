@@ -337,16 +337,39 @@ pub fn pin_group(link: FdLink, group: Number, inode: u64) -> Result<PathBuf, Str
 }
 
 pub fn pin_group_in(dir: &Path, link: FdLink, group: Number, inode: u64) -> Result<PathBuf, String> {
-    let facts = link_facts(&link)?;
+    let id = link_designates(&link, inode)?;
+    pin_named_in(dir, link, group, id)
+}
+
+/// The control group's full ID as a new link reports it, checked to
+/// designate the opened directory whose inode is `inode`.
+pub fn link_designates(link: &FdLink, inode: u64) -> Result<u64, String> {
+    let facts = link_facts(link)?;
     let id = facts.cgroup_id.unwrap_or(0);
     if !designates(inode, id) {
         return Err(format!(
             "the new link reports control group {id:x}, not the opened directory (inode {inode:x})"
         ));
     }
-    let path = dir.join(Name::Group { group, cgroup_id: id }.to_string());
+    Ok(id)
+}
+
+/// Pins `link`, already checked by [`link_designates`], as group `group`'s
+/// link to the control group whose full ID is `cgroup_id`.
+pub fn pin_named_in(dir: &Path, link: FdLink, group: Number, cgroup_id: u64) -> Result<PathBuf, String> {
+    let path = group_pin_in(dir, group, cgroup_id);
     link.pin(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
+}
+
+/// The path of group `group`'s pin for the control group `cgroup_id`.
+pub fn group_pin_in(dir: &Path, group: Number, cgroup_id: u64) -> PathBuf {
+    dir.join(Name::Group { group, cgroup_id }.to_string())
+}
+
+/// [`group_pin_in`] in PolyWAN's pins directory.
+pub fn group_pin(group: Number, cgroup_id: u64) -> PathBuf {
+    group_pin_in(dir(), group, cgroup_id)
 }
 
 /// Removes a pin by unlinking it (a missing one is already removed).

@@ -751,6 +751,7 @@ enum Route {
     NotifyTest,
     Forget,
     UdpFlowsReset,
+    Launch,
     Attach,
     Uplink { name: String, op: Op },
 }
@@ -765,6 +766,7 @@ impl Route {
             "/v1/notify-test" => Route::NotifyTest,
             "/v1/forget" => Route::Forget,
             "/v1/udp-flows/reset" => Route::UdpFlowsReset,
+            "/v1/launch" => Route::Launch,
             "/v1/attach" => Route::Attach,
             _ => {
                 let (name, op) = path.strip_prefix("/v1/uplinks/")?.split_once('/')?;
@@ -796,6 +798,7 @@ impl Route {
             | Route::NotifyTest
             | Route::Forget
             | Route::UdpFlowsReset
+            | Route::Launch
             | Route::Attach
             | Route::Uplink { .. } => (&[Role::Control], Method::POST),
         }
@@ -859,17 +862,23 @@ async fn handle(
                 .await
                 .answer(),
             ),
-            // FR-GRP-3's form: no policy can name a launcher group before
-            // the launcher's package lifts them, so every launcher is
-            // unknown.
-            Some(AttachBody::Launcher { launcher, .. }) => error(
-                ErrorCode::UnknownLauncher,
-                &format!("no policy names the launcher group {launcher}"),
+            Some(AttachBody::Launcher { launcher, pid }) => send(
+                crate::groups::request::answer(shared.groups.as_ref(), launcher, Some(pid), peer, received)
+                    .await
+                    .answer(),
             ),
             None => error(
                 ErrorCode::InvalidBody,
                 "body: {\"unit\": NAME, \"fail_closed\": BOOL} or {\"launcher\": NAME, \"pid\": PID} is required",
             ),
+        },
+        Route::Launch => match body.launch {
+            Some(launcher) => send(
+                crate::groups::request::answer(shared.groups.as_ref(), launcher, None, peer, received)
+                    .await
+                    .answer(),
+            ),
+            None => error(ErrorCode::InvalidBody, "body: {\"launcher\": NAME} is required"),
         },
         Route::UdpFlowsReset => {
             // FR-API-4: a reset may wait for its outcome beyond the deadline.
@@ -985,6 +994,8 @@ struct Body {
     length: Option<String>,
     /// `POST /v1/attach`'s form (FR-API-3).
     attach: Option<AttachBody>,
+    /// `POST /v1/launch`'s launcher group (FR-GRP-3).
+    launch: Option<String>,
 }
 
 /// The two forms of `POST /v1/attach` (FR-API-3); a body mixing both is
@@ -1063,6 +1074,11 @@ fn parse_body(route: &Route, body: &[u8]) -> Result<Body, String> {
     }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
+    struct LaunchBody {
+        launcher: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct ResetBody {
         uplink: Option<String>,
         #[serde(default)]
@@ -1121,6 +1137,16 @@ fn parse_body(route: &Route, body: &[u8]) -> Result<Body, String> {
             }
             Ok(Body {
                 attach: Some(b),
+                ..Body::default()
+            })
+        }
+        Route::Launch => {
+            let b: LaunchBody = serde_json::from_slice(body).map_err(|e| format!("body: {e}"))?;
+            if b.launcher.is_empty() || b.launcher.len() > 256 {
+                return Err("launcher: from 1 to 256 bytes".to_owned());
+            }
+            Ok(Body {
+                launch: Some(b.launcher),
                 ..Body::default()
             })
         }
@@ -1243,6 +1269,7 @@ mod tests {
         assert!(control("/v1/reload"));
         assert!(control("/v1/notify-test"));
         assert!(control("/v1/attach"));
+        assert!(control("/v1/launch"));
         assert!(control("/v1/uplinks/a/drain"));
         assert!(control("/v1/forget"));
         assert!(control("/v1/udp-flows/reset"));
@@ -1313,6 +1340,15 @@ mod tests {
         assert!(unit(r#"{"unit": "a.service", "launcher": "web", "pid": 7}"#).is_err());
         assert!(unit(r#"{"unit": ""}"#).is_err());
         assert!(unit(r#"{"unit": "a.service", "other": 1}"#).is_err());
+    }
+
+    #[test]
+    fn fr_grp_3_launch_bodies_name_one_launcher_group() {
+        let launch = |b: &str| parse_body(&Route::Launch, b.as_bytes()).map(|b| b.launch);
+        assert_eq!(launch(r#"{"launcher": "web"}"#), Ok(Some("web".into())));
+        assert!(launch(r#"{"launcher": ""}"#).is_err());
+        assert!(launch(r#"{"launcher": "web", "pid": 7}"#).is_err());
+        assert_eq!(launch(""), Ok(None), "no body: refused by the handler");
     }
 
     #[test]

@@ -491,12 +491,7 @@ pub fn resolve_lifting(config: Arc<Config>, recorded: &Bindings, lift: Lift) -> 
                         continue;
                     }
                 },
-                // `unit` groups are package 14's (design note 14 D14); the
-                // launcher's are package 15's, applications package 16's.
-                Some(Who::Launcher(_)) if !groups => {
-                    errors.push(pending(&key, "a launcher group in a local policy", 15));
-                    continue;
-                }
+                // Applications are package 16's.
                 Some(Who::Application(_)) if !groups => {
                     errors.push(pending(&key, "an application group in a local policy", 16));
                     continue;
@@ -693,8 +688,11 @@ mod tests {
             "unit groups (package 14)"
         );
         let launcher = local.replace("user = 34", "launcher = \"work\"");
-        let e = resolve(Arc::new(parse(&launcher).unwrap()), &[]).unwrap_err();
-        assert!(e[0].message.contains("package 15"), "{}", e[0].message);
+        let r = resolve(Arc::new(parse(&launcher).unwrap()), &[]).unwrap();
+        assert!(
+            matches!(r.local_policies[0].who, LocalWho::Group(_)),
+            "launcher groups (package 15)"
+        );
         let mac = TWO.replace("interface = \"wana\"", "permanent_mac = \"02:00:00:00:00:01\"");
         let r = resolve(Arc::new(parse(&mac).unwrap()), &[]).unwrap();
         assert_eq!(

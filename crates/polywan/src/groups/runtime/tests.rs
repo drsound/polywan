@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::doc::ErrorCode;
 use crate::groups::manager::{Handshake, Script};
 use crate::groups::pins::Facts;
 
@@ -15,6 +16,17 @@ struct World {
     attach_errno: Option<i32>,
     attaches: u32,
     unlinks: Vec<PathBuf>,
+    /// The link attached and not pinned yet (its control group's ID).
+    held: Option<u64>,
+    pin_fails: bool,
+    /// The record as it was when each pin was made.
+    record_at_pin: Vec<Option<Record>>,
+    find_error: Option<String>,
+    finds: u32,
+    /// Watched directories by path, with their descriptors.
+    watched: BTreeMap<String, i32>,
+    watch_fails: bool,
+    unwatched: Vec<i32>,
 }
 
 #[derive(Clone, Default)]
@@ -106,6 +118,75 @@ impl Kernel for Fake {
 
     fn read_record(&mut self) -> Option<Record> {
         self.0.lock().unwrap().record.clone()
+    }
+
+    fn attach_held(&mut self, _: FieldValue, cg: &Opened) -> Result<u64, AttachError> {
+        let mut w = self.0.lock().unwrap();
+        if let Some(e) = w.attach_errno {
+            return Err(AttachError {
+                errno: Some(e),
+                detail: "refused".into(),
+            });
+        }
+        w.attaches += 1;
+        w.held = Some(cg.inode);
+        Ok(cg.inode)
+    }
+
+    fn pin_held(&mut self, group: Number, cgroup_id: u64) -> Result<PathBuf, AttachError> {
+        let mut w = self.0.lock().unwrap();
+        let held = w.held.take();
+        if w.pin_fails || held != Some(cgroup_id) {
+            return Err(AttachError {
+                errno: None,
+                detail: "pin refused".into(),
+            });
+        }
+        let record = w.record.clone();
+        w.record_at_pin.push(record);
+        let p = pin_path(group.get(), cgroup_id);
+        w.pins.insert(p.clone(), Some(facts(cgroup_id, TAG)));
+        Ok(p)
+    }
+
+    fn drop_held(&mut self) {
+        self.0.lock().unwrap().held = None;
+    }
+
+    fn find(&mut self, ids: &BTreeSet<u64>) -> Result<BTreeMap<u64, String>, String> {
+        let mut w = self.0.lock().unwrap();
+        w.finds += 1;
+        if let Some(e) = &w.find_error {
+            return Err(e.clone());
+        }
+        Ok(w.cgroups
+            .iter()
+            .filter(|(_, i)| ids.contains(i))
+            .map(|(p, i)| (*i, p.clone()))
+            .collect())
+    }
+
+    fn own_cgroup(&mut self) -> Option<String> {
+        Some("/system.slice/polywan.service".into())
+    }
+
+    fn watch(&mut self, dir: &Opened) -> io::Result<i32> {
+        let mut w = self.0.lock().unwrap();
+        if w.watch_fails {
+            return Err(io::Error::from_raw_os_error(28));
+        }
+        let next = i32::try_from(w.watched.len()).unwrap() + 1;
+        Ok(*w.watched.entry(dir.path.clone()).or_insert(next))
+    }
+
+    fn unwatch(&mut self, wd: i32) {
+        let mut w = self.0.lock().unwrap();
+        w.watched.retain(|_, d| *d != wd);
+        w.unwatched.push(wd);
+    }
+
+    fn events(&mut self) -> Option<WatchStream> {
+        None
     }
 }
 
@@ -1084,4 +1165,428 @@ async fn fr_grp_2_a_handshake_keeps_an_attachment_it_cannot_inspect() {
     let w = fake.0.lock().unwrap();
     assert!(w.unlinks.is_empty());
     assert_eq!(w.attaches, 1);
+}
+
+// Launch attachments (FR-GRP-3, design note 15 D3–D7).
+
+fn launcher(n: u8, name: &str) -> GroupSpec {
+    GroupSpec {
+        key: GroupKey::Launcher(name.into()),
+        number: Number::new(n).unwrap(),
+        terminal: false,
+    }
+}
+
+/// A launch request from this process, for its own control group, which
+/// the fake knows with inode `inode`.
+fn launch_request(fake: &Fake, name: &str, inode: u64) -> super::super::request::Request {
+    let path = own_cgroup();
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert(path.clone(), inode);
+        // Its parent, which the watcher watches.
+        if let Some((parent, _)) = path.rsplit_once('/')
+            && !parent.is_empty()
+        {
+            w.cgroups.entry(parent.to_owned()).or_insert(400);
+        }
+    }
+    super::super::request::Request {
+        name: name.into(),
+        pid: false,
+        target: crate::groups::cgroup::Process::current().unwrap(),
+        uid: nix::unistd::getuid().as_raw(),
+        opened: fake.clone().open(&path).unwrap(),
+        attach_by: Instant::now() + Duration::from_secs(5),
+    }
+}
+
+fn launch_task(fake: &Fake, groups: Vec<GroupSpec>) -> Task<Fake> {
+    task(fake, setup(groups, Availability::Available))
+}
+
+#[tokio::test]
+async fn fr_grp_3_a_launch_is_recorded_before_its_pin_and_idempotent() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    t.pass().await;
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    {
+        let w = fake.0.lock().unwrap();
+        assert_eq!(w.attaches, 1);
+        let at_pin = w.record_at_pin[0]
+            .as_ref()
+            .expect("the record was written before the pin");
+        assert_eq!(at_pin.attachments.len(), 1);
+        assert_eq!(at_pin.attachments[0].cgroup, own_cgroup());
+        assert_eq!(at_pin.attachments[0].group, "launcher:web");
+        assert!(w.pins.contains_key(&pin_path(1, 500)));
+    }
+    let a = &t.attachments[&(Number::new(1).unwrap(), 500)];
+    assert!(!a.in_place && !a.coverage_unknown);
+    // A repeated request for the scope reuses the live attachment.
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    assert_eq!(fake.0.lock().unwrap().attaches, 1, "never attached twice");
+    // `--pid`: attached in place.
+    let mut r = launch_request(&fake, "web", 501);
+    r.pid = true;
+    t.attachments.clear();
+    assert_eq!(t.launch(r).await, Outcome::Attached);
+    assert!(t.attachments[&(Number::new(1).unwrap(), 501)].in_place);
+}
+
+#[tokio::test]
+async fn fr_grp_3_unknown_and_unavailable_launcher_groups() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    let Outcome::Refused(code, _) = t.launch(launch_request(&fake, "mail", 500)).await else {
+        panic!("an unknown launcher group is refused");
+    };
+    assert_eq!(code, ErrorCode::UnknownLauncher);
+    let mut terminal = launcher(1, "web");
+    terminal.terminal = true;
+    t.setup = setup(
+        vec![terminal],
+        Availability::Unavailable {
+            missing: Missing::BpfFiltered,
+            reason: "x".into(),
+        },
+    );
+    let Outcome::Refused(code, _) = t.launch(launch_request(&fake, "web", 500)).await else {
+        panic!("a terminal group is refused while groups are unavailable");
+    };
+    assert_eq!(code, ErrorCode::GroupsUnavailable);
+    t.setup = setup(
+        vec![launcher(1, "web")],
+        Availability::Unavailable {
+            missing: Missing::BpfFiltered,
+            reason: "x".into(),
+        },
+    );
+    assert_eq!(
+        t.launch(launch_request(&fake, "web", 500)).await,
+        Outcome::Unattached(UnattachedReason::GroupsUnavailable)
+    );
+    assert_eq!(fake.0.lock().unwrap().attaches, 0);
+}
+
+#[tokio::test]
+async fn fr_grp_3_a_scope_holding_or_nesting_another_groups_control_group_is_refused() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web"), launcher(2, "mail")]);
+    t.pass().await;
+    assert_eq!(t.launch(launch_request(&fake, "mail", 500)).await, Outcome::Attached);
+    let Outcome::Refused(code, m) = t.launch(launch_request(&fake, "web", 500)).await else {
+        panic!("a scope holding another group's attachment is refused");
+    };
+    assert_eq!(code, ErrorCode::InvalidScope, "{m}");
+    assert_eq!(fake.0.lock().unwrap().attaches, 1);
+    // An ended launch of the other group nested with it is verified first
+    // (F3): its scope gone, it no longer conflicts.
+    t.attachments.clear();
+    let below = format!("{}/sub.scope", own_cgroup());
+    let pin = pin_path(2, 600);
+    fake.0.lock().unwrap().pins.insert(pin.clone(), Some(facts(600, TAG)));
+    t.attachments.insert(
+        (Number::new(2).unwrap(), 600),
+        Attachment {
+            group: Number::new(2).unwrap(),
+            key: GroupKey::Launcher("mail".into()),
+            cgroup: below,
+            cgroup_id: 600,
+            pin: pin.clone(),
+            in_place: false,
+            coverage_unknown: false,
+            since: now(),
+        },
+    );
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    assert!(fake.0.lock().unwrap().unlinks.contains(&pin));
+}
+
+#[tokio::test]
+async fn fr_grp_3_a_scope_nesting_a_unit_groups_resolved_control_group_is_refused() {
+    let fake = Fake::default();
+    let parent = own_cgroup().rsplit_once('/').unwrap().0.to_owned();
+    let parent = if parent.is_empty() { "/".to_owned() } else { parent };
+    let mut t = launch_task(&fake, vec![launcher(1, "web"), group(2, "x.slice", false)]);
+    t.units = Some(connected(&[("x.slice", Some(parent.as_str()))]));
+    let Outcome::Refused(code, _) = t.launch(launch_request(&fake, "web", 500)).await else {
+        panic!("nested with a slice's control group");
+    };
+    assert_eq!(code, ErrorCode::InvalidScope);
+}
+
+#[tokio::test]
+async fn fr_grp_3_a_failed_attachment_is_answered_reported_once_and_not_retried() {
+    let fake = Fake::default();
+    fake.0.lock().unwrap().attach_errno = Some(12);
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    for _ in 0..2 {
+        let Outcome::Refused(code, _) = t.launch(launch_request(&fake, "web", 500)).await else {
+            panic!("an injected failure is refused");
+        };
+        assert_eq!(code, ErrorCode::AttachmentFailed);
+    }
+    assert_eq!(t.failures_total.get("launcher:web"), Some(&1), "reported once");
+    assert_eq!(t.new_failures.len(), 1);
+    assert!(t.failures.is_empty(), "never retried in the background");
+    t.pass().await;
+    assert_eq!(fake.0.lock().unwrap().attaches, 0);
+    // A pin that cannot be made: no attachment, no record entry.
+    fake.0.lock().unwrap().attach_errno = None;
+    fake.0.lock().unwrap().pin_fails = true;
+    let Outcome::Refused(code, _) = t.launch(launch_request(&fake, "web", 501)).await else {
+        panic!("a failed pin is refused");
+    };
+    assert_eq!(code, ErrorCode::AttachmentFailed);
+    assert!(t.attachments.is_empty());
+    assert!(fake.0.lock().unwrap().record.as_ref().unwrap().attachments.is_empty());
+}
+
+#[tokio::test]
+async fn fr_grp_3_a_changed_requester_is_refused_and_only_its_fresh_attachment_removed() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    let mut r = launch_request(&fake, "web", 500);
+    r.target.start += 1;
+    let Outcome::Refused(code, _) = t.launch(r).await else {
+        panic!("another process with the PID is refused");
+    };
+    assert_eq!(code, ErrorCode::TargetChanged);
+    assert!(t.attachments.is_empty(), "the request's own attachment is removed (F7)");
+    assert!(fake.0.lock().unwrap().unlinks.contains(&pin_path(1, 500)));
+    // A reused attachment stays.
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    let mut r = launch_request(&fake, "web", 500);
+    r.target.start += 1;
+    assert!(matches!(
+        t.launch(r).await,
+        Outcome::Refused(ErrorCode::TargetChanged, _)
+    ));
+    assert_eq!(t.attachments.len(), 1);
+    // `--pid`: a target whose owner changed is refused.
+    t.attachments.clear();
+    let mut r = launch_request(&fake, "web", 502);
+    r.pid = true;
+    r.uid += 1;
+    assert!(matches!(
+        t.launch(r).await,
+        Outcome::Refused(ErrorCode::TargetChanged, _)
+    ));
+    assert!(t.attachments.is_empty());
+}
+
+/// Fills the task with `n` launch attachments of group 1 at paths the
+/// fake knows (`present`) or not.
+fn fill(t: &mut Task<Fake>, fake: &Fake, n: usize, present: bool) {
+    let mut w = fake.0.lock().unwrap();
+    for i in 0..n {
+        let id = 10_000 + u64::try_from(i).unwrap();
+        let path = format!("/user.slice/x{i}.scope");
+        if present {
+            w.cgroups.insert(path.clone(), id);
+        }
+        let pin = pin_path(1, id);
+        w.pins.insert(pin.clone(), Some(facts(id, TAG)));
+        t.attachments.insert(
+            (Number::new(1).unwrap(), id),
+            Attachment {
+                group: Number::new(1).unwrap(),
+                key: GroupKey::Launcher("web".into()),
+                cgroup: path,
+                cgroup_id: id,
+                pin,
+                in_place: false,
+                coverage_unknown: false,
+                since: now(),
+            },
+        );
+    }
+}
+
+#[tokio::test]
+async fn fr_grp_3_at_capacity_ended_launches_free_their_place_first() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    t.started = true;
+    fill(&mut t, &fake, CAPACITY, true);
+    let Outcome::Refused(code, m) = t.launch(launch_request(&fake, "web", 500)).await else {
+        panic!("over capacity");
+    };
+    assert_eq!(code, ErrorCode::AttachmentFailed);
+    assert!(m.contains("4096"), "{m}");
+    t.attachments.clear();
+    fill(&mut t, &fake, CAPACITY, false);
+    fake.0.lock().unwrap().cgroups.clear();
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    assert_eq!(t.attachments.len(), 1);
+}
+
+#[tokio::test]
+async fn fr_grp_3_a_gone_scope_is_found_by_its_parents_event_and_by_an_overflow() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    t.watch.running = true;
+    t.pass().await;
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    t.pass().await;
+    let (parent, name) = own_cgroup()
+        .rsplit_once('/')
+        .map(|(p, n)| (p.to_owned(), n.to_owned()))
+        .unwrap();
+    let wd = *fake
+        .0
+        .lock()
+        .unwrap()
+        .watched
+        .get(&parent)
+        .expect("the parent is watched");
+    assert!(t.sweep.is_none(), "watched: no periodic check");
+    // An event for a scope still there (an older removal) changes nothing.
+    assert!(t.on_watch_event(Some(WatchEvent::Deleted { wd, name: name.clone() })));
+    t.pass().await;
+    assert_eq!(t.attachments.len(), 1, "events are hints");
+    // The scope removed: its parent's event removes the attachment.
+    fake.0.lock().unwrap().cgroups.remove(&own_cgroup());
+    t.on_watch_event(Some(WatchEvent::Deleted { wd, name }));
+    t.pass().await;
+    assert!(t.attachments.is_empty());
+    assert!(
+        fake.0.lock().unwrap().unwatched.contains(&wd),
+        "the last child's watch removed"
+    );
+    // An overflow verifies every launch attachment.
+    assert_eq!(t.launch(launch_request(&fake, "web", 501)).await, Outcome::Attached);
+    t.pass().await;
+    fake.0.lock().unwrap().cgroups.remove(&own_cgroup());
+    t.on_watch_event(Some(WatchEvent::Overflow));
+    t.pass().await;
+    assert!(t.attachments.is_empty());
+    // A watcher that stops: checks every minute.
+    assert_eq!(t.launch(launch_request(&fake, "web", 502)).await, Outcome::Attached);
+    assert!(!t.on_watch_event(None));
+    t.pass().await;
+    assert!(t.sweep.is_some());
+}
+
+#[tokio::test]
+async fn fr_grp_3_an_unwatchable_scope_is_checked_every_minute() {
+    let fake = Fake::default();
+    fake.0.lock().unwrap().watch_fails = true;
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    t.watch.running = true;
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    t.pass().await;
+    assert_eq!(t.watch.unwatched.len(), 1);
+    assert!(t.sweep.is_some());
+    // The minute's check (what the run loop does when it fires).
+    fake.0.lock().unwrap().cgroups.remove(&own_cgroup());
+    t.sweep = None;
+    t.watch.unwatched.clear();
+    t.launch_all = true;
+    t.pass().await;
+    assert!(t.attachments.is_empty());
+    assert!(t.sweep.is_none(), "nothing left to check");
+}
+
+#[tokio::test]
+async fn fr_grp_3_a_scope_removed_before_its_watch_is_found_by_the_recheck() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    // Another control group at the path now: the recheck after the watch
+    // compares identities.
+    fake.0.lock().unwrap().cgroups.insert(own_cgroup(), 777);
+    t.watch.running = true;
+    t.pass().await;
+    assert!(t.attachments.is_empty());
+}
+
+/// A record entry for a launch of group 1 at `path`.
+fn launch_entry(path: &str, id: u64, in_place: bool) -> RecordEntry {
+    RecordEntry {
+        group: "launcher:web".into(),
+        number: 1,
+        cgroup: path.into(),
+        cgroup_id: id,
+        in_place,
+        coverage_unknown: false,
+        since: "2026-11-13T00:00:00Z".into(),
+    }
+}
+
+#[tokio::test]
+async fn fr_grp_3_launch_pins_are_adopted_at_start_by_their_record_or_removed() {
+    const LIVE: &str = "/user.slice/user-1000.slice/user@1000.service/app.slice/polywan-web-1.scope";
+    const GONE: &str = "/user.slice/user-1000.slice/user@1000.service/app.slice/polywan-web-2.scope";
+    const SERVICE: &str = "/system.slice/x.service";
+    let fake = Fake::default();
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert(LIVE.into(), 41);
+        w.cgroups.insert(SERVICE.into(), 43);
+        for id in [41, 42, 43] {
+            w.pins.insert(pin_path(1, id), Some(facts(id, TAG)));
+        }
+        w.record = Some(Record {
+            attachments: vec![
+                launch_entry(LIVE, 41, true),
+                launch_entry(GONE, 42, false),
+                launch_entry(SERVICE, 43, false),
+            ],
+        });
+    }
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    // No unit group, so no system manager: adoption does not wait for it.
+    t.pass().await;
+    assert_eq!(t.attachments.len(), 1);
+    let a = &t.attachments[&(Number::new(1).unwrap(), 41)];
+    assert_eq!(a.cgroup, LIVE);
+    assert!(a.in_place && !a.coverage_unknown, "the record's flags kept");
+    let w = fake.0.lock().unwrap();
+    assert!(w.unlinks.contains(&pin_path(1, 42)), "its scope gone");
+    assert!(w.unlinks.contains(&pin_path(1, 43)), "not a launch's shape");
+    assert_eq!(w.finds, 0, "recorded pins need no walk");
+    assert!(t.waiting.is_empty());
+}
+
+#[tokio::test]
+async fn fr_grp_3_an_unrecorded_launch_pin_is_found_by_the_walk_or_kept() {
+    const LIVE: &str = "/user.slice/user-1000.slice/user@1000.service/app.slice/polywan-web-1.scope";
+    let fake = Fake::default();
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert(LIVE.into(), 41);
+        w.pins.insert(pin_path(1, 41), Some(facts(41, TAG)));
+        // A link whose control group is released: removed without a walk.
+        w.pins.insert(pin_path(1, 44), Some(facts(0, TAG)));
+        w.find_error = Some("too many".into());
+    }
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    t.pass().await;
+    assert!(t.attachments.is_empty());
+    assert!(fake.0.lock().unwrap().unlinks.contains(&pin_path(1, 44)));
+    let why = t.waiting.get(&pin_path(1, 41)).and_then(|w| w.1.clone());
+    assert!(why.is_some_and(|w| w.contains("too many")), "kept, never removed (C6)");
+    assert!(t.retry.is_some(), "inspected again");
+    // The walk completes: adopted as coverage unknown.
+    fake.0.lock().unwrap().find_error = None;
+    t.pass().await;
+    let a = &t.attachments[&(Number::new(1).unwrap(), 41)];
+    assert_eq!(a.cgroup, LIVE);
+    assert!(a.coverage_unknown);
+    // A launch for the same scope while its pin is waiting is refused.
+    assert!(t.waiting.is_empty());
+}
+
+#[tokio::test]
+async fn fr_grp_3_a_launcher_group_removed_by_reload_is_detached() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    t.setup = setup(vec![], Availability::Available);
+    t.pass().await;
+    assert!(t.attachments.is_empty());
+    assert!(fake.0.lock().unwrap().unlinks.contains(&pin_path(1, 500)));
 }

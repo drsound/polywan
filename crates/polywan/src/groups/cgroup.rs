@@ -150,6 +150,67 @@ pub fn open(path: &str) -> Result<Opened, OpenError> {
     })
 }
 
+/// The hierarchy-relative paths of the control groups whose IDs are in
+/// `ids`, found by walking the hierarchy (design note 15 D5: a launch pin
+/// whose record entry is missing). Each path is a candidate only: the
+/// caller opens it and compares the identity within one inspection.
+/// `Err` when the walk visits more than `limit` directories before it
+/// finds them all, or cannot read one: nothing is concluded then.
+pub fn find(
+    ids: &std::collections::BTreeSet<u64>,
+    limit: usize,
+) -> Result<std::collections::BTreeMap<u64, String>, String> {
+    find_in(std::path::Path::new(ROOT), ids, limit)
+}
+
+pub fn find_in(
+    root: &std::path::Path,
+    ids: &std::collections::BTreeSet<u64>,
+    limit: usize,
+) -> Result<std::collections::BTreeMap<u64, String>, String> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut queue = std::collections::VecDeque::from([String::new()]);
+    let mut visited = 0usize;
+    while let Some(rel) = queue.pop_front() {
+        if found.len() == ids.len() {
+            break;
+        }
+        let dir = root.join(rel.trim_start_matches('/'));
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            // Removed while walking: nothing below it to find.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let Ok(kind) = entry.file_type() else { continue };
+            if !kind.is_dir() {
+                continue;
+            }
+            visited += 1;
+            if visited > limit {
+                return Err(format!("the control group hierarchy has more than {limit} directories"));
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let path = format!("{rel}/{name}");
+            match entry.metadata() {
+                Ok(m) => {
+                    for id in ids.iter().filter(|id| designates(m.ino(), **id)) {
+                        found.entry(*id).or_insert_with(|| path.clone());
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{}: {e}", entry.path().display())),
+            }
+            queue.push_back(path);
+        }
+    }
+    Ok(found)
+}
+
 /// The unified control group in a `/proc/PID/cgroup` text: `None` without
 /// a `0::` line, or for a control group already removed.
 pub fn parse_proc_cgroup(text: &str) -> Option<&str> {
@@ -280,6 +341,25 @@ mod tests {
         assert_eq!(parse_proc_cgroup("0::/\n"), Some("/"));
         assert_eq!(parse_proc_cgroup("0::/user.slice/gone.scope (deleted)\n"), None);
         assert_eq!(parse_proc_cgroup("1:name=systemd:/x\n"), None);
+    }
+
+    #[test]
+    fn fr_grp_3_find_walks_by_identity_within_its_bound() {
+        let root = std::env::temp_dir().join(format!("polywan-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a.slice/b.scope")).unwrap();
+        std::fs::create_dir_all(root.join("c.slice")).unwrap();
+        std::fs::write(root.join("a.slice/file"), "").unwrap();
+        let ino = |p: &str| std::fs::metadata(root.join(p)).unwrap().ino();
+        let ids = std::collections::BTreeSet::from([ino("a.slice/b.scope"), 1]);
+        let found = find_in(&root, &ids, 100).unwrap();
+        assert_eq!(
+            found.get(&ino("a.slice/b.scope")).map(String::as_str),
+            Some("/a.slice/b.scope")
+        );
+        assert_eq!(found.get(&1), None, "an ID not in the hierarchy is not found");
+        assert!(find_in(&root, &ids, 2).is_err(), "over the bound nothing is concluded");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -44,6 +44,9 @@ getrandom = "=0.4.3"
 http-body-util = { version = "=0.1.5", default-features = false }
 hyper = { version = "1.11", default-features = false, features = ["http1", "server", "client"] }
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
+# The launch scopes' watcher on the control group file system (IMPL-2,
+# FR-GRP-3).
+inotify = { version = "=0.11.5", default-features = false, features = ["stream"] }
 ipnet.workspace = true
 # Pre-1.0 crates are pinned exactly (IMPL-2, checked by `cargo xtask deps`).
 netlink-packet-core = "=0.9.0"

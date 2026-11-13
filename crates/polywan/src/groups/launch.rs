@@ -439,28 +439,43 @@ async fn start_scope(group: &str) -> Result<String, String> {
                 format!("the program does not run: the service manager refused its scope {name} ({text})")
             }
         })?;
-    while let Some(m) = jobs.next().await {
-        let Ok(m) = m else { continue };
-        let body = m.body();
-        let Ok((_, path, _, result)) = body.deserialize::<(u32, zbus::ObjectPath<'_>, String, String)>() else {
-            continue;
-        };
-        if path.as_str() != job.as_str() {
-            continue;
-        }
-        if result != "done" {
-            return Err(format!(
-                "the program does not run: the service manager could not start its scope {name} ({result})"
-            ));
-        }
+    // The control group is the criterion; the job's end wakes the
+    // launcher, and a poll beside it covers a lost signal (F9).
+    let in_scope = || {
         let text = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-        let here = cgroup::parse_proc_cgroup(&text).unwrap_or("");
-        if here.rsplit('/').next() != Some(name.as_str()) {
-            return Err(format!(
-                "the program does not run: the launcher is in {here}, not in its scope {name}"
-            ));
+        let here = cgroup::parse_proc_cgroup(&text).unwrap_or("").to_owned();
+        (here.rsplit('/').next() == Some(name.as_str()), here)
+    };
+    let mut poll = tokio::time::interval(std::time::Duration::from_millis(100));
+    loop {
+        tokio::select! {
+            m = jobs.next() => {
+                let Some(m) = m else { break };
+                let Ok(m) = m else { continue };
+                let body = m.body();
+                let Ok((_, path, _, result)) = body.deserialize::<(u32, zbus::ObjectPath<'_>, String, String)>() else {
+                    continue;
+                };
+                if path.as_str() != job.as_str() {
+                    continue;
+                }
+                if result != "done" {
+                    return Err(format!(
+                        "the program does not run: the service manager could not start its scope {name} ({result})"
+                    ));
+                }
+                let (inside, here) = in_scope();
+                if !inside {
+                    return Err(format!(
+                        "the program does not run: the launcher is in {here}, not in its scope {name}"
+                    ));
+                }
+                return Ok(name);
+            }
+            _ = poll.tick() => if in_scope().0 {
+                return Ok(name);
+            }
         }
-        return Ok(name);
     }
     Err("the program does not run: the message bus closed the connection while the scope started".into())
 }
