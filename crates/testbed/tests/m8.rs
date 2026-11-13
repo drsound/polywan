@@ -288,6 +288,12 @@ fn never_withdrawn(f: &Polywan, fam: Family, after: u64, mon: &testbed::netns::M
 /// pinned connections continue, the transport runs on A; the gateway is
 /// retained beside vpn0 meanwhile, with the start and the end in
 /// `path_gateway_changed`.
+///
+/// B stands by (priority 2): OpenVPN 2.7 takes the gateway of the route the
+/// kernel gives for its server, and that unmarked lookup lands in the
+/// balance's multipath route, whose choice follows the kernel's hash key,
+/// random at each boot. With A alone in the balance the client replaces A's
+/// default on every boot.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as83_openvpn_replaces_and_restores_the_default_within_the_settling_period() -> Result<()> {
@@ -296,7 +302,8 @@ fn as83_openvpn_replaces_and_restores_the_default_within_the_settling_period() -
     let gw = gateway(&t, fam, Uplink::A)?;
     let pki = OvpnPki::new()?;
     let server = t.start_openvpn_server(1, &pki)?;
-    let f = t.start_polywan(&config(fam, &ab(), &pinned()))?;
+    let ups = [UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B).priority(Some(2))];
+    let f = t.start_polywan(&config(fam, &ups, &pinned()))?;
     f.wait_installed(&t)?;
     wait_up(&t, &f, fam)?;
     t.dhcp_pause(Uplink::A)?;
