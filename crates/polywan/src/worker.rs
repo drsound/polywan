@@ -1501,15 +1501,8 @@ pub fn release(dir: &StateDir, manifest: &mut Manifest, key: &str, number: u8, s
 /// reference. Other files are left (INV-7).
 fn remove_group_pins(dir: &Path, number: u8) -> Result<(), String> {
     use crate::groups::pins::{self, Name};
-    let inv = pins::inventory_at(dir).map_err(|e| e.to_string())?;
-    let mut left = Vec::new();
-    for (name, path) in inv.pins {
-        if matches!(name, Name::Group { group, .. } if group.get() == number)
-            && let Err(e) = pins::remove(&path)
-        {
-            left.push(format!("{}: {e}", path.display()));
-        }
-    }
+    let (_, left) = pins::remove_where(dir, |n| matches!(n, Name::Group { group, .. } if group.get() == number))
+        .map_err(|e| e.to_string())?;
     if left.is_empty() { Ok(()) } else { Err(left.join("; ")) }
 }
 

@@ -12,7 +12,11 @@
 //! without `+`) is a mismatch: status `degraded` with `handshake_mismatch`,
 //! a failed step of the reload that left it.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use crate::config::{Config, DEFAULT_API_SOCKET};
+use crate::model::GroupKey;
 
 /// The drop-in the generator writes for each registered service.
 pub const DROP_IN: &str = "polywan-attach.conf";
@@ -109,6 +113,39 @@ pub fn own_binary() -> Option<String> {
     let p = std::fs::read_link("/proc/self/exe").ok()?;
     let s = p.to_str()?;
     Some(s.strip_suffix(" (deleted)").unwrap_or(s).to_owned())
+}
+
+/// The handshake each registered service of `cfg` must have (FR-GRP-2),
+/// by name, and the registered services skipped as the generator's known
+/// conflicts: the one derivation that the generator writes and that the
+/// daemon and check-config compare with what the manager loaded.
+pub fn expected(cfg: &Config) -> (BTreeMap<String, Expected>, Vec<String>) {
+    let socket = (cfg.api.socket != Path::new(DEFAULT_API_SOCKET)).then(|| cfg.api.socket.clone());
+    let mut out = BTreeMap::new();
+    let mut skipped = Vec::new();
+    for key in cfg.groups() {
+        let GroupKey::Unit(name) = &key else { continue };
+        if !name.ends_with(".service") {
+            continue;
+        }
+        if super::generator::known_conflict(name) {
+            skipped.push(name.clone());
+            continue;
+        }
+        let fail_closed = cfg
+            .policies
+            .iter()
+            .any(|p| p.group().as_ref() == Some(&key) && cfg.terminal(p));
+        out.insert(
+            name.clone(),
+            Expected {
+                name: name.clone(),
+                socket: socket.clone(),
+                fail_closed,
+            },
+        );
+    }
+    (out, skipped)
 }
 
 /// The argument vector the generator writes after the binary (FR-GRP-2).

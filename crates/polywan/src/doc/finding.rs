@@ -46,6 +46,16 @@ impl Object {
         Object::new(ObjectKind::Daemon, "polywan")
     }
 
+    /// A group, by its key as written (`unit:NAME`, …).
+    pub fn group(key: &str) -> Object {
+        Object::new(ObjectKind::Group, key)
+    }
+
+    /// A registered service, by its unit's name.
+    pub fn service(unit: &str) -> Object {
+        Object::new(ObjectKind::Service, unit)
+    }
+
     /// A path, `UPLINK/FAMILY`, with its uplink and family.
     pub fn path(uplink: &str, family: Family) -> Object {
         Object {

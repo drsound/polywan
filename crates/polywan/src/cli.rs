@@ -290,7 +290,7 @@ fn failed_steps(steps: &Value) -> String {
 
 /// `GET` on a socket, as JSON; any status but 200 is an error with the
 /// server's message.
-async fn get(socket: &Path, path: &str, timeout: Duration) -> Result<Value> {
+pub(crate) async fn get(socket: &Path, path: &str, timeout: Duration) -> Result<Value> {
     let (status, body) = client::request(socket, Method::GET, path, None, timeout)
         .await
         .with_context(|| socket.display().to_string())?;
@@ -303,7 +303,7 @@ async fn get(socket: &Path, path: &str, timeout: Duration) -> Result<Value> {
 
 /// `POST` on the control socket: the status and the JSON body (`null` if
 /// the body is not JSON).
-async fn post(
+pub(crate) async fn post(
     socket: &Path,
     path: &str,
     body: Option<String>,

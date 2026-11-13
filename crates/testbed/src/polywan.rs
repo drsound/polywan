@@ -351,8 +351,7 @@ impl Polywan {
             base.display(),
             self.bin.display()
         );
-        fs::write(&wrapper, script)?;
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
+        crate::topology::write_executable(&wrapper, &script)?;
         self.bin = wrapper;
         Ok(())
     }

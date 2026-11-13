@@ -95,7 +95,6 @@ impl Outcome {
 pub struct Request {
     /// The name as the configuration writes it (the group's key).
     pub name: String,
-    pub fail_closed: bool,
     /// The unit as the manager resolved it for this request.
     pub unit: Unit,
     /// Its control group (`unit.control_group`).
@@ -176,7 +175,7 @@ pub async fn answer(
     let Some(groups) = groups else {
         return Outcome::Refused(ErrorCode::Internal, "the groups task is not running".into());
     };
-    let (outcome, from_unit) = decide(groups, &name, fail_closed, peer, received).await;
+    let (outcome, from_unit) = decide(groups, &name, peer, received).await;
     // The status names a service kept from starting (FR-GRP-2): only from
     // an answer to a process of that service, so that another process
     // naming it changes nothing.
@@ -186,12 +185,14 @@ pub async fn answer(
     outcome
 }
 
-/// Whether a control group is, by its path, the one systemd gives the unit
-/// `name` (its last component, or one above for a process below it): the
+/// Whether a control group is, by its path, in the one systemd gives the
+/// unit `name`: the first component below the slices is the unit's (a
+/// process below it, `.control` or a delegated subtree, included). The
 /// answers given without a resolution have only this to tell the service's
-/// own handshake from another process naming it.
+/// own handshake from another process naming it; a user manager's unit of
+/// the same name sits below `user@UID.service` and does not match.
 fn named_by(cgroup: &str, name: &str) -> bool {
-    cgroup::components(cgroup).is_some_and(|c| c.contains(&name))
+    cgroup::components(cgroup).is_some_and(|c| c.into_iter().find(|x| !x.ends_with(".slice")) == Some(name))
 }
 
 async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
@@ -199,13 +200,7 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> 
 }
 
 /// The answer, and whether it answers a process of the unit itself.
-async fn decide(
-    groups: &Handle,
-    name: &str,
-    fail_closed: bool,
-    peer: Option<i32>,
-    received: Instant,
-) -> (Outcome, bool) {
+async fn decide(groups: &Handle, name: &str, peer: Option<i32>, received: Instant) -> (Outcome, bool) {
     let attach_by = received + ATTACH_BY;
     let Some(pid) = peer.and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 0) else {
         return (
@@ -299,7 +294,6 @@ async fn decide(
     }
     let request = Request {
         name: name.to_owned(),
-        fail_closed,
         unit,
         cgroup: cg,
         peer,
@@ -420,17 +414,9 @@ pub async fn client(socket: &Path, unit: &str, fail_closed: bool, json: bool) ->
     let body = serde_json::json!({"unit": unit, "fail_closed": fail_closed}).to_string();
     let start = Instant::now();
     let why = loop {
-        let r = crate::api::client::request(
-            socket,
-            hyper::Method::POST,
-            "/v1/attach",
-            Some(body.clone()),
-            REQUEST_TIMEOUT,
-        )
-        .await;
+        let r = crate::cli::post(socket, "/v1/attach", Some(body.clone()), REQUEST_TIMEOUT).await;
         let error = match r {
-            Ok((status, bytes)) => {
-                let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            Ok((status, v)) => {
                 if json {
                     crate::say!("{v}");
                 }
@@ -613,6 +599,11 @@ mod tests {
         assert!(named_by("/system.slice/a.service/.control", "a.service"));
         assert!(!named_by("/system.slice/b.service", "a.service"));
         assert!(!named_by("/system.slice/xa.service", "a.service"));
+        assert!(named_by("/system.slice/a.service/payload/x", "a.service"));
+        assert!(!named_by(
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/a.service",
+            "a.service"
+        ));
     }
 
     #[test]

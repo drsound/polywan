@@ -297,11 +297,7 @@ pub struct Outcome {
 /// The child's environment: none, but with the test hooks the pin
 /// directory's (the child pins its inert link there).
 fn child_env() -> Vec<(String, String)> {
-    #[cfg(feature = "test-hooks")]
-    if let Some(d) = std::env::var_os("POLYWAN_TEST_PIN_DIR") {
-        return vec![("POLYWAN_TEST_PIN_DIR".into(), d.to_string_lossy().into_owned())];
-    }
-    Vec::new()
+    crate::test_hooks::pin_dir_env()
 }
 
 /// Runs the child under this process's sandbox and reads its report;

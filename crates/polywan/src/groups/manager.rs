@@ -34,6 +34,8 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::managers::backoff;
+
 /// The system bus's socket (`--system`'s default address).
 pub const BUS_SOCKET: &str = crate::managers::SYSTEM_BUS;
 
@@ -185,16 +187,6 @@ impl Manager {
     }
 }
 
-/// The reconnection schedule of FR-GRP-1: every second for 30 s, then
-/// every 30 s.
-fn backoff(failures: u32) -> Duration {
-    if failures < 30 {
-        Duration::from_secs(1)
-    } else {
-        Duration::from_secs(30)
-    }
-}
-
 async fn within<T>(what: &str, f: impl std::future::Future<Output = zbus::Result<T>>) -> Result<T, String> {
     match tokio::time::timeout(DEADLINE, f).await {
         Ok(Ok(v)) => Ok(v),
@@ -226,10 +218,15 @@ fn typed_interface(id: &str) -> Option<&'static str> {
     }
 }
 
+/// The object path of unit `name` (`LoadUnit`, which loads it if needed).
+async fn load_unit(c: &zbus::Connection, name: &str) -> Result<zbus::OwnedObjectPath, String> {
+    let manager = within("the system manager", proxy(c, MANAGER_PATH, MANAGER)).await?;
+    within(&format!("LoadUnit({name})"), manager.call("LoadUnit", &(name,))).await
+}
+
 /// Resolves one unit, with its object path.
 async fn resolve(c: &zbus::Connection, name: &str) -> Result<(String, Unit), String> {
-    let manager = within("the system manager", proxy(c, MANAGER_PATH, MANAGER)).await?;
-    let path: zbus::OwnedObjectPath = within(&format!("LoadUnit({name})"), manager.call("LoadUnit", &(name,))).await?;
+    let path = load_unit(c, name).await?;
     let unit = within(name, proxy(c, path.as_str(), UNIT)).await?;
     let id: String = within(name, unit.get_property("Id")).await?;
     let names: Vec<String> = within(name, unit.get_property("Names")).await?;
@@ -260,8 +257,7 @@ async fn resolve(c: &zbus::Connection, name: &str) -> Result<(String, Unit), Str
 
 /// Reads one service's `ExecStartPreEx` and `DropInPaths`.
 async fn handshake(c: &zbus::Connection, name: &str) -> Result<Handshake, String> {
-    let manager = within("the system manager", proxy(c, MANAGER_PATH, MANAGER)).await?;
-    let path: zbus::OwnedObjectPath = within(&format!("LoadUnit({name})"), manager.call("LoadUnit", &(name,))).await?;
+    let path = load_unit(c, name).await?;
     let unit = within(name, proxy(c, path.as_str(), UNIT)).await?;
     let drop_ins: Vec<String> = within(name, unit.get_property("DropInPaths")).await?;
     let service = within(name, proxy(c, path.as_str(), "org.freedesktop.systemd1.Service")).await?;
@@ -329,9 +325,7 @@ pub async fn online_view(
     let mut queue = std::collections::VecDeque::from([own.to_owned()]);
     let mut visited = BTreeSet::from([own.to_owned()]);
     while let Some(u) = queue.pop_front() {
-        let manager = within("the system manager", proxy(&c, MANAGER_PATH, MANAGER)).await?;
-        let path: zbus::OwnedObjectPath =
-            within(&format!("LoadUnit({u})"), manager.call("LoadUnit", &(u.as_str(),))).await?;
+        let path = load_unit(&c, &u).await?;
         let unit = within(&u, proxy(&c, path.as_str(), UNIT)).await?;
         let after: Vec<String> = within(&u, unit.get_property("After")).await?;
         for a in after {

@@ -105,60 +105,59 @@ impl Checked {
     }
 }
 
+/// The terminal slices among `groups` (FR-CFG-15: what makes a missing
+/// prerequisite refuse startup and reload).
+pub fn terminal_slices(groups: &[GroupSpec]) -> Vec<String> {
+    groups
+        .iter()
+        .filter(|g| g.is_slice() && g.terminal)
+        .filter_map(|g| g.unit().map(str::to_owned))
+        .collect()
+}
+
 /// Runs the decisions for `cfg`: the child's test under this process's
 /// sandbox (the daemon makes no `bpf()` call before one survived, F1).
 pub async fn check(cfg: &Resolved, invocation: Invocation) -> Checked {
     let groups = specs(cfg);
-    let terminal_slices = groups
-        .iter()
-        .filter(|g| g.is_slice() && g.terminal)
-        .filter_map(|g| g.unit().map(str::to_owned))
-        .collect();
+    let terminal_slices = terminal_slices(&groups);
     let mask = cfg.routing.fwmark_mask;
-    let (tested, gate) = if let Some(first) = groups.first() {
-        let outcome = avail::run(Some((mask, FieldValue::group(first.number)))).await;
-        let gate = match outcome.bpf_allowed {
-            Some(true) => Gate::Query,
-            Some(false) => Gate::Refused,
-            None => Gate::Untested,
-        };
-        let tested = Tested {
-            availability: Availability::of(&outcome),
-            invocation,
-            at: crate::events::rfc3339(std::time::SystemTime::now()),
-        };
-        (Some(tested), gate)
-    } else if offload_configured(cfg) {
-        let outcome = avail::run(None).await;
-        let gate = match outcome.bpf_allowed {
-            Some(true) => Gate::Query,
-            Some(false) => Gate::Refused,
-            None => Gate::Untested,
-        };
-        (None, gate)
-    } else {
-        (None, Gate::Untested)
-    };
     let bus_missing = groups.iter().any(|g| g.unit().is_some()) && !manager::bus_present();
     let keys: Vec<crate::model::GroupKey> = groups.iter().map(|g| g.key.clone()).collect();
-    // Without the bus, only the refusals by name (the known conflicts).
-    let online = if bus_missing {
-        super::online::judge(&keys, &super::online::View::default()).items
-    } else {
-        let (f, why) = super::online::check(&keys, super::online::START_BOUND).await;
-        if let Some(why) = why {
-            tracing::warn!("the unit groups were checked against the system manager only in part: {why}");
+    // The child's test and the online checks are independent: run together.
+    let test = async {
+        if let Some(first) = groups.first() {
+            Some(avail::run(Some((mask, FieldValue::group(first.number)))).await)
+        } else if offload_configured(cfg) {
+            Some(avail::run(None).await)
+        } else {
+            None
         }
-        f.items
     };
+    let online = async {
+        if bus_missing {
+            super::online::judge(&keys, &super::online::View::default()).items
+        } else {
+            let (f, why) = super::online::check(&keys, super::online::START_BOUND).await;
+            if let Some(why) = why {
+                tracing::warn!("the unit groups were checked against the system manager only in part: {why}");
+            }
+            f.items
+        }
+    };
+    let (outcome, online) = tokio::join!(test, online);
+    let gate = outcome.as_ref().map_or(Gate::Untested, |o| Gate::of(o.bpf_allowed));
+    let tested = groups.first().and(outcome.as_ref()).map(|o| Tested {
+        availability: Availability::of(o),
+        invocation,
+        at: crate::events::rfc3339(std::time::SystemTime::now()),
+    });
     Checked {
         setup: Setup {
             mask,
             groups,
             tested,
             bus_missing,
-            socket: (cfg.api.socket != std::path::Path::new(crate::config::DEFAULT_API_SOCKET))
-                .then(|| cfg.api.socket.clone()),
+            expected: super::effective::expected(&cfg.config).0,
         },
         gate,
         terminal_slices,
@@ -186,7 +185,7 @@ mod tests {
                     at: String::new(),
                 }),
                 bus_missing,
-                socket: None,
+                expected: Default::default(),
             },
             gate: Gate::Query,
             terminal_slices: if terminal_slice {

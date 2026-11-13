@@ -577,7 +577,7 @@ async fn streams(c: &zbus::Connection) -> zbus::Result<(Streams, Streams)> {
 
 /// The reconnection schedule (FR-GRP-1's): every second for 30 s, then
 /// every 30 s.
-fn backoff(failures: u32) -> Duration {
+pub(crate) fn backoff(failures: u32) -> Duration {
     if failures < 30 {
         Duration::from_secs(1)
     } else {

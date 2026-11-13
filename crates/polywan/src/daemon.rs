@@ -7271,7 +7271,6 @@ impl Daemon {
             .collect()
     }
 
-    /// The managers' reader read NetworkManager (design note 9 D14).
     /// The groups task's snapshot (FR-GRP-1, FR-GRP-2): findings, events,
     /// degradation reasons, metrics.
     fn groups_published(&mut self, p: crate::groups::runtime::Published) {
@@ -7318,6 +7317,7 @@ impl Daemon {
         self.status_dirty = true;
     }
 
+    /// The managers' reader read NetworkManager (design note 9 D14).
     fn managers_read(&mut self, v: crate::managers::View) {
         let portals = |v: &crate::managers::View| -> BTreeSet<String> {
             v.network_manager

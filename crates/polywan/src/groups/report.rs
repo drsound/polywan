@@ -18,14 +18,6 @@ pub const DEGRADING: [Code; 4] = [
     Code::HandshakeMismatch,
 ];
 
-fn group(key: &str) -> Object {
-    Object::new(ObjectKind::Group, key)
-}
-
-fn service(unit: &str) -> Object {
-    Object::new(ObjectKind::Service, unit)
-}
-
 /// The status section.
 pub fn status(s: &Snapshot) -> GroupsStatus {
     let availability = match &s.tested {
@@ -97,7 +89,7 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
     }
 }
 
-fn unavailable_texts(s: &Snapshot) -> Option<(String, String, bool)> {
+fn unavailable_texts(s: &Snapshot) -> Option<(String, String)> {
     let tested = s.tested.as_ref();
     match tested.map(|t| &t.availability) {
         Some(Availability::Unavailable { missing, reason }) => Some((
@@ -106,14 +98,12 @@ fn unavailable_texts(s: &Snapshot) -> Option<(String, String, bool)> {
                 "{}. Sockets of the groups' programs and services are not marked, so their policies are skipped (falling-through ones) or their services refused (terminal ones). The test said: {reason}",
                 capitalised(missing.remedy())
             ),
-            false,
         )),
         Some(Availability::Transient { reason }) => Some((
             "groups are unavailable for now: their test failed and is retried".to_owned(),
             format!(
                 "Nothing to do unless it lasts: PolyWAN runs the groups' test again with growing intervals up to a minute. The test failed with: {reason}. Until it passes, group policies do not apply."
             ),
-            true,
         )),
         _ if s.bus_missing => Some((
             "groups selected by unit are unavailable: the system message bus is missing".to_owned(),
@@ -121,7 +111,6 @@ fn unavailable_texts(s: &Snapshot) -> Option<(String, String, bool)> {
                 "Install and enable D-Bus (on Debian: apt install dbus), then restart PolyWAN. PolyWAN asks systemd for the services' and slices' control groups through the system bus, whose socket {} does not exist.",
                 super::manager::BUS_SOCKET
             ),
-            false,
         )),
         _ => None,
     }
@@ -138,7 +127,7 @@ fn capitalised(s: &str) -> String {
 pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
     let mut v = Vec::new();
     let since = since.to_owned();
-    if let Some((summary, detail, _)) = unavailable_texts(s) {
+    if let Some((summary, detail)) = unavailable_texts(s) {
         v.extend(logged(Finding::new(
             Code::GroupsUnavailable,
             Severity::Degraded,
@@ -152,7 +141,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
         v.extend(logged(Finding::new(
             Code::GroupConflict,
             Severity::Degraded,
-            group(&c.group.to_string()),
+            Object::group(&c.group.to_string()),
             format!("group {} is not attached: its control group nests with group {}'s", c.group, c.with),
             format!(
                 "Keep the policies of one of the two groups, or move the unit out of the other's slice (Slice= in its unit). {} ({}) is the same as, or inside or around, {} ({}), already attached; a program on a nested control group would mark its sockets before the other's, so PolyWAN keeps the existing attachment and does not make this one.",
@@ -168,7 +157,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
         v.extend(logged(Finding::new(
             Code::GroupAttachmentFailed,
             Severity::Warning,
-            group(&f.key.to_string()),
+            Object::group(&f.key.to_string()),
             format!("group {} cannot be attached to {}", f.key, f.cgroup),
             format!(
                 "PolyWAN retries it with growing intervals up to a minute; check the kernel log if it lasts. The attachment failed: {}",
@@ -182,7 +171,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             v.extend(logged(Finding::new(
                 Code::HandshakeMismatch,
                 Severity::Degraded,
-                service(&sv.unit),
+                Object::service(&sv.unit),
                 format!(
                     "{}'s start-up handshake {}: its next starts are not protected",
                     sv.unit,
@@ -196,7 +185,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             ServiceAttachment::AttachedInPlace => v.extend(logged(Finding::new(
                 Code::ServiceAttachedInPlace,
                 Severity::Info,
-                service(&sv.unit),
+                Object::service(&sv.unit),
                 format!("{} was attached while running: its older connections are not in group {}", sv.unit, sv.key),
                 format!(
                     "Restart {} so that every connection it makes is in its group: its sockets created before PolyWAN attached it keep their path{}.",
@@ -212,7 +201,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             ServiceAttachment::CoverageUnknown => v.extend(logged(Finding::new(
                 Code::CoverageUnknown,
                 Severity::Warning,
-                service(&sv.unit),
+                Object::service(&sv.unit),
                 format!("{}: whether all its connections are in group {} is unknown", sv.unit, sv.key),
                 format!(
                     "Restart {} if its connections must all follow its group's policies. PolyWAN found its attachment after a crash without the record of when it was made, so sockets older than it may be unmarked.",
@@ -234,7 +223,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
                 v.extend(logged(Finding::new(
                     Code::ServiceUnattached,
                     severity,
-                    service(&sv.unit),
+                    Object::service(&sv.unit),
                     format!("{} runs outside group {}: {why}", sv.unit, sv.key),
                     format!(
                         "Restart {} once the cause is gone, so that it starts in its group. Its connections do not follow the group's policies{}.",
@@ -251,7 +240,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             ServiceAttachment::KeptFromStarting => v.extend(logged(Finding::new(
                 Code::ServiceKeptFromStarting,
                 Severity::Warning,
-                service(&sv.unit),
+                Object::service(&sv.unit),
                 format!("{} was kept from starting by its PolyWAN handshake", sv.unit),
                 format!(
                     "Start {} again once PolyWAN can attach it to group {} (its journal says why it could not). Its last start was stopped because PolyWAN refused its handshake, or could not attach it while its handshake has --fail-closed; with Restart= its start limit may already be exhausted (systemctl reset-failed {} clears it).",
@@ -291,7 +280,7 @@ pub fn failed_step(f: &super::effective::Failed) -> Option<crate::doc::CheckFind
     let (code, object, message, detail) = match f {
         Failed::Mismatch { unit, state } => (
             Code::HandshakeMismatch,
-            service(unit),
+            Object::service(unit),
             format!("{unit}'s start-up handshake {}", state.phrase()),
             state.explanation(unit),
         ),
@@ -333,7 +322,7 @@ pub fn event(f: &Failure) -> NewEvent {
         },
         message,
     )
-    .object(group(&f.key.to_string()))
+    .object(Object::group(&f.key.to_string()))
 }
 
 /// Whether the system manager connection is lost while `unit` groups need
@@ -367,7 +356,6 @@ mod tests {
                 unit: "a.service".into(),
                 key: key.clone(),
                 terminal: true,
-                unknown: false,
                 attachment: ServiceAttachment::Unattached(Some(UnattachedReason::GroupConflict)),
                 handshake: Some(crate::groups::effective::State::Shadowed),
             }],

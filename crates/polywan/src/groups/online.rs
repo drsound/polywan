@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use crate::checks::Findings;
-use crate::doc::{Code, Object, ObjectKind};
+use crate::doc::{Code, Object};
 use crate::model::GroupKey;
 
 /// PolyWAN's own unit.
@@ -70,7 +70,7 @@ pub fn mismatches(expected: &BTreeMap<String, super::effective::Expected>, view:
         if state != super::effective::State::Effective {
             f.warning(
                 Code::HandshakeMismatch,
-                service(name),
+                Object::service(name),
                 format!(
                     "{name}'s start-up handshake {} for this configuration. {}",
                     state.phrase(),
@@ -82,14 +82,6 @@ pub fn mismatches(expected: &BTreeMap<String, super::effective::Expected>, view:
     f
 }
 
-fn service(unit: &str) -> Object {
-    Object::new(ObjectKind::Service, unit)
-}
-
-fn group(key: &GroupKey) -> Object {
-    Object::new(ObjectKind::Group, &key.to_string())
-}
-
 /// The findings for the configuration's `unit` groups, from `view`.
 pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
     let mut f = Findings::default();
@@ -99,7 +91,7 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
         if super::generator::known_conflict(name) {
             f.error(
                 Code::ServiceOrderingCycle,
-                service(name),
+                Object::service(name),
                 cycle_text(name, "polywan.service starts after it"),
             );
             continue;
@@ -108,7 +100,7 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
         if seen.load_state == "not-found" {
             f.warning(
                 Code::UnknownService,
-                service(name),
+                Object::service(name),
                 format!(
                     "the system manager does not know {name}: its policies apply once it is installed. If {name} is an alias declared with Alias=, note that systemctl disable removes it: the unit's own name is the safer choice"
                 ),
@@ -118,7 +110,7 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
         if seen.id != *name {
             f.info(
                 Code::UnitAlias,
-                service(name),
+                Object::service(name),
                 format!(
                     "{name} is an alias of {}: the group follows the unit the alias designates. An alias declared with Alias= is created by systemctl enable and removed by systemctl disable, so `unit = \"{}\"` is the safer choice",
                     seen.id, seen.id
@@ -133,7 +125,7 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
             if let Some(n) = bus_or_known {
                 f.error(
                     Code::ServiceOrderingCycle,
-                    service(name),
+                    Object::service(name),
                     cycle_text(
                         name,
                         &format!("{n} is one of the services polywan.service starts after"),
@@ -145,7 +137,7 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
             {
                 f.error(
                     Code::ServiceOrderingCycle,
-                    service(name),
+                    Object::service(name),
                     cycle_text(
                         name,
                         &format!("polywan.service is ordered after {n}, directly or through other units"),
@@ -159,7 +151,7 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
         {
             f.error(
                 Code::ConfigInvalid,
-                group(key),
+                Object::group(&key.to_string()),
                 format!(
                     "unit = \"{name}\": the slice contains PolyWAN's own unit ({own}); name a slice that does not hold polywan.service, or the services themselves"
                 ),
@@ -170,7 +162,7 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
         if names.len() > 1 {
             f.error(
                 Code::GroupConflict,
-                service(id),
+                Object::service(id),
                 format!(
                     "{} designate the same service {id}: keep one name in the configuration (the unit's own name is the safer one), since one service can be in one group only",
                     names.join(" and ")
@@ -240,14 +232,9 @@ pub async fn check(keys: &[GroupKey], bound: Duration) -> (Findings, Option<Stri
 /// The running daemon's availability result (FR-GRP-1): `Some((state,
 /// reason))` from its status when a daemon answers on `socket`.
 async fn daemon_availability(socket: &std::path::Path) -> Option<(String, Option<String>)> {
-    let (status, body) =
-        crate::api::client::request(socket, hyper::Method::GET, "/v1/status", None, Duration::from_secs(3))
-            .await
-            .ok()?;
-    if !status.is_success() {
-        return None;
-    }
-    let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    let v = crate::cli::get(socket, "/v1/status", Duration::from_secs(3))
+        .await
+        .ok()?;
     let a = &v["groups"]["availability"];
     Some((a["state"].as_str()?.to_owned(), a["reason"].as_str().map(str::to_owned)))
 }
@@ -265,11 +252,7 @@ pub async fn check_config(cfg: &crate::config::Resolved) -> Findings {
     let Some(first) = specs.first() else {
         return f;
     };
-    let terminal_slices: Vec<String> = specs
-        .iter()
-        .filter(|g| g.is_slice() && g.terminal)
-        .filter_map(|g| g.unit().map(str::to_owned))
-        .collect();
+    let terminal_slices = super::check::terminal_slices(&specs);
     let unavailable = |f: &mut Findings, why: String| {
         let message = if terminal_slices.is_empty() {
             format!("groups would be unavailable: {why}; group policies would not apply")
@@ -329,15 +312,7 @@ pub async fn check_config(cfg: &crate::config::Resolved) -> Findings {
         if super::manager::bus_present() {
             let (v, why) = view(&keys, CHECK_CONFIG_BOUND).await;
             let mut found = judge(&keys, &v);
-            let expected = super::runtime::Setup {
-                mask: cfg.routing.fwmark_mask,
-                groups: specs.clone(),
-                tested: None,
-                bus_missing: false,
-                socket: (cfg.api.socket != std::path::Path::new(crate::config::DEFAULT_API_SOCKET))
-                    .then(|| cfg.api.socket.clone()),
-            }
-            .expected();
+            let (expected, _) = super::effective::expected(&cfg.config);
             found.extend(mismatches(
                 &expected,
                 &v,

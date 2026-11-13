@@ -130,15 +130,6 @@ impl Error {
             _ => None,
         }
     }
-
-    /// The failed system call's name.
-    pub fn call(&self) -> Option<&'static str> {
-        match self {
-            Error::Syscall { call, .. } => Some(call),
-            Error::Verifier { .. } => Some("bpf_prog_load"),
-            _ => None,
-        }
-    }
 }
 
 impl std::fmt::Display for Error {

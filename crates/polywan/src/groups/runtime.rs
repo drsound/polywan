@@ -178,33 +178,12 @@ pub struct Setup {
     /// The system bus's socket was absent when the configuration was
     /// applied: the `unit` groups alone are unavailable.
     pub bus_missing: bool,
-    /// `api.socket` when it is not the default: the handshakes' `--socket`.
-    pub socket: Option<PathBuf>,
+    /// The handshake each registered service must have (FR-GRP-2), by
+    /// name: `effective::expected`'s.
+    pub expected: BTreeMap<String, effective::Expected>,
 }
 
 impl Setup {
-    /// The handshake each registered service must have (FR-GRP-2), by
-    /// name; none for the generator's known conflicts.
-    pub fn expected(&self) -> BTreeMap<String, effective::Expected> {
-        self.groups
-            .iter()
-            .filter(|g| g.is_service())
-            .filter_map(|g| g.unit())
-            .filter(|n| !super::generator::known_conflict(n))
-            .map(|n| {
-                let g = self.groups.iter().find(|g| g.unit() == Some(n)).expect("from the list");
-                (
-                    n.to_owned(),
-                    effective::Expected {
-                        name: n.to_owned(),
-                        socket: self.socket.clone(),
-                        fail_closed: g.terminal,
-                    },
-                )
-            })
-            .collect()
-    }
-
     pub fn has_units(&self) -> bool {
         self.groups.iter().any(|g| g.unit().is_some())
     }
@@ -342,7 +321,6 @@ pub struct AttachedView {
 pub struct GroupView {
     pub key: GroupKey,
     pub number: Number,
-    pub terminal: bool,
     /// For a `unit` group, the unit its name designates now (an alias's
     /// target), `None` while the manager has not resolved it (FR-API-6).
     pub designates: Option<String>,
@@ -370,8 +348,6 @@ pub struct ServiceView {
     pub unit: String,
     pub key: GroupKey,
     pub terminal: bool,
-    /// The system manager does not know it (accepted with a warning).
-    pub unknown: bool,
     pub attachment: ServiceAttachment,
     /// Its effective handshake, once read (FR-GRP-2).
     pub handshake: Option<effective::State>,
@@ -694,7 +670,7 @@ impl<K: Kernel> Task<K> {
                 groups: Vec::new(),
                 tested: None,
                 bus_missing: false,
-                socket: None,
+                expected: BTreeMap::new(),
             },
             units: None,
             attachments: BTreeMap::new(),
@@ -751,7 +727,7 @@ impl<K: Kernel> Task<K> {
             tokio::select! {
                 c = commands.recv() => match c {
                     Some(Command::Reload(s, seq)) => {
-                        let (old, new) = (self.setup.expected(), s.expected());
+                        let (old, new) = (&self.setup.expected, &s.expected);
                         let services = new
                             .iter()
                             .filter(|(n, e)| old.get(*n) != Some(*e))
@@ -1212,58 +1188,18 @@ impl<K: Kernel> Task<K> {
                 );
                 continue;
             }
-            if self.attachments.len() >= CAPACITY {
-                self.fail(
-                    g,
-                    &path,
-                    AttachmentFailure::Capacity,
-                    None,
-                    format!("at most {CAPACITY} control groups are attached at once"),
-                );
+            if self.over_capacity(g, &path).is_some() {
                 continue;
             }
             if self.failures.contains_key(&(g.number, path.clone())) && self.retry.is_some() {
                 // Waiting for its retry.
                 continue;
             }
-            let value = g.value();
-            let number = g.number;
-            let p = path.clone();
-            let r = self
-                .k(move |k| match k.open(&p) {
-                    Ok(o) => k.attach(number, value, &o).map(|(pin, id)| (pin, id, o.path)),
-                    Err(e) => Err(AttachError {
-                        errno: match &e {
-                            OpenError::Io(e) => e.raw_os_error(),
-                            _ => None,
-                        },
-                        detail: e.to_string(),
-                    }),
-                })
-                .await;
-            match r {
-                Ok((pin, cgroup_id, cg)) => {
-                    let in_place = g.is_service()
-                        && self
-                            .unit_of(g)
-                            .is_some_and(|u| u.active_state != "inactive" && u.active_state != "failed");
-                    self.failures.remove(&(g.number, path.clone()));
-                    self.attachments.insert(
-                        (g.number, cgroup_id),
-                        Attachment {
-                            group: g.number,
-                            key: g.key.clone(),
-                            cgroup: cg,
-                            cgroup_id,
-                            pin,
-                            in_place,
-                            coverage_unknown: false,
-                            since: now(),
-                        },
-                    );
-                }
-                Err(e) => self.fail(g, &path, AttachmentFailure::KernelError, e.errno, e.detail),
-            }
+            let in_place = g.is_service()
+                && self
+                    .unit_of(g)
+                    .is_some_and(|u| u.active_state != "inactive" && u.active_state != "failed");
+            let _ = self.attach_at(g, &path, in_place).await;
         }
         // Failures of control groups no longer wanted end.
         let wanted: BTreeSet<(Number, String)> = groups
@@ -1286,6 +1222,60 @@ impl<K: Kernel> Task<K> {
             .collect();
         self.failures
             .retain(|k, f| f.reason != AttachmentFailure::GroupConflict || conflicted.contains(k));
+    }
+
+    /// The capacity rule (FR-GRP-1): `None` while another attachment fits;
+    /// otherwise the failure, recorded for `g`'s control group `cgroup`.
+    fn over_capacity(&mut self, g: &GroupSpec, cgroup: &str) -> Option<String> {
+        if self.attachments.len() < CAPACITY {
+            return None;
+        }
+        let detail = format!("at most {CAPACITY} control groups are attached at once");
+        self.fail(g, cgroup, AttachmentFailure::Capacity, None, detail.clone());
+        Some(detail)
+    }
+
+    /// Attaches `g`'s program to the control group at `path`, pinned and
+    /// recorded (`in_place` when its processes ran before); a kernel
+    /// failure is recorded and its text returned.
+    async fn attach_at(&mut self, g: &GroupSpec, path: &str, in_place: bool) -> Result<(), String> {
+        let (value, number, p) = (g.value(), g.number, path.to_owned());
+        let r = self
+            .k(move |k| match k.open(&p) {
+                Ok(o) => k.attach(number, value, &o).map(|(pin, id)| (pin, id, o.path)),
+                Err(e) => Err(AttachError {
+                    errno: match &e {
+                        OpenError::Io(e) => e.raw_os_error(),
+                        _ => None,
+                    },
+                    detail: e.to_string(),
+                }),
+            })
+            .await;
+        match r {
+            Ok((pin, cgroup_id, cg)) => {
+                self.failures.remove(&(g.number, path.to_owned()));
+                self.attachments.insert(
+                    (g.number, cgroup_id),
+                    Attachment {
+                        group: g.number,
+                        key: g.key.clone(),
+                        cgroup: cg,
+                        cgroup_id,
+                        pin,
+                        in_place,
+                        coverage_unknown: false,
+                        since: now(),
+                    },
+                );
+                Ok(())
+            }
+            Err(e) => {
+                let detail = e.detail.clone();
+                self.fail(g, path, AttachmentFailure::KernelError, e.errno, e.detail);
+                Err(detail)
+            }
+        }
     }
 
     /// A handshake's attachment (FR-GRP-2, D8): the unit resolved for this
@@ -1424,18 +1414,8 @@ impl<K: Kernel> Task<K> {
                 a.coverage_unknown = false;
             }
             None => {
-                if self.attachments.len() >= CAPACITY {
-                    self.fail(
-                        &g,
-                        &r.cgroup,
-                        AttachmentFailure::Capacity,
-                        None,
-                        format!("at most {CAPACITY} control groups are attached at once"),
-                    );
-                    return Outcome::Refused(
-                        crate::doc::ErrorCode::AttachmentFailed,
-                        format!("at most {CAPACITY} control groups are attached at once"),
-                    );
+                if let Some(detail) = self.over_capacity(&g, &r.cgroup) {
+                    return Outcome::Refused(crate::doc::ErrorCode::AttachmentFailed, detail);
                 }
                 if Instant::now() >= r.attach_by {
                     return Outcome::Refused(
@@ -1444,41 +1424,8 @@ impl<K: Kernel> Task<K> {
                             .into(),
                     );
                 }
-                let (value, number, path) = (g.value(), g.number, r.cgroup.clone());
-                let attached = self
-                    .k(move |k| match k.open(&path) {
-                        Ok(o) => k.attach(number, value, &o).map(|(pin, id)| (pin, id, o.path)),
-                        Err(e) => Err(AttachError {
-                            errno: match &e {
-                                OpenError::Io(e) => e.raw_os_error(),
-                                _ => None,
-                            },
-                            detail: e.to_string(),
-                        }),
-                    })
-                    .await;
-                match attached {
-                    Ok((pin, cgroup_id, cg)) => {
-                        self.failures.remove(&(g.number, r.cgroup.clone()));
-                        self.attachments.insert(
-                            (g.number, cgroup_id),
-                            Attachment {
-                                group: g.number,
-                                key: g.key.clone(),
-                                cgroup: cg,
-                                cgroup_id,
-                                pin,
-                                in_place: false,
-                                coverage_unknown: false,
-                                since: now(),
-                            },
-                        );
-                    }
-                    Err(e) => {
-                        let detail = e.detail.clone();
-                        self.fail(&g, &r.cgroup, AttachmentFailure::KernelError, e.errno, e.detail);
-                        return Outcome::Refused(crate::doc::ErrorCode::AttachmentFailed, detail);
-                    }
+                if let Err(detail) = self.attach_at(&g, &r.cgroup, false).await {
+                    return Outcome::Refused(crate::doc::ErrorCode::AttachmentFailed, detail);
                 }
             }
         }
@@ -1514,17 +1461,12 @@ impl<K: Kernel> Task<K> {
             }
             t.owed = None;
         };
-        let expected = self.setup.expected();
-        let Some(manager) = self.manager.clone() else {
+        let expected = self.setup.expected.clone();
+        let Some(manager) = self.manager.clone().filter(|_| !self.setup.bus_missing) else {
             self.effective.clear();
             confirm(self, Vec::new());
             return;
         };
-        if self.setup.bus_missing {
-            self.effective.clear();
-            confirm(self, Vec::new());
-            return;
-        }
         let Some(reloads) = self
             .units
             .as_ref()
@@ -1772,7 +1714,6 @@ impl<K: Kernel> Task<K> {
                     unit: g.unit().unwrap_or_default().to_owned(),
                     key: g.key.clone(),
                     terminal: g.terminal,
-                    unknown: unit.is_some_and(|u| !u.known()),
                     attachment,
                     handshake: g.unit().and_then(|n| self.effective.get(n)).copied(),
                 });
@@ -1780,7 +1721,6 @@ impl<K: Kernel> Task<K> {
             groups.push(GroupView {
                 key: g.key.clone(),
                 number: g.number,
-                terminal: g.terminal,
                 designates: self.unit_of(g).filter(|u| u.known()).map(|u| u.id.clone()),
                 attached,
                 pending,

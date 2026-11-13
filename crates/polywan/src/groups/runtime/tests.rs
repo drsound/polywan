@@ -118,6 +118,21 @@ fn group(n: u8, unit: &str, terminal: bool) -> GroupSpec {
 }
 
 fn setup(groups: Vec<GroupSpec>, availability: Availability) -> Setup {
+    // What `effective::expected` derives from a configuration with these
+    // groups and the default socket.
+    let expected = groups
+        .iter()
+        .filter(|g| g.is_service() && !crate::groups::generator::known_conflict(g.unit().unwrap_or_default()))
+        .map(|g| {
+            let name = g.unit().unwrap_or_default().to_owned();
+            let e = effective::Expected {
+                name: name.clone(),
+                socket: None,
+                fail_closed: g.terminal,
+            };
+            (name, e)
+        })
+        .collect();
     Setup {
         mask: FwMask::DEFAULT,
         groups,
@@ -127,7 +142,7 @@ fn setup(groups: Vec<GroupSpec>, availability: Availability) -> Setup {
             at: now(),
         }),
         bus_missing: false,
-        socket: None,
+        expected,
     }
 }
 
@@ -477,7 +492,6 @@ fn availability_reads_the_childs_outcome() {
 fn request(name: &str, unit: Result<Unit, String>, cg: &str) -> handshake::Request {
     handshake::Request {
         name: name.into(),
-        fail_closed: false,
         unit: unit.unwrap(),
         cgroup: cg.into(),
         peer: crate::groups::cgroup::Process::current().unwrap(),
@@ -780,6 +794,7 @@ async fn fr_grp_2_a_reload_names_only_the_services_it_changed() {
     );
     let mut t = task_with_manager(vec![group(1, "a.service", false), group(2, "b.service", false)], &s);
     t.setup.groups[0].terminal = true;
+    t.setup.expected.get_mut("a.service").unwrap().fail_closed = true;
     t.owed = Some(Owed::Reload {
         seq: 7,
         changed: true,

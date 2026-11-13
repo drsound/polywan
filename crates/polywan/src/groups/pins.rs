@@ -35,13 +35,7 @@ pub const DIR: &str = "/sys/fs/bpf/polywan";
 /// `POLYWAN_TEST_PIN_DIR` names, so that scenarios running side by side
 /// keep their pins apart.
 pub fn dir() -> &'static Path {
-    #[cfg(feature = "test-hooks")]
-    {
-        static DIR_: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-        DIR_.get_or_init(|| crate::test_hooks::pin_dir(DIR))
-    }
-    #[cfg(not(feature = "test-hooks"))]
-    Path::new(DIR)
+    crate::test_hooks::pin_dir(DIR)
 }
 
 /// `BPF_CGROUP_INET_SOCK_CREATE` (uapi `enum bpf_attach_type`).
@@ -361,6 +355,22 @@ pub fn remove(path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         r => r,
     }
+}
+
+/// Removes the pins in `dir` whose name `which` selects (by unlink, as
+/// [`remove`]): how many it selected, and a `path: error` text for each it
+/// could not remove.
+pub fn remove_where(dir: &Path, which: impl Fn(&Name) -> bool) -> io::Result<(usize, Vec<String>)> {
+    let inv = inventory_at(dir)?;
+    let mut selected = 0;
+    let mut failed = Vec::new();
+    for (_, path) in inv.pins.iter().filter(|(n, _)| which(n)) {
+        selected += 1;
+        if let Err(e) = remove(path) {
+            failed.push(format!("{}: {e}", path.display()));
+        }
+    }
+    Ok((selected, failed))
 }
 
 /// Removes the test pins whose process no longer exists (never another

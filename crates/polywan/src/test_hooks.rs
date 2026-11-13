@@ -62,9 +62,20 @@ pub fn tailscale_socket(default: &str) -> std::path::PathBuf {
 
 /// `POLYWAN_TEST_PIN_DIR`: the group pins' directory instead of `default`,
 /// so that scenarios running side by side keep their pins apart.
+/// Read once; the availability child gets it through [`pin_dir_env`].
 #[cfg(feature = "test-hooks")]
-pub fn pin_dir(default: &str) -> std::path::PathBuf {
-    std::env::var_os("POLYWAN_TEST_PIN_DIR").map_or_else(|| default.into(), Into::into)
+pub fn pin_dir(default: &'static str) -> &'static std::path::Path {
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| std::env::var_os("POLYWAN_TEST_PIN_DIR").map_or_else(|| default.into(), Into::into))
+}
+
+/// The environment that passes [`pin_dir`]'s directory to a child.
+#[cfg(feature = "test-hooks")]
+pub fn pin_dir_env() -> Vec<(String, String)> {
+    std::env::var_os("POLYWAN_TEST_PIN_DIR")
+        .map(|d| ("POLYWAN_TEST_PIN_DIR".to_owned(), d.to_string_lossy().into_owned()))
+        .into_iter()
+        .collect()
 }
 
 /// `POLYWAN_TEST_MANAGERS`: a control file holding the managers' view as
@@ -470,6 +481,16 @@ pub fn managers_file() -> Option<std::path::PathBuf> {
 #[cfg(not(feature = "test-hooks"))]
 pub fn tailscale_socket(default: &str) -> std::path::PathBuf {
     default.into()
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn pin_dir(default: &'static str) -> &'static std::path::Path {
+    std::path::Path::new(default)
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn pin_dir_env() -> Vec<(String, String)> {
+    Vec::new()
 }
 
 #[cfg(not(feature = "test-hooks"))]

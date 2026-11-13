@@ -122,13 +122,7 @@ impl Topology {
                     "infinity",
                 ],
             )?;
-            let mut group = String::new();
-            self.wait_for(&format!("the control group of {unit}"), Duration::from_secs(5), || {
-                group = netns::host("systemctl", ["show", "-P", "ControlGroup", &format!("{unit}.service")])?
-                    .trim()
-                    .to_owned();
-                Ok(!group.is_empty())
-            })?;
+            let group = self.control_group(&format!("{unit}.service"))?;
             mount.join(group.trim_start_matches('/'))
         } else {
             fs::create_dir_all(&direct).with_context(|| format!("creating {}", direct.display()))?;

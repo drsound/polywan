@@ -36,6 +36,17 @@ pub enum Gate {
     Refused,
 }
 
+impl Gate {
+    /// The gate from the availability child's `bpf_allowed`.
+    pub fn of(bpf_allowed: Option<bool>) -> Gate {
+        match bpf_allowed {
+            Some(true) => Gate::Query,
+            Some(false) => Gate::Refused,
+            None => Gate::Untested,
+        }
+    }
+}
+
 /// What a query found, before classification.
 #[derive(Debug)]
 pub enum Answer {
@@ -124,7 +135,9 @@ pub async fn egress(ifindex: u32, gate: Gate) -> Option<Classifier> {
                 .to_owned(),
         ),
         Gate::Query => tokio::task::spawn_blocking(move || {
-            let kernel = Release::running();
+            // The running kernel does not change: read once.
+            static KERNEL: std::sync::OnceLock<Option<Release>> = std::sync::OnceLock::new();
+            let kernel = KERNEL.get_or_init(Release::running);
             let mut last = None;
             for _ in 0..2 {
                 let Ok(name) = nix::net::if_::if_indextoname(ifindex) else {
