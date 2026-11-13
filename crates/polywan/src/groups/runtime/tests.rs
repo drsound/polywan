@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use super::tree::{PER_MANAGER, WALK_PER_UID};
 use super::*;
 use crate::doc::ErrorCode;
 use crate::groups::manager::{Handshake, Script};
@@ -25,6 +26,8 @@ struct World {
     finds: u32,
     /// Watched directories by path, with their descriptors.
     watched: BTreeMap<String, i32>,
+    /// The last watch descriptor given (never reused, as inotify's).
+    next_wd: i32,
     watch_fails: bool,
     unwatched: Vec<i32>,
     /// PolyWAN's own control group cannot be read.
@@ -193,18 +196,57 @@ impl Kernel for Fake {
         if w.watch_fails {
             return Err(io::Error::from_raw_os_error(28));
         }
-        let next = i32::try_from(w.watched.len()).unwrap() + 1;
-        Ok(*w.watched.entry(dir.path.clone()).or_insert(next))
+        if let Some(wd) = w.watched.get(&dir.path) {
+            return Ok(*wd);
+        }
+        w.next_wd += 1;
+        let wd = w.next_wd;
+        w.watched.insert(dir.path.clone(), wd);
+        Ok(wd)
     }
 
-    fn unwatch(&mut self, wd: i32) {
+    fn unwatch(&mut self, wd: i32) -> bool {
         let mut w = self.0.lock().unwrap();
+        let had = w.watched.values().any(|d| *d == wd);
         w.watched.retain(|_, d| *d != wd);
         w.unwatched.push(wd);
+        had
     }
 
-    fn events(&mut self) -> Option<WatchStream> {
-        None
+    fn events(&mut self) -> io::Result<WatchStream> {
+        Err(io::Error::other("no watcher in the fake"))
+    }
+
+    fn open_root(&mut self) -> Result<Opened, OpenError> {
+        Ok(Opened {
+            path: "/".into(),
+            dir: std::fs::File::open("/").unwrap(),
+            inode: 1,
+        })
+    }
+
+    fn children(&mut self, dir: &Opened) -> io::Result<Vec<String>> {
+        let w = self.0.lock().unwrap();
+        if w.unreadable.contains(&dir.path) {
+            return Err(io::Error::from_raw_os_error(13));
+        }
+        let prefix = if dir.path == "/" {
+            "/".to_owned()
+        } else {
+            format!("{}/", dir.path)
+        };
+        let mut names: Vec<String> = w
+            .cgroups
+            .range(prefix.clone()..)
+            .map(|(p, _)| p)
+            .take_while(|p| p.starts_with(&prefix))
+            .filter_map(|p| {
+                let name = &p[prefix.len()..];
+                (!name.contains('/')).then(|| name.to_owned())
+            })
+            .collect();
+        names.sort();
+        Ok(names)
     }
 }
 
@@ -2062,4 +2104,329 @@ async fn fr_grp_3_a_removed_groups_reported_failures_are_pruned() {
     // The last groups removed too: pruned when the setup applies.
     t.apply_setup(setup(Vec::new(), Availability::Available)).await;
     assert!(t.reported.is_empty());
+}
+
+// The tree (FR-GRP-4, design note 16 D1, D2, N1, N5, N8, R2-5).
+
+const MGR: &str = "/user.slice/user-1000.slice/user@1000.service";
+
+fn application(n: u8, id: &str) -> GroupSpec {
+    GroupSpec {
+        key: GroupKey::Application(id.into()),
+        number: Number::new(n).unwrap(),
+        terminal: false,
+    }
+}
+
+/// A user manager's subtree (N1, N4), its inodes from `base`.
+fn desktop(fake: &Fake, uid: u32, base: u64) {
+    let m = format!("/user.slice/user-{uid}.slice/user@{uid}.service");
+    let mut w = fake.0.lock().unwrap();
+    w.cgroups.entry("/user.slice".into()).or_insert(10);
+    w.cgroups.entry("/system.slice".into()).or_insert(2);
+    for (i, p) in [
+        format!("/user.slice/user-{uid}.slice"),
+        m.clone(),
+        format!("{m}/init.scope"),
+        format!("{m}/session.slice"),
+        format!("{m}/session.slice/dbus.service"),
+        format!("{m}/app.slice"),
+        format!("{m}/app.slice/app-x-1.scope"),
+        format!(r"{m}/app.slice/app-dbus\x2d:1.9\x2dorg.test.App.slice"),
+        format!(r"{m}/app.slice/app-dbus\x2d:1.9\x2dorg.test.App.slice/dbus-:1.9-org.test.App@0.service"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        w.cgroups.insert(p, base + i as u64);
+    }
+}
+
+fn watched(fake: &Fake) -> BTreeSet<String> {
+    fake.0.lock().unwrap().watched.keys().cloned().collect()
+}
+
+fn wd_of(fake: &Fake, path: &str) -> i32 {
+    fake.0.lock().unwrap().watched[path]
+}
+
+fn tree_task(fake: &Fake) -> Task<Fake> {
+    let mut t = launch_task(fake, vec![application(1, "org.test.App")]);
+    t.watch.started();
+    t
+}
+
+#[tokio::test]
+async fn d2_the_tree_is_watched_before_it_is_enumerated() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    let expected: BTreeSet<String> = [
+        "/".to_owned(),
+        "/user.slice".into(),
+        "/user.slice/user-1000.slice".into(),
+        MGR.into(),
+        format!("{MGR}/app.slice"),
+        format!(r"{MGR}/app.slice/app-dbus\x2d:1.9\x2dorg.test.App.slice"),
+    ]
+    .into();
+    assert_eq!(watched(&fake), expected, "no session.slice, no unit, no system slice");
+    assert!(
+        t.watch.refused.is_empty() && t.watch.walk_at.is_none(),
+        "all watched: no walk due"
+    );
+    assert!(t.snapshot().watch_limits.is_empty());
+    // A user logging in after the start: its manager found by the event,
+    // the children created before its watch by the enumeration (N1).
+    desktop(&fake, 1001, 200);
+    let wd = wd_of(&fake, "/user.slice");
+    t.on_watch_event(Some(WatchEvent::Created {
+        wd,
+        name: "user-1001.slice".into(),
+    }));
+    t.pass().await;
+    let w = watched(&fake);
+    assert!(
+        w.contains("/user.slice/user-1001.slice/user@1001.service/app.slice"),
+        "{w:?}"
+    );
+    // A directory created below an unwatched one is not judged.
+    let session = format!("{MGR}/session.slice");
+    t.on_watch_event(Some(WatchEvent::Created {
+        wd: 999,
+        name: "x.slice".into(),
+    }));
+    assert!(!w.contains(&session));
+}
+
+#[tokio::test]
+async fn n5_n8_a_restarted_manager_is_dropped_unwatched_and_watched_again() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    let (user, mgr, apps) = (
+        wd_of(&fake, "/user.slice/user-1000.slice"),
+        wd_of(&fake, MGR),
+        wd_of(&fake, &format!("{MGR}/app.slice")),
+    );
+    // An event for a manager still there changes nothing (a hint).
+    t.on_watch_event(Some(WatchEvent::Deleted {
+        wd: user,
+        name: "user@1000.service".into(),
+    }));
+    t.pass().await;
+    assert!(watched(&fake).contains(MGR));
+    // `systemctl restart user@1000.service`: the subtree removed, no
+    // `IN_IGNORED` (6.1, 7.0), created again at once.
+    fake.0.lock().unwrap().cgroups.retain(|p, _| !p.starts_with(MGR));
+    t.on_watch_event(Some(WatchEvent::Deleted {
+        wd: user,
+        name: "user@1000.service".into(),
+    }));
+    t.pass().await;
+    {
+        let w = fake.0.lock().unwrap();
+        assert!(
+            w.unwatched.contains(&mgr) && w.unwatched.contains(&apps),
+            "unwatched explicitly (N8)"
+        );
+        assert!(!w.watched.keys().any(|p| p.starts_with(MGR)));
+    }
+    assert!(!t.watch.nodes.contains_key(&mgr) && !t.watch.tree.contains_key(MGR));
+    // Their expected `IN_IGNORED` (queued by the removal) are swallowed.
+    assert!(t.on_watch_event(Some(WatchEvent::Ignored(mgr))));
+    assert!(
+        t.watch.pending() == (0, 0, 0, false),
+        "nothing to do for a removal PolyWAN made"
+    );
+    desktop(&fake, 1000, 300);
+    t.on_watch_event(Some(WatchEvent::Created {
+        wd: user,
+        name: "user@1000.service".into(),
+    }));
+    t.pass().await;
+    let new = wd_of(&fake, MGR);
+    assert_ne!(new, mgr, "another incarnation, another watch");
+    assert_eq!(t.watch.nodes[&new].inode, 301);
+    // 7.1: a removed directory's own `IN_IGNORED` drops it with its subtree.
+    fake.0.lock().unwrap().cgroups.retain(|p, _| !p.starts_with(MGR));
+    let apps = wd_of(&fake, &format!("{MGR}/app.slice"));
+    t.on_watch_event(Some(WatchEvent::Ignored(new)));
+    t.pass().await;
+    assert!(!t.watch.nodes.contains_key(&new) && !t.watch.nodes.contains_key(&apps));
+    assert!(fake.0.lock().unwrap().unwatched.contains(&apps));
+}
+
+#[tokio::test]
+async fn c2_a_managers_watches_are_bounded_and_the_rest_is_walked() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    {
+        let mut w = fake.0.lock().unwrap();
+        for i in 0..70u64 {
+            w.cgroups.insert(format!("{MGR}/app.slice/s{i:02}.slice"), 1000 + i);
+        }
+    }
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    let mine = watched(&fake).iter().filter(|p| p.starts_with(MGR)).count();
+    assert_eq!(mine, PER_MANAGER, "the manager and its slices, bounded");
+    assert!(
+        watched(&fake).contains(MGR) && watched(&fake).contains(&format!("{MGR}/app.slice")),
+        "structural nodes first"
+    );
+    assert_eq!(
+        t.snapshot().watch_limits,
+        vec![WatchLimit {
+            uid: Some(1000),
+            cause: LimitCause::ManagerQuota,
+        }]
+    );
+    assert!(t.watch.walk_at.is_some(), "the rest walked every 30 s");
+    // The slices gone: the next walk ends the limit, also for those it
+    // could not watch (their removal gave no event).
+    fake.0
+        .lock()
+        .unwrap()
+        .cgroups
+        .retain(|p, _| !p.contains("/app.slice/s"));
+    t.watch.walk = true;
+    t.pass().await;
+    assert!(t.snapshot().watch_limits.is_empty());
+    assert!(!t.watch.tree.keys().any(|p| p.contains("/app.slice/s")));
+}
+
+#[tokio::test]
+async fn c2_a_kernel_refusal_names_its_limit() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    fake.0.lock().unwrap().watch_fails = true;
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    let limits = t.snapshot().watch_limits;
+    assert!(
+        limits.iter().all(|l| l.cause == LimitCause::KernelWatches),
+        "{limits:?}"
+    );
+    assert!(t.watch.walk_at.is_some());
+    // No watcher at all (EMFILE): both limits named, the tree walked.
+    t.watch.error = Some((Some(nix::libc::EMFILE), "too many open files".into()));
+    t.watch.lost();
+    assert!(t.snapshot().watch_limits.contains(&WatchLimit {
+        uid: None,
+        cause: LimitCause::Descriptors,
+    }));
+    assert!(t.watch.retry.is_some(), "the watcher created again later");
+}
+
+#[tokio::test]
+async fn d1_a_directory_with_both_roles_is_unwatched_once_both_are_released() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    let apps = format!("{MGR}/app.slice");
+    let scope = format!("{apps}/app-x-1.scope");
+    // An application attachment below app.slice (D4's, made by hand).
+    let key = (Number::new(1).unwrap(), 106);
+    fake.0
+        .lock()
+        .unwrap()
+        .pins
+        .insert(pin_path(1, 106), Some(facts(106, TAG)));
+    t.attachments.insert(
+        key,
+        Attachment {
+            group: key.0,
+            key: GroupKey::Application("x".into()),
+            cgroup: scope.clone(),
+            cgroup_id: 106,
+            pin: pin_path(1, 106),
+            in_place: false,
+            coverage_unknown: false,
+            since: now(),
+        },
+    );
+    t.pass().await;
+    let wd = wd_of(&fake, &apps);
+    assert_eq!(t.watch.of[&key], wd, "the parent's watch shared");
+    assert!(t.watch.nodes[&wd].place.is_some() && t.watch.nodes[&wd].dynamic.contains(&key));
+    // Logout: the scope, then app.slice, then the manager removed.
+    fake.0.lock().unwrap().cgroups.remove(&scope);
+    t.on_watch_event(Some(WatchEvent::Deleted {
+        wd,
+        name: "app-x-1.scope".into(),
+    }));
+    t.pass().await;
+    assert!(t.attachments.is_empty());
+    assert!(
+        !fake.0.lock().unwrap().unwatched.contains(&wd),
+        "the tree role keeps it"
+    );
+    fake.0.lock().unwrap().cgroups.retain(|p, _| !p.starts_with(&apps));
+    let mgr = wd_of(&fake, MGR);
+    t.on_watch_event(Some(WatchEvent::Deleted {
+        wd: mgr,
+        name: "app.slice".into(),
+    }));
+    t.pass().await;
+    let w = fake.0.lock().unwrap();
+    assert_eq!(
+        w.unwatched.iter().filter(|d| **d == wd).count(),
+        1,
+        "unwatched once, no leak (N8)"
+    );
+    assert!(!t.watch.nodes.contains_key(&wd));
+}
+
+#[tokio::test]
+async fn d2_the_tree_is_released_when_no_group_needs_it() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    assert!(watched(&fake).len() > 3);
+    t.setup = setup(vec![group(2, "a.service", false)], Availability::Available);
+    t.pass().await;
+    assert!(watched(&fake).is_empty() && t.watch.tree.is_empty() && !t.watch.active);
+}
+
+#[tokio::test]
+async fn c2_overflows_walk_again_rate_limited() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    // At most once a second after the last walk.
+    t.on_watch_event(Some(WatchEvent::Overflow));
+    let first = t.watch.walk_at.expect("a walk scheduled");
+    assert!(first <= Instant::now() + Duration::from_secs(1));
+    t.watch.walk = true;
+    t.pass().await;
+    // Repeated overflows back off.
+    t.on_watch_event(Some(WatchEvent::Overflow));
+    assert!(!t.watch.walk);
+    assert!(t.watch.walk_at.unwrap() > Instant::now() + Duration::from_millis(1500));
+}
+
+#[tokio::test]
+async fn c2_a_users_walk_is_bounded_and_resumed() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    {
+        let mut w = fake.0.lock().unwrap();
+        for i in 0..(WALK_PER_UID as u64 + 10) {
+            w.cgroups.insert(format!("{MGR}/app.slice/s{i:05}.slice"), 10_000 + i);
+        }
+    }
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    assert!(t.watch.walk_at.is_some(), "truncated: resumed soon");
+    let c = t.watch.cursors_of(1000).expect("a cursor");
+    assert!(c.last().unwrap().starts_with('s'));
+    t.watch.walk = true;
+    t.pass().await;
+    assert!(t.watch.cursors_of(1000).is_none(), "the resumed walk completed");
 }

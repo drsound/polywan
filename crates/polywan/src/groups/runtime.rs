@@ -336,9 +336,11 @@ struct Attachment {
 }
 
 impl Attachment {
-    /// A launcher group's attachment (FR-GRP-3).
-    fn launch(&self) -> bool {
-        matches!(self.key, GroupKey::Launcher(_))
+    /// A launcher or `application` group's attachment (FR-GRP-3,
+    /// FR-GRP-4): made for a scope of a user manager, verified by the
+    /// watcher's events rather than by every pass (15 D7 a, 16 D4).
+    fn dynamic(&self) -> bool {
+        matches!(self.key, GroupKey::Launcher(_) | GroupKey::Application(_))
     }
 }
 
@@ -452,6 +454,31 @@ pub struct Snapshot {
     pub record_error: Option<String>,
     /// `unit` groups left unattached because they hold PolyWAN itself.
     pub holds_own: Vec<HoldsOwn>,
+    /// The watch limits reached (`scope_watch_limit`, FR-GRP-4).
+    pub watch_limits: Vec<WatchLimit>,
+}
+
+/// A watch limit reached (design note 16 D2, C2, F8): the scopes below are
+/// found by a walk every 30 s while it lasts.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct WatchLimit {
+    /// The user whose manager reached it, when it is one user's.
+    pub uid: Option<u32>,
+    pub cause: LimitCause,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LimitCause {
+    /// A user manager's quota of watched slices.
+    ManagerQuota,
+    /// PolyWAN's bound on watched control groups.
+    TreeBound,
+    /// `ENOSPC`: `fs.inotify.max_user_watches`.
+    KernelWatches,
+    /// `EMFILE`/`ENFILE`: `fs.inotify.max_user_instances` or the process's
+    /// descriptor limit.
+    Descriptors,
+    Other(String),
 }
 
 /// A `unit` group's control group that holds PolyWAN itself, left
@@ -516,12 +543,19 @@ pub trait Kernel: Send + 'static {
     fn find(&mut self, ids: &BTreeSet<u64>) -> Result<BTreeMap<u64, String>, String>;
     /// PolyWAN's own control group.
     fn own_cgroup(&mut self) -> Option<String>;
-    /// Watches the directory `dir` for its sub-directories' removal (D6);
-    /// returns the watch descriptor (the same for the same directory).
+    /// The hierarchy's root, opened (design note 16 R2-5).
+    fn open_root(&mut self) -> Result<Opened, OpenError>;
+    /// The names of the sub-directories of `dir`, sorted (16 D2).
+    fn children(&mut self, dir: &Opened) -> io::Result<Vec<String>>;
+    /// Watches the directory `dir` for its sub-directories' creation and
+    /// removal (16 D1: one mask for every use); returns the watch
+    /// descriptor (the same for the same directory).
     fn watch(&mut self, dir: &Opened) -> io::Result<i32>;
-    fn unwatch(&mut self, wd: i32);
-    /// The watcher's events; `None` when it cannot be created.
-    fn events(&mut self) -> Option<WatchStream>;
+    /// Removes a watch; `true` when the kernel removed it (and queued its
+    /// `IN_IGNORED`).
+    fn unwatch(&mut self, wd: i32) -> bool;
+    /// The watcher's events; the error when it cannot be created.
+    fn events(&mut self) -> io::Result<WatchStream>;
     /// Releases the watcher after its events stopped.
     fn stop_watching(&mut self) {}
 }
@@ -529,6 +563,8 @@ pub trait Kernel: Send + 'static {
 /// An event of the launch scopes' watcher (D6), by watch descriptor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WatchEvent {
+    /// A sub-directory named `name` of the watched directory was created.
+    Created { wd: i32, name: String },
     /// A sub-directory named `name` of the watched directory was removed.
     Deleted { wd: i32, name: String },
     /// The watch ended (its directory removed).
@@ -675,6 +711,14 @@ impl Kernel for Real {
         cgroup::own()
     }
 
+    fn open_root(&mut self) -> Result<Opened, OpenError> {
+        cgroup::open_hierarchy_root()
+    }
+
+    fn children(&mut self, dir: &Opened) -> io::Result<Vec<String>> {
+        cgroup::children(dir)
+    }
+
     fn watch(&mut self, dir: &Opened) -> io::Result<i32> {
         use std::os::fd::AsRawFd;
         let watches = self
@@ -685,7 +729,7 @@ impl Kernel for Real {
         // read, never a path that may designate a newer one (C7).
         let wd = watches.add(
             format!("/proc/self/fd/{}", dir.dir.as_raw_fd()),
-            inotify::WatchMask::DELETE | inotify::WatchMask::ONLYDIR,
+            inotify::WatchMask::CREATE | inotify::WatchMask::DELETE | inotify::WatchMask::ONLYDIR,
         )?;
         let id = wd.get_watch_descriptor_id();
         self.wds.insert(id, wd);
@@ -697,35 +741,40 @@ impl Kernel for Real {
         self.wds.clear();
     }
 
-    fn unwatch(&mut self, wd: i32) {
-        if let (Some(w), Some(d)) = (self.watches.as_mut(), self.wds.remove(&wd)) {
-            // Already gone with its directory: nothing to do.
-            let _ = w.remove(d);
+    fn unwatch(&mut self, wd: i32) -> bool {
+        match (self.watches.as_mut(), self.wds.remove(&wd)) {
+            // An error: already gone with its directory.
+            (Some(w), Some(d)) => w.remove(d).is_ok(),
+            _ => false,
         }
     }
 
-    fn events(&mut self) -> Option<WatchStream> {
+    fn events(&mut self) -> io::Result<WatchStream> {
         use futures_util::StreamExt;
         use inotify::EventMask;
-        let stream = match inotify::Inotify::init().and_then(|i| i.into_event_stream([0u8; 4096])) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!(
-                    "the control group watcher cannot be created ({e}): ended launch scopes are found by a check every minute instead"
-                );
-                return None;
-            }
-        };
+        let stream = inotify::Inotify::init().and_then(|i| i.into_event_stream([0u8; 4096]))?;
         self.watches = Some(stream.watches());
         self.wds.clear();
-        Some(Box::pin(stream.map(|e| match e {
-            Ok(e) if e.mask.contains(EventMask::Q_OVERFLOW) => WatchEvent::Overflow,
-            Ok(e) if e.mask.contains(EventMask::IGNORED) => WatchEvent::Ignored(e.wd.get_watch_descriptor_id()),
-            Ok(e) => WatchEvent::Deleted {
-                wd: e.wd.get_watch_descriptor_id(),
-                name: e.name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            },
-            Err(e) => WatchEvent::Failed(e.to_string()),
+        Ok(Box::pin(stream.filter_map(|e| {
+            let event = match e {
+                Ok(e) if e.mask.contains(EventMask::Q_OVERFLOW) => Some(WatchEvent::Overflow),
+                Ok(e) if e.mask.contains(EventMask::IGNORED) => {
+                    Some(WatchEvent::Ignored(e.wd.get_watch_descriptor_id()))
+                }
+                // A name that is not UTF-8 is no tree directory and no
+                // application (16 C3); a dynamic attachment's has one.
+                Ok(e) if e.mask.contains(EventMask::ISDIR) => {
+                    let wd = e.wd.get_watch_descriptor_id();
+                    match e.name.and_then(|n| n.into_string().ok()) {
+                        Some(name) if e.mask.contains(EventMask::CREATE) => Some(WatchEvent::Created { wd, name }),
+                        Some(name) if e.mask.contains(EventMask::DELETE) => Some(WatchEvent::Deleted { wd, name }),
+                        _ => None,
+                    }
+                }
+                Ok(_) => None,
+                Err(e) => Some(WatchEvent::Failed(e.to_string())),
+            };
+            std::future::ready(event)
         })))
     }
 }
@@ -895,7 +944,7 @@ struct Task<K: Kernel> {
     /// The launch attachments to verify at the next pass (D6), or all.
     launch_dirty: BTreeSet<(Number, u64)>,
     launch_all: bool,
-    watch: launch::Watching,
+    watch: tree::Watching,
     /// The check of every launch attachment while one is unwatched or the
     /// watcher is not running (D6).
     sweep: Option<Instant>,
@@ -963,7 +1012,7 @@ impl<K: Kernel> Task<K> {
             last: None,
             launch_dirty: BTreeSet::new(),
             launch_all: false,
-            watch: launch::Watching::default(),
+            watch: tree::Watching::default(),
             sweep: None,
         }
     }
@@ -1006,10 +1055,23 @@ impl<K: Kernel> Task<K> {
         // no pass after it.
         let mut quiet = false;
         loop {
-            if events.is_none() && !self.watch.failed && self.has_launch() {
-                events = self.kernel.as_mut().and_then(K::events);
-                self.watch.running = events.is_some();
-                self.watch.failed = events.is_none();
+            if events.is_none() && self.watch.retry.is_none_or(|t| t <= Instant::now()) && self.watcher_needed() {
+                match self.kernel.as_mut().map(K::events) {
+                    Some(Ok(s)) => {
+                        events = Some(s);
+                        self.watch.started();
+                    }
+                    Some(Err(e)) => {
+                        if !self.watch.failed {
+                            tracing::warn!(
+                                "the control group watcher cannot be created ({e}): it is tried again; meanwhile ended scopes are found by a check every minute and applications by a walk every 30 s"
+                            );
+                        }
+                        self.watch.error = Some((e.raw_os_error(), e.to_string()));
+                        self.watch.lost();
+                    }
+                    None => {}
+                }
             }
             if !std::mem::take(&mut quiet) {
                 self.pass().await;
@@ -1076,9 +1138,9 @@ impl<K: Kernel> Task<K> {
                     // What the event added: a pass that returned early may
                     // have left keys pending, which a quiet event leaves for
                     // the next pass that runs.
-                    let before = (self.launch_all, self.launch_dirty.len(), self.watch.ended.len());
+                    let before = (self.launch_all, self.launch_dirty.len(), self.watch.pending(), self.watch.walk_at);
                     if self.on_watch_event(e) {
-                        quiet = (self.launch_all, self.launch_dirty.len(), self.watch.ended.len()) == before;
+                        quiet = (self.launch_all, self.launch_dirty.len(), self.watch.pending(), self.watch.walk_at) == before;
                     } else {
                         events = None;
                         self.k(K::stop_watching).await;
@@ -1088,6 +1150,11 @@ impl<K: Kernel> Task<K> {
                     self.sweep = None;
                     self.watch.unwatched.clear();
                     self.launch_all = true;
+                }
+                () = tokio::time::sleep_until(self.watch.retry.unwrap_or(far)), if events.is_none() && self.watch.retry.is_some() => {}
+                () = tokio::time::sleep_until(self.watch.walk_at.unwrap_or(far)), if self.watch.walk_at.is_some() => {
+                    self.watch.walk_at = None;
+                    self.watch.walk = true;
                 }
                 () = tokio::time::sleep_until(self.retry.unwrap_or(far)), if self.retry.is_some() => {
                     self.retry = None;
@@ -1253,6 +1320,8 @@ impl<K: Kernel> Task<K> {
 
     async fn pass(&mut self) {
         if self.setup.groups.is_empty() && self.attachments.is_empty() && self.waiting.is_empty() && self.started {
+            // The tree's watches released.
+            self.tree_pass().await;
             return;
         }
         let missing = matches!(
@@ -1298,6 +1367,7 @@ impl<K: Kernel> Task<K> {
             self.detach(key).await;
         }
         if missing || self.setup.groups.iter().all(|g| !self.setup.usable(g)) {
+            self.tree_pass().await;
             self.conflicts.clear();
             self.holds_own.clear();
             self.write_record().await;
@@ -1494,7 +1564,7 @@ impl<K: Kernel> Task<K> {
         let keys: Vec<(Number, u64)> = self
             .attachments
             .iter()
-            .filter(|(_, a)| !a.launch())
+            .filter(|(_, a)| !a.dynamic())
             .map(|(k, _)| *k)
             .collect();
         for key in keys {
@@ -2230,6 +2300,7 @@ impl<K: Kernel> Task<K> {
             failures_total: self.failures_total.clone(),
             record_error: self.record_error.clone(),
             holds_own: self.holds_own.clone(),
+            watch_limits: self.watch_limits(),
         }
     }
 
@@ -2255,7 +2326,9 @@ impl<K: Kernel> Task<K> {
     }
 }
 
+mod apps;
 mod launch;
+mod tree;
 
 #[cfg(test)]
 mod tests;

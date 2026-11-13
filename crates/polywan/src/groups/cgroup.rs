@@ -116,6 +116,40 @@ fn open_root() -> Result<File, OpenError> {
     }
 }
 
+/// The hierarchy's root, opened: the parent of `/user.slice`, watched so
+/// that a `/user.slice` created later is found (design note 16 R2-5).
+pub fn open_hierarchy_root() -> Result<Opened, OpenError> {
+    let dir = open_root()?;
+    let inode = dir.metadata().map_err(OpenError::Io)?.ino();
+    Ok(Opened {
+        path: "/".to_owned(),
+        dir,
+        inode,
+    })
+}
+
+/// The names of the sub-directories of the opened control group, sorted;
+/// a name that is not UTF-8 is left out (never a tree node or an
+/// application, design note 16 C3), one removed while reading too.
+pub fn children(dir: &Opened) -> io::Result<Vec<String>> {
+    use std::os::fd::AsRawFd;
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(format!("/proc/self/fd/{}", dir.dir.as_raw_fd()))? {
+        let entry = entry?;
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+        if let Ok(name) = entry.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 /// Whether the unified hierarchy is mounted at [`ROOT`].
 pub fn unified() -> Result<(), OpenError> {
     open_root().map(drop)

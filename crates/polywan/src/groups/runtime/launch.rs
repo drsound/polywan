@@ -33,35 +33,6 @@ use crate::doc::ErrorCode;
 /// The check of every launch attachment while one is unwatched (D6).
 const SWEEP: Duration = Duration::from_secs(60);
 
-/// The watcher's bookkeeping (D6, C7): by watch descriptor, the watched
-/// parent's identity and the attachments below it.
-#[derive(Debug, Default)]
-pub(super) struct Watching {
-    /// The event stream is being read.
-    pub running: bool,
-    /// The watcher could not be created or stopped: checks every minute.
-    pub failed: bool,
-    pub by_wd: BTreeMap<i32, Watched>,
-    pub of: BTreeMap<(Number, u64), i32>,
-    /// Attachments whose watch could not be added (retried each minute).
-    pub unwatched: BTreeSet<(Number, u64)>,
-    /// Attachments whose scope could not be read when an event or a check
-    /// asked (inspected again each minute; an event is not repeated).
-    pub unknown: BTreeSet<(Number, u64)>,
-    /// Attachments to remove whose pin could not be removed yet (retried
-    /// each minute, whatever their scope's state).
-    pub removing: BTreeSet<(Number, u64)>,
-    /// Descriptors whose watch ended with its directory, to forget.
-    pub ended: Vec<i32>,
-    warned: bool,
-}
-
-#[derive(Debug, Default)]
-pub(super) struct Watched {
-    parent_inode: u64,
-    children: BTreeSet<(Number, u64)>,
-}
-
 /// The watcher's next event; never ready without a watcher.
 pub(super) async fn next_event(events: &mut Option<WatchStream>) -> Option<WatchEvent> {
     use futures_util::StreamExt;
@@ -85,7 +56,7 @@ fn ancestors(path: &str) -> Vec<String> {
     (1..c.len()).map(|n| format!("/{}", c[..n].join("/"))).collect()
 }
 
-fn last_component(path: &str) -> Option<&str> {
+pub(super) fn last_component(path: &str) -> Option<&str> {
     cgroup::components(path)?.last().copied()
 }
 
@@ -123,7 +94,7 @@ enum WatchFail {
 impl<K: Kernel> Task<K> {
     /// Whether the configuration or the attachments hold launches.
     pub(super) fn has_launch(&self) -> bool {
-        self.setup.groups.iter().any(|g| g.launcher().is_some()) || self.attachments.values().any(Attachment::launch)
+        self.setup.groups.iter().any(|g| g.launcher().is_some()) || self.attachments.values().any(Attachment::dynamic)
     }
 
     /// Whether a waiting pin is a launcher group's.
@@ -137,20 +108,26 @@ impl<K: Kernel> Task<K> {
     fn launch_keys(&self) -> BTreeSet<(Number, u64)> {
         self.attachments
             .iter()
-            .filter(|(_, a)| a.launch())
+            .filter(|(_, a)| a.dynamic())
             .map(|(k, _)| *k)
             .collect()
     }
 
     /// The launch part of a pass (C11).
     pub(super) async fn launch_pass(&mut self) {
+        self.tree_pass().await;
         self.judge_launch_pins().await;
         for key in std::mem::take(&mut self.watch.removing) {
             self.remove_launch(key).await;
         }
         let ended = std::mem::take(&mut self.watch.ended);
         if !ended.is_empty() {
-            self.k(move |k| ended.into_iter().for_each(|wd| k.unwatch(wd))).await;
+            self.k(move |k| {
+                ended.into_iter().for_each(|wd| {
+                    k.unwatch(wd);
+                })
+            })
+            .await;
         }
         self.ensure_watches().await;
         let keys = if std::mem::take(&mut self.launch_all) {
@@ -163,62 +140,11 @@ impl<K: Kernel> Task<K> {
         self.prune_reported().await;
         let unwatched = !self.watch.running || !self.watch.unwatched.is_empty() || !self.watch.unknown.is_empty();
         let pending =
-            (unwatched && self.attachments.values().any(Attachment::launch)) || !self.watch.removing.is_empty();
+            (unwatched && self.attachments.values().any(Attachment::dynamic)) || !self.watch.removing.is_empty();
         if !pending {
             self.sweep = None;
         } else if self.sweep.is_none() {
             self.sweep = Some(Instant::now() + SWEEP);
-        }
-    }
-
-    /// A watcher event (D6); `false` when the watcher stopped.
-    pub(super) fn on_watch_event(&mut self, e: Option<WatchEvent>) -> bool {
-        match e {
-            None | Some(WatchEvent::Failed(_)) => {
-                let why = match e {
-                    Some(WatchEvent::Failed(m)) => m,
-                    _ => "it ended".into(),
-                };
-                tracing::warn!(
-                    "the control group watcher stopped ({why}): ended launch scopes are found by a check every minute instead"
-                );
-                self.watch.running = false;
-                self.watch.failed = true;
-                self.watch.by_wd.clear();
-                self.watch.of.clear();
-                self.launch_all = true;
-                false
-            }
-            Some(WatchEvent::Overflow) => {
-                self.launch_all = true;
-                true
-            }
-            Some(WatchEvent::Ignored(wd)) => {
-                // Its directory is gone, and the scopes below it with it:
-                // verified (and watched again if they are not).
-                self.watch.ended.push(wd);
-                if let Some(w) = self.watch.by_wd.remove(&wd) {
-                    for c in w.children {
-                        self.watch.of.remove(&c);
-                        self.launch_dirty.insert(c);
-                    }
-                }
-                true
-            }
-            Some(WatchEvent::Deleted { wd, name }) => {
-                if let Some(w) = self.watch.by_wd.get(&wd) {
-                    for c in &w.children {
-                        if self
-                            .attachments
-                            .get(c)
-                            .is_some_and(|a| last_component(&a.cgroup) == Some(name.as_str()))
-                        {
-                            self.launch_dirty.insert(*c);
-                        }
-                    }
-                }
-                true
-            }
         }
     }
 
@@ -231,13 +157,14 @@ impl<K: Kernel> Task<K> {
         let Some(wd) = self.watch.of.remove(&key) else {
             return;
         };
-        let empty = self.watch.by_wd.get_mut(&wd).is_some_and(|w| {
-            w.children.remove(&key);
-            w.children.is_empty()
+        // The last role released unwatches it (R2-5).
+        let empty = self.watch.nodes.get_mut(&wd).is_some_and(|w| {
+            w.dynamic.remove(&key);
+            w.dynamic.is_empty() && w.place.is_none()
         });
         if empty {
-            self.watch.by_wd.remove(&wd);
-            self.k(move |k| k.unwatch(wd)).await;
+            self.watch.nodes.remove(&wd);
+            self.unwatch_all(vec![wd]).await;
         }
     }
 
@@ -259,6 +186,7 @@ impl<K: Kernel> Task<K> {
                 self.watch.unwatched.insert(key);
                 continue;
             };
+            let parent_path = parent.clone();
             let (pin, path) = (a.pin.clone(), a.cgroup.clone());
             let r = self
                 .k(move |k| {
@@ -273,17 +201,27 @@ impl<K: Kernel> Task<K> {
                 .await;
             match r {
                 Ok((wd, inode, still)) => {
-                    let w = self.watch.by_wd.entry(wd).or_default();
-                    if w.parent_inode != inode && !w.children.is_empty() {
+                    let w = self.watch.nodes.entry(wd).or_default();
+                    if w.inode != inode && (!w.dynamic.is_empty() || w.place.is_some()) {
                         // A descriptor given again for another directory:
-                        // the former children are verified.
-                        for c in std::mem::take(&mut w.children) {
+                        // the former children are verified, its tree role
+                        // forgotten.
+                        let old = std::mem::take(&mut w.dynamic);
+                        if w.place.take().is_some() {
+                            let path = std::mem::take(&mut w.path);
+                            self.watch.tree.remove(&path);
+                        }
+                        for c in old {
                             self.watch.of.remove(&c);
                             self.launch_dirty.insert(c);
                         }
                     }
-                    w.parent_inode = inode;
-                    w.children.insert(key);
+                    let w = self.watch.nodes.entry(wd).or_default();
+                    if w.path.is_empty() {
+                        w.path = parent_path;
+                    }
+                    w.inode = inode;
+                    w.dynamic.insert(key);
                     self.watch.of.insert(key, wd);
                     match still {
                         Scope::Holds => {}
@@ -735,7 +673,7 @@ impl<K: Kernel> Task<K> {
         let nested: BTreeSet<(Number, u64)> = self
             .attachments
             .iter()
-            .filter(|(_, a)| a.group != g.number && a.launch() && cgroup::nested(&a.cgroup, &path))
+            .filter(|(_, a)| a.group != g.number && a.dynamic() && cgroup::nested(&a.cgroup, &path))
             .map(|(k, _)| *k)
             .collect();
         self.verify_launch(nested).await;
