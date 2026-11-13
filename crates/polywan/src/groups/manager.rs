@@ -847,6 +847,74 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: mpsc::Sender<Units>) {
     }
 }
 
+/// A scripted system manager for the groups task's unit tests: the
+/// handshakes it reports before and after a `Manager.Reload()` (which runs
+/// the generator), what fails, and what was asked.
+#[cfg(test)]
+#[derive(Default)]
+pub struct Script {
+    /// What the manager reports until a successful reload.
+    pub before: BTreeMap<String, Handshake>,
+    /// What it reports after one.
+    pub after: BTreeMap<String, Handshake>,
+    /// A reload's failure.
+    pub reload_error: Option<String>,
+    /// A reading's failure.
+    pub read_error: Option<String>,
+    /// Reloads asked, successful or not.
+    pub reloads: u32,
+    /// The names of each reading.
+    pub reads: Vec<Vec<String>>,
+    /// A reload succeeded: `after` is reported.
+    pub reloaded: bool,
+}
+
+#[cfg(test)]
+impl Manager {
+    /// A manager answering `handshakes` and `reload` from `script`; the
+    /// other calls fail or do nothing.
+    pub fn scripted(script: std::sync::Arc<std::sync::Mutex<Script>>) -> Manager {
+        let (tx, mut rx) = mpsc::channel(16);
+        tokio::spawn(async move {
+            while let Some(c) = rx.recv().await {
+                let mut s = script.lock().unwrap();
+                match c {
+                    Command::Handshakes(names, tx) => {
+                        s.reads.push(names.clone());
+                        let r = match &s.read_error {
+                            Some(e) => Err(e.clone()),
+                            None => {
+                                let from = if s.reloaded { &s.after } else { &s.before };
+                                Ok(names
+                                    .iter()
+                                    .filter_map(|n| Some((n.clone(), from.get(n)?.clone())))
+                                    .collect())
+                            }
+                        };
+                        let _ = tx.send(r);
+                    }
+                    Command::Reload(tx) => {
+                        s.reloads += 1;
+                        let r = match &s.reload_error {
+                            Some(e) => Err(e.clone()),
+                            None => {
+                                s.reloaded = true;
+                                Ok(())
+                            }
+                        };
+                        let _ = tx.send(r);
+                    }
+                    Command::Resolve(_, tx) => {
+                        let _ = tx.send(Err("scripted".into()));
+                    }
+                    Command::Watch(_) | Command::Resync => {}
+                }
+            }
+        });
+        Manager { tx }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

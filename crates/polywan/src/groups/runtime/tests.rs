@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::groups::manager::{Handshake, Script};
 use crate::groups::pins::Facts;
 
 /// The fake kernel's world: control groups by path (inode), pins with the
@@ -647,4 +648,299 @@ async fn fr_grp_2_a_service_kept_from_starting_until_it_runs() {
     t.pass().await;
     assert!(t.answered.is_empty());
     assert_eq!(t.snapshot().services[0].attachment, ServiceAttachment::AttachedInPlace);
+}
+
+/// A handshake entry as systemd reports it: the binary under test (the
+/// effective check compares with `/proc/self/exe`), `attach --unit NAME`
+/// and the flags.
+fn entry(name: &str, fail_closed: bool, flags: &[&str]) -> effective::Exec {
+    let binary = effective::own_binary().unwrap();
+    let mut argv = vec![binary.clone(), "attach".into(), "--unit".into(), name.into()];
+    if fail_closed {
+        argv.push("--fail-closed".into());
+    }
+    effective::Exec {
+        path: binary,
+        argv,
+        flags: flags.iter().map(|f| (*f).to_owned()).collect(),
+    }
+}
+
+/// The generator's drop-in, as `DropInPaths` lists it.
+fn generated(name: &str) -> Vec<String> {
+    vec![format!("{}/{name}.d/{}", effective::GENERATOR_DIR, effective::DROP_IN)]
+}
+
+fn effective_entry(name: &str, fail_closed: bool) -> Handshake {
+    (vec![entry(name, fail_closed, &["privileged"])], generated(name))
+}
+
+fn missing_entry() -> Handshake {
+    (Vec::new(), Vec::new())
+}
+
+type Shared = Arc<Mutex<Script>>;
+
+/// A task with the scripted manager, connected, the services of `groups`
+/// known and running.
+fn task_with_manager(groups: Vec<GroupSpec>, script: &Shared) -> Task<Fake> {
+    let fake = Fake::default();
+    let names: Vec<String> = groups.iter().filter_map(|g| g.unit().map(str::to_owned)).collect();
+    let mut t = task(&fake, setup(groups, Availability::Available));
+    t.manager = Some(Manager::scripted(script.clone()));
+    t.units = Some(Units {
+        link: Link::Connected,
+        units: names
+            .iter()
+            .map(|n| (n.clone(), running(n, Some(&format!("/system.slice/{n}")))))
+            .collect(),
+        reloads: 1,
+    });
+    t
+}
+
+fn script(before: &[(&str, Handshake)], after: &[(&str, Handshake)]) -> Shared {
+    Arc::new(Mutex::new(Script {
+        before: before.iter().map(|(n, h)| ((*n).to_owned(), h.clone())).collect(),
+        after: after.iter().map(|(n, h)| ((*n).to_owned(), h.clone())).collect(),
+        ..Default::default()
+    }))
+}
+
+#[tokio::test]
+async fn fr_grp_2_startup_reloads_the_manager_only_when_a_handshake_is_not_effective() {
+    // Every handshake effective: read once, no reload.
+    let s = script(
+        &[
+            ("a.service", effective_entry("a.service", true)),
+            ("b.service", effective_entry("b.service", false)),
+        ],
+        &[],
+    );
+    let mut t = task_with_manager(vec![group(1, "a.service", true), group(2, "b.service", false)], &s);
+    t.check_effective().await;
+    assert_eq!(s.lock().unwrap().reloads, 0);
+    assert_eq!(t.effective["a.service"], effective::State::Effective);
+    assert_eq!(t.effective["b.service"], effective::State::Effective);
+    assert_eq!(t.owed, None);
+    assert_eq!(t.confirmed, None, "a startup's check confirms nothing");
+    // Nothing owed and no manager reload since: not read again.
+    t.check_effective().await;
+    assert_eq!(s.lock().unwrap().reads.len(), 1);
+
+    // One missing (the configuration was written after the generator ran):
+    // one reload, then read again, effective.
+    let s = script(
+        &[("a.service", missing_entry())],
+        &[("a.service", effective_entry("a.service", true))],
+    );
+    let mut t = task_with_manager(vec![group(1, "a.service", true)], &s);
+    t.check_effective().await;
+    let sc = s.lock().unwrap();
+    assert_eq!(sc.reloads, 1);
+    assert_eq!(sc.reads.len(), 2);
+    drop(sc);
+    assert_eq!(t.effective["a.service"], effective::State::Effective);
+    assert_eq!(t.snapshot().services[0].handshake, Some(effective::State::Effective));
+}
+
+#[tokio::test]
+async fn fr_grp_2_a_mismatch_the_reload_does_not_fix_stays_in_the_status() {
+    // An administrator's drop-in of the same name shadows the generated
+    // one: the reload changes nothing.
+    let shadowed = (
+        Vec::new(),
+        vec!["/etc/systemd/system/a.service.d/polywan-attach.conf".to_owned()],
+    );
+    let s = script(&[("a.service", shadowed.clone())], &[("a.service", shadowed)]);
+    let mut t = task_with_manager(vec![group(1, "a.service", false)], &s);
+    t.check_effective().await;
+    assert_eq!(s.lock().unwrap().reloads, 1);
+    assert_eq!(t.effective["a.service"], effective::State::Shadowed);
+    assert_eq!(t.snapshot().services[0].handshake, Some(effective::State::Shadowed));
+}
+
+#[tokio::test]
+async fn fr_grp_2_a_reload_names_only_the_services_it_changed() {
+    // b's handshake is ignored (`-`) before the reload; the reload makes a
+    // terminal and the manager's reload leaves a without --fail-closed.
+    let ignored = (
+        vec![entry("b.service", false, &["privileged", "ignore-failure"])],
+        generated("b.service"),
+    );
+    let s = script(
+        &[
+            ("a.service", effective_entry("a.service", false)),
+            ("b.service", ignored.clone()),
+        ],
+        &[
+            ("a.service", effective_entry("a.service", false)),
+            ("b.service", ignored),
+        ],
+    );
+    let mut t = task_with_manager(vec![group(1, "a.service", false), group(2, "b.service", false)], &s);
+    t.setup.groups[0].terminal = true;
+    t.owed = Some(Owed::Reload {
+        seq: 7,
+        changed: true,
+        services: ["a.service".to_owned()].into(),
+    });
+    t.check_effective().await;
+    assert_eq!(s.lock().unwrap().reloads, 1);
+    let (seq, failed) = t.confirmed.clone().unwrap();
+    assert_eq!(seq, 7);
+    assert_eq!(
+        failed,
+        vec![Failed::Mismatch {
+            unit: "a.service".into(),
+            state: effective::State::WrongArguments,
+        }],
+        "b's mismatch, which the reload did not cause, is not in its answer"
+    );
+    assert_eq!(t.effective["b.service"], effective::State::Ignored);
+    assert_eq!(t.owed, None);
+}
+
+#[tokio::test]
+async fn fr_grp_2_a_reload_that_changes_no_handshake_asks_no_manager_reload() {
+    let s = script(&[("a.service", missing_entry())], &[]);
+    let mut t = task_with_manager(vec![group(1, "a.service", false)], &s);
+    t.owed = Some(Owed::Reload {
+        seq: 3,
+        changed: false,
+        services: BTreeSet::new(),
+    });
+    t.check_effective().await;
+    let sc = s.lock().unwrap();
+    assert_eq!(sc.reloads, 0);
+    assert_eq!(sc.reads.len(), 1, "read again for the status");
+    drop(sc);
+    assert_eq!(t.confirmed, Some((3, Vec::new())));
+    assert_eq!(t.effective["a.service"], effective::State::Missing);
+}
+
+#[tokio::test]
+async fn fr_grp_2_a_failed_manager_reload_is_a_failed_step() {
+    let s = script(&[("a.service", missing_entry())], &[]);
+    s.lock().unwrap().reload_error = Some("access denied".into());
+    let mut t = task_with_manager(vec![group(1, "a.service", false)], &s);
+    t.owed = Some(Owed::Reload {
+        seq: 4,
+        changed: true,
+        services: ["a.service".to_owned()].into(),
+    });
+    t.check_effective().await;
+    let (_, failed) = t.confirmed.clone().unwrap();
+    assert!(
+        failed.contains(&Failed::ManagerReload("access denied".into())),
+        "{failed:?}"
+    );
+    assert!(
+        failed.contains(&Failed::Mismatch {
+            unit: "a.service".into(),
+            state: effective::State::Missing,
+        }),
+        "{failed:?}"
+    );
+
+    // A failed reading: the earlier states kept, the step failed.
+    let s = script(&[], &[]);
+    s.lock().unwrap().read_error = Some("timed out".into());
+    let mut t = task_with_manager(vec![group(1, "a.service", false)], &s);
+    t.effective.insert("a.service".into(), effective::State::Effective);
+    t.owed = Some(Owed::Reload {
+        seq: 5,
+        changed: false,
+        services: BTreeSet::new(),
+    });
+    t.check_effective().await;
+    assert_eq!(t.confirmed, Some((5, vec![Failed::Read("timed out".into())])));
+    assert_eq!(t.effective["a.service"], effective::State::Effective);
+}
+
+#[tokio::test]
+async fn fr_grp_2_a_reload_while_the_manager_is_unreachable() {
+    let s = script(&[], &[]);
+    let mut t = task_with_manager(vec![group(1, "a.service", false)], &s);
+    t.units.as_mut().unwrap().link = Link::Unreachable;
+    // Nothing to ask the manager for: confirmed at once, without failure.
+    t.owed = Some(Owed::Reload {
+        seq: 1,
+        changed: false,
+        services: BTreeSet::new(),
+    });
+    t.check_effective().await;
+    assert_eq!(t.confirmed.take(), Some((1, Vec::new())));
+    // Changed handshakes need the manager: a failed step.
+    t.owed = Some(Owed::Reload {
+        seq: 2,
+        changed: true,
+        services: ["a.service".to_owned()].into(),
+    });
+    t.check_effective().await;
+    assert!(matches!(
+        t.confirmed.take(),
+        Some((2, f)) if matches!(f.as_slice(), [Failed::ManagerReload(_)])
+    ));
+    // At startup: owed until the connection.
+    t.owed = Some(Owed::Startup);
+    t.check_effective().await;
+    assert_eq!(t.owed, Some(Owed::Startup));
+    assert!(s.lock().unwrap().reads.is_empty());
+}
+
+#[tokio::test]
+async fn fr_grp_2_an_unrelated_manager_reload_reads_the_handshakes_again() {
+    let s = script(&[("a.service", effective_entry("a.service", false))], &[]);
+    let mut t = task_with_manager(vec![group(1, "a.service", false)], &s);
+    t.check_effective().await;
+    assert_eq!(t.effective["a.service"], effective::State::Effective);
+    // An administrator's drop-in resets ExecStartPre=, then daemon-reload:
+    // the reload count moves, the handshakes are read again, no manager
+    // reload is asked for (nothing owed).
+    s.lock().unwrap().before.insert("a.service".into(), missing_entry());
+    t.units.as_mut().unwrap().reloads += 1;
+    t.check_effective().await;
+    assert_eq!(s.lock().unwrap().reloads, 0);
+    assert_eq!(s.lock().unwrap().reads.len(), 2);
+    assert_eq!(t.effective["a.service"], effective::State::Missing);
+}
+
+#[tokio::test]
+async fn fr_grp_2_unknown_services_and_a_missing_bus_are_not_read() {
+    let s = script(&[("a.service", effective_entry("a.service", false))], &[]);
+    let mut t = task_with_manager(vec![group(1, "a.service", false), group(2, "gone.service", false)], &s);
+    t.units.as_mut().unwrap().units.insert(
+        "gone.service".into(),
+        Ok(Unit {
+            load_state: "not-found".into(),
+            ..running("gone.service", None).unwrap()
+        }),
+    );
+    t.check_effective().await;
+    assert_eq!(s.lock().unwrap().reads, vec![vec!["a.service".to_owned()]]);
+    assert!(!t.effective.contains_key("gone.service"));
+    // A slice and a known conflict have no handshake to check.
+    let s = script(&[], &[]);
+    let mut t = task_with_manager(
+        vec![group(1, "a.slice", false), group(2, "systemd-resolved.service", false)],
+        &s,
+    );
+    t.check_effective().await;
+    assert_eq!(s.lock().unwrap().reads, vec![Vec::<String>::new()]);
+    assert_eq!(s.lock().unwrap().reloads, 0);
+    // No bus: nothing read, a reload confirmed at once.
+    let s = script(&[], &[]);
+    let mut t = task_with_manager(vec![group(1, "a.service", false)], &s);
+    t.effective.insert("a.service".into(), effective::State::Missing);
+    t.setup.bus_missing = true;
+    t.owed = Some(Owed::Reload {
+        seq: 9,
+        changed: true,
+        services: ["a.service".to_owned()].into(),
+    });
+    t.check_effective().await;
+    assert!(t.effective.is_empty());
+    assert_eq!(t.confirmed, Some((9, Vec::new())));
+    assert!(s.lock().unwrap().reads.is_empty());
 }
