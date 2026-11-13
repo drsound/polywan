@@ -399,15 +399,28 @@ impl<K: Kernel> Task<K> {
         let (value, path, number) = (g.value(), a.cgroup.clone(), g.number);
         let r = self
             .k(move |k| {
-                // The same incarnation first, by identity: never a newer
-                // scope at the path marked, even for a moment (Codex R9).
+                // The same incarnation first: never a newer scope at the
+                // path marked (Codex R9). With the pin gone no live link
+                // proves the identity, so the directory's inode must be the
+                // full ID (64-bit kernels, whose IDs are never reused);
+                // where it holds only the low half (32-bit kernels), the
+                // new link's full ID must equal it before it is pinned, and
+                // anything else is detached at once (R3).
                 let opened = match k.open(&path) {
                     Ok(o) if cgroup::designates(o.inode, key.1) => o,
                     Err(OpenError::Io(_)) => return Again::Unknown,
                     _ => return Again::Ended,
                 };
-                match k.attach_held(value, &opened).and_then(|id| k.pin_held(number, id)) {
-                    Ok(pin) => Again::Pinned(pin),
+                let exact = opened.inode == key.1;
+                match k.attach_held(value, &opened) {
+                    Ok(id) if exact || id == key.1 => match k.pin_held(number, id) {
+                        Ok(pin) => Again::Pinned(pin),
+                        Err(e) => Again::Failed(e),
+                    },
+                    Ok(_) => {
+                        k.drop_held();
+                        Again::Ended
+                    }
                     Err(e) => Again::Failed(e),
                 }
             })

@@ -1964,6 +1964,40 @@ async fn fr_grp_3_a_launch_pin_removed_by_someone_else_is_made_again() {
     assert_eq!(fake.0.lock().unwrap().attaches, 2);
 }
 
+/// Codex R3: on a 32-bit kernel (the inode is the ID's low half), a scope
+/// at the path whose low half matches but whose full ID differs (another
+/// generation) is never pinned by the repair.
+#[tokio::test]
+async fn fr_grp_3_a_repair_on_a_32_bit_kernel_requires_the_full_id() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    t.started = true;
+    let id = (1u64 << 32) | 500;
+    let path = own_cgroup();
+    fake.0.lock().unwrap().cgroups.insert(path.clone(), 500);
+    t.attachments.insert(
+        (Number::new(1).unwrap(), id),
+        Attachment {
+            group: Number::new(1).unwrap(),
+            key: GroupKey::Launcher("web".into()),
+            cgroup: path,
+            cgroup_id: id,
+            pin: pin_path(1, id),
+            in_place: false,
+            coverage_unknown: false,
+            since: now(),
+        },
+    );
+    t.launch_all = true;
+    t.pass().await;
+    let w = fake.0.lock().unwrap();
+    assert_eq!(w.attaches, 1, "attached to learn the full ID");
+    assert!(w.held.is_none(), "and detached at once");
+    assert!(w.pins.is_empty(), "never pinned");
+    drop(w);
+    assert!(t.attachments.is_empty());
+}
+
 /// Codex R8: a valid request reusing an attachment whose removal is
 /// pending cancels that removal.
 #[tokio::test]

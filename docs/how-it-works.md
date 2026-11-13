@@ -333,13 +333,13 @@ A local policy with `launcher = "NAME"` covers the programs you start with `poly
 
 ```toml
 # Programs started with "polywan launch work -- PROGRAM" use the line
-# called "office"; with fallback = "balance" they use the others while
-# office is down.
+# called "fiber"; with fallback = "balance" they use the others while
+# fiber is down.
 [[policy]]
-name = "work-via-office"
+name = "work-via-fiber"
 scope = "local"
 launcher = "work"
-uplink = "office"
+uplink = "fiber"
 fallback = "balance"
 ```
 
