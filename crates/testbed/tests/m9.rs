@@ -104,7 +104,7 @@ fn portal_events(f: &Polywan, after: u64) -> Result<Vec<(String, String)>> {
 }
 
 fn wait_ended(f: &Polywan, after: u64, reason: &str, timeout: Duration) -> Result<Duration> {
-    f.wait_event(after, "portal_login_ended", &format!("ended ({reason})"), 1, timeout)
+    f.wait_event(after, "portal_login_ended", &format!(" ({reason})"), 1, timeout)
 }
 
 /// Where `count` new TCP connections from `node` leave, by uplink.

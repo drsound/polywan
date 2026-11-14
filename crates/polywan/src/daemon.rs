@@ -575,10 +575,14 @@ impl Pending {
 /// FR-EV-1; design note 17 E1): for every reload, SIGHUP's included, with
 /// the reload's answer's rule (FR-API-3): `applied` once the applied
 /// generation includes it and the groups task confirmed the registered
-/// services' handshakes, `partial` at its first failed step. A reload
-/// committed meanwhile ends the wait: its application includes the earlier
-/// one's.
+/// services' handshakes, `partial` at its first failed step (a failed
+/// handshake included). A reload committed before any pass set this one's
+/// target ends it as `superseded`; one whose target was set completes on
+/// its own evidence (Codex PK17B-1).
 struct ReloadApplication {
+    /// The commit's number in this run: a reload's identity, which its
+    /// digest is not (two reloads can read the same bytes; Codex PK17B-7).
+    id: u64,
     old: String,
     new: String,
     added: ReloadChanges,
@@ -1328,7 +1332,12 @@ struct Daemon {
     /// The last reload since the start (FR-API-6 `daemon`).
     last_reload: Option<status::LastReload>,
     /// The committed reload whose application is awaited.
-    reload_applying: Option<ReloadApplication>,
+    /// Committed reloads awaiting their application, oldest first.
+    reload_applying: Vec<ReloadApplication>,
+    /// The number of the last committed reload ([`ReloadApplication::id`]).
+    reloads_committed: u64,
+    /// The committed reload `last_reload` shows; none after a rejection.
+    last_reload_id: Option<u64>,
     /// How the previous run ended, as `daemon_started` reports it.
     previous_run: status::PreviousRunStatus,
     /// The start, for the uptime.
@@ -2264,7 +2273,9 @@ pub async fn run(opts: Options) -> Result<()> {
         status_since: events::rfc3339(std::time::SystemTime::now()),
         conditions: Vec::new(),
         last_reload: None,
-        reload_applying: None,
+        reload_applying: Vec::new(),
+        reloads_committed: 0,
+        last_reload_id: None,
         previous_run: status::PreviousRunStatus::default(),
         started_at: std::time::Instant::now(),
         ownership: BTreeMap::new(),
@@ -7129,33 +7140,36 @@ impl Daemon {
         let _ = reply.send(answer);
     }
 
-    /// E1: the committed reload's application completed (the applied
-    /// generation includes it, the handshakes are confirmed).
+    /// E1: the committed reloads whose application completed (the applied
+    /// generation includes them, the handshakes are confirmed).
     fn check_reload_applied(&mut self) {
-        if self
-            .reload_applying
-            .as_ref()
-            .is_some_and(|r| r.handshakes.is_none() && r.target.is_some_and(|t| self.applied_generation >= t))
-        {
-            self.reload_applied();
+        let applied = self.applied_generation;
+        let (done, waiting) = std::mem::take(&mut self.reload_applying)
+            .into_iter()
+            .partition(|r| r.handshakes.is_none() && r.target.is_some_and(|t| applied >= t));
+        self.reload_applying = waiting;
+        for r in done {
+            self.reload_applied(r, false);
         }
     }
 
-    /// Emits `config_reloaded` for the reload awaiting its application:
+    /// Emits `config_reloaded` for the reload `r`: `superseded`, or
     /// `partial` with its failed steps, which `last_reload` then shows
-    /// (FR-EV-1, FR-API-6).
-    fn reload_applied(&mut self) {
-        let Some(r) = self.reload_applying.take() else {
-            return;
-        };
-        let (reason, message) = if r.steps.is_empty() {
+    /// (FR-EV-1, FR-API-6), or `applied`.
+    fn reload_applied(&mut self, r: ReloadApplication, superseded: bool) {
+        let (reason, message) = if superseded {
+            (
+                crate::doc::ReloadOutcome::Superseded,
+                "the configuration was reloaded, then replaced by a later reload before it was applied; the later reload has its own outcome".to_owned(),
+            )
+        } else if r.steps.is_empty() {
             (
                 crate::doc::ReloadOutcome::Applied,
                 "the configuration was reloaded and applied".to_owned(),
             )
         } else {
             if let Some(l) = &mut self.last_reload
-                && l.digest.as_deref() == Some(r.new.as_str())
+                && self.last_reload_id == Some(r.id)
             {
                 l.result = ReloadResult::Partial;
                 self.status_dirty = true;
@@ -7424,7 +7438,12 @@ impl Daemon {
     /// FR-EV-2: the findings whose lifecycle is `offload_changed` (its
     /// reasons and the scanner's rule findings), diffed by code and object,
     /// carried by the step's `offload_changed`, or by one of their own when
-    /// only they changed (the state then reported as it was).
+    /// only they changed (the state then reported as it was). While the
+    /// state has a transition not yet reported (its first report, or
+    /// reasons changed since the last one), the changes wait for that
+    /// transition's event, which the next offload plan emits: an event of
+    /// their own would spend the damper's first event and delay the state
+    /// change by 10 s (FR-EV-4; AS-74's suspension at startup on min).
     fn offload_findings(&mut self, findings: &[Finding]) {
         let current: BTreeMap<(Code, Object), Severity> = findings
             .iter()
@@ -7433,6 +7452,23 @@ impl Daemon {
             .collect();
         if current == self.offload_reported {
             return;
+        }
+        let has_event = self
+            .pending_events
+            .iter()
+            .any(|e| e.body.event_type() == crate::doc::EventType::OffloadChanged);
+        if !has_event {
+            let rt = &self.offload;
+            let inactive = match rt.plan.as_ref() {
+                Some(p) => p.inactive.clone(),
+                None => crate::offload::inactive(&self.cfg, rt.kernel.as_ref()),
+            };
+            if rt
+                .state
+                .unreported(self.cfg.routing.flow_offload, inactive.as_ref(), rt.removal_failed)
+            {
+                return;
+            }
         }
         let keys: BTreeSet<&(Code, Object)> = current.keys().chain(self.offload_reported.keys()).collect();
         let changes: Vec<FindingChange> = keys
@@ -7838,9 +7874,9 @@ impl Daemon {
             }
         }
         if let Some((seq, failed)) = &p.confirmed
-            && let Some(r) = &mut self.reload_applying
-            && r.handshakes == Some(*seq)
+            && let Some(i) = self.reload_applying.iter().position(|r| r.handshakes == Some(*seq))
         {
+            let r = &mut self.reload_applying[i];
             r.handshakes = None;
             r.steps
                 .extend(failed.iter().filter_map(report::failed_step).map(|f| ReloadStep {
@@ -7849,6 +7885,11 @@ impl Daemon {
                     operation: f.summary().to_owned(),
                     errno: None,
                 }));
+            // A failed handshake step makes it partial at once, as its answer.
+            if !r.steps.is_empty() {
+                let r = self.reload_applying.remove(i);
+                self.reload_applied(r, false);
+            }
         }
         if let Some((seq, failed)) = &p.confirmed
             && let Some(Active::Applying {
@@ -8834,10 +8875,8 @@ impl Daemon {
             self.sockets_due = true;
             self.status_dirty = true;
         }
-        for e in events {
-            info!("vpn_default_changed: {}", e.message);
-            self.pending_events.push(e);
-        }
+        // Logged when emitted (E9).
+        self.pending_events.extend(events);
         self.vpn.copies()
     }
 
@@ -10500,8 +10539,8 @@ impl Daemon {
             _ => BTreeSet::new(),
         };
         let (events, changed) = self.overlays.observe(&self.cfg, std::time::Instant::now(), &authorised);
+        // Logged when emitted (E9).
         for e in events {
-            info!("overlay_changed: {}", e.message);
             self.pending_events.push(e);
             self.status_dirty = true;
             // FR-ROUTE-10: the sockets that skip a derived overlay.
@@ -11775,15 +11814,21 @@ impl Daemon {
         self.pending_events
             .push(failure_event(&f.op, f.kind, f.errno, f.extack.as_deref()));
         self.apply_failed(&f.op);
-        // E1: a reload not yet applied is partial, as its answer.
-        if let Some(r) = &mut self.reload_applying {
+        // E1: a reload whose generation is not yet applied is partial, as
+        // its answer.
+        let applied = self.applied_generation;
+        let (hit, rest) = std::mem::take(&mut self.reload_applying)
+            .into_iter()
+            .partition(|r| r.target.is_none_or(|t| applied < t));
+        self.reload_applying = rest;
+        for mut r in hit {
             r.steps.push(ReloadStep {
                 code: Code::ApplyFailed,
                 object: Object::new(ObjectKind::Artifact, f.kind.as_str()),
                 operation: f.op.clone(),
                 errno: f.errno,
             });
-            self.reload_applied();
+            self.reload_applied(r, false);
         }
         // FR-REC-5: a command not yet applied reports the failed step.
         if let Some(Active::Applying { answer, reply, .. }) =
@@ -12368,6 +12413,7 @@ impl Daemon {
             result: ReloadResult::Rejected,
             digest: digest.clone(),
         });
+        self.last_reload_id = None;
         self.status_dirty = true;
         // A reload requested through the control socket gets the
         // findings (FR-API-3, FR-CFG-8, IMPL-11), unless another reload
@@ -12556,10 +12602,18 @@ impl Daemon {
         self.file_differs_since = None;
         self.file_findings.clear();
         let new = Arc::unwrap_or_clone(config);
-        // E1: an earlier reload still awaited is included in this one's
-        // application.
-        self.reload_applied();
-        self.reload_applying = Some(ReloadApplication {
+        // E1: an earlier reload that no pass took yet is applied with this
+        // one: superseded. One whose target is set completes on its own.
+        let (superseded, kept) = std::mem::take(&mut self.reload_applying)
+            .into_iter()
+            .partition(|r| r.target.is_none());
+        self.reload_applying = kept;
+        for r in superseded {
+            self.reload_applied(r, true);
+        }
+        self.reloads_committed += 1;
+        self.reload_applying.push(ReloadApplication {
+            id: self.reloads_committed,
             old: self.cfg.digest.clone(),
             new: new.digest.clone(),
             added: ReloadChanges::between(&self.cfg.config, &new.config),
@@ -12695,6 +12749,7 @@ impl Daemon {
             result: ReloadResult::Applied,
             digest: Some(self.cfg.digest.clone()),
         });
+        self.last_reload_id = Some(self.reloads_committed);
         self.offload_reload = true;
         // A new configuration restarts FR-OFL-9's sequence: no earlier
         // failure is attributed to its table (Fable PK11A-F40, Codex
@@ -12909,11 +12964,10 @@ impl Daemon {
                 {
                     *target = Some(self.desired_generation);
                 }
-                if self.planned
-                    && let Some(r) = &mut self.reload_applying
-                    && r.target.is_none()
-                {
-                    r.target = Some(self.desired_generation);
+                if self.planned {
+                    for r in self.reload_applying.iter_mut().filter(|r| r.target.is_none()) {
+                        r.target = Some(self.desired_generation);
+                    }
                 }
             }
             // After the pass that a completed retirement yielded to: the

@@ -1229,6 +1229,83 @@ fn as95_metrics_follow_the_status_and_a_reload() -> Result<()> {
     Ok(())
 }
 
+/// AS-93 (FR-EV-1 as amended; Codex PK17B-1, PK17B-7): `config_reloaded`
+/// follows each committed reload's application. With the Reconciler's
+/// kernel operation stalled, a first reload's route change is in flight
+/// (its generation set) and every later pass waits for it; a second reload
+/// committed meanwhile is taken by no pass, so a third one commits before
+/// it: the second is `superseded`, never `applied`; once the operation
+/// ends the first and the third are `applied`, and the digests chain. The
+/// third reads the same bytes as the first: the status's `last_reload` is
+/// the third's (a reload's identity is not its digest).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as93_a_reload_committed_before_any_pass_is_superseded() -> Result<()> {
+    let t = build();
+    let config = |weight: u16, routing: &str| {
+        let mut uplinks = ab();
+        uplinks[0].weight = weight;
+        polywan::config(&uplinks, &[Family::V4], &HealthSpec::fast(), routing, "")
+    };
+    let mut f = t.prepare_polywan(&config(1, ""))?;
+    let stall = Stall::new(&mut f)?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
+    let cursor = f.latest_event()?;
+    let committed = "the reloaded configuration is committed";
+    // The first reload changes the multipath route's weights: its
+    // operation stalls in flight (well within its 5 s deadline).
+    stall.set("reconciler-op")?;
+    std::thread::sleep(Duration::from_millis(200));
+    f.write_config(&config(2, ""))?;
+    f.reload()?;
+    f.wait_log(&t, "stalled by the test hook", 1, Duration::from_secs(5))
+        .with_context(|| f.log())?;
+    // Two more while it is in flight.
+    for (n, routing) in [(2, "reconcile_interval = \"301s\""), (3, "")] {
+        f.write_config(&config(2, routing))?;
+        f.reload()?;
+        f.wait_log(&t, committed, n, Duration::from_secs(5))?;
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let early: Vec<Value> = f
+        .events_json(cursor)?
+        .into_iter()
+        .filter(|e| e["type"] == "config_reloaded")
+        .collect();
+    stall.clear()?;
+    f.wait_event(cursor, "config_reloaded", "", 3, Duration::from_secs(20))
+        .with_context(|| f.log())?;
+    let reloaded: Vec<Value> = f
+        .events_json(cursor)?
+        .into_iter()
+        .filter(|e| e["type"] == "config_reloaded")
+        .collect();
+    let reasons: Vec<&str> = reloaded.iter().filter_map(|e| e["reason"].as_str()).collect();
+    anyhow::ensure!(
+        early.len() == 1 && early[0]["reason"] == "superseded",
+        "while stalled, only the second reload ends: {early:#?}\nafterwards: {reasons:?}\n{}",
+        f.log()
+    );
+    anyhow::ensure!(reasons == ["superseded", "applied", "applied"], "{reloaded:#?}");
+    let (second, first, third) = (&reloaded[0], &reloaded[1], &reloaded[2]);
+    anyhow::ensure!(
+        first["new"] == second["old"]
+            && second["new"] == third["old"]
+            && first["old"] != first["new"]
+            && third["new"] == first["new"],
+        "the digests chain: {reloaded:#?}"
+    );
+    let last = &f.status()?["daemon"]["last_reload"];
+    anyhow::ensure!(
+        last["result"] == "applied" && last["digest"] == third["new"],
+        "{last:#}"
+    );
+    f.stop()?;
+    Ok(())
+}
+
 /// AS-93 (FR-EV-1, FR-EV-2, FR-HOOK-2), the contents package 17 added: a
 /// rejected reload's `reload_failed` names its codes; a carrier loss is a
 /// `path_state_changed` with both link states, its return (the path

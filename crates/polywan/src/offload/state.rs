@@ -183,6 +183,12 @@ impl Offload {
         }
     }
 
+    /// Whether [`Offload::refresh`] would report a transition: the state
+    /// was never reported, or it or its reasons changed since.
+    pub fn unreported(&self, mode: FlowOffload, inactive: Option<&Inactive>, removal_failed: bool) -> bool {
+        self.reported.as_ref() != Some(&self.value(&self.shown(mode, inactive, removal_failed)))
+    }
+
     /// What was last reported: `offload_changed`'s current state.
     pub fn reported(&self) -> Option<&Value> {
         self.reported.as_ref()
@@ -282,11 +288,14 @@ mod tests {
     #[test]
     fn transitions_are_reported_once() {
         let mut o = Offload::default();
+        assert!(o.unreported(FlowOffload::Auto, None, false), "never reported");
         let first = o.refresh(FlowOffload::Auto, None, false).unwrap();
+        assert!(!o.unreported(FlowOffload::Auto, None, false));
         assert_eq!(first.old, None);
         assert_eq!(first.new, json!({"state": "active", "reasons": []}));
         assert_eq!(o.refresh(FlowOffload::Auto, None, false), None);
         o.set(Reason::global(Code::OffloadResync), true, "t");
+        assert!(o.unreported(FlowOffload::Auto, None, false), "a reason added");
         let t = o.refresh(FlowOffload::Auto, None, false).unwrap();
         assert_eq!(t.old, Some(first.new));
         assert_eq!(

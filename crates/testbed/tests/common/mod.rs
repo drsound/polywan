@@ -1017,13 +1017,14 @@ pub fn event_time(e: &serde_json::Value) -> Result<std::time::SystemTime> {
 }
 
 /// FR-EV-4 on the damped events of one object, in order: each with its
-/// previous and current states and a count of at least 1, the first with
+/// previous and current states (the first may have no previous one: an
+/// object's first appearance) and a count of at least 1, the first with
 /// 1, and consecutive ones at least 10 s apart (50 ms for the milliseconds
 /// of the timestamps).
 pub fn assert_damped(events: &[serde_json::Value], what: &str) -> Result<()> {
-    for e in events {
+    for (i, e) in events.iter().enumerate() {
         anyhow::ensure!(
-            !e["old"].is_null() && !e["new"].is_null() && e["changes"].as_u64().is_some_and(|c| c >= 1),
+            (i == 0 || !e["old"].is_null()) && !e["new"].is_null() && e["changes"].as_u64().is_some_and(|c| c >= 1),
             "{what}: an event without old, new or changes: {e}"
         );
     }

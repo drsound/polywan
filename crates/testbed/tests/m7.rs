@@ -852,7 +852,8 @@ fn as74_a_short_udp_timeout_suspends_before_6_14() -> Result<()> {
         "offload_changed: offload suspended: offload_udp_timeout",
         1,
         Duration::from_secs(5),
-    )?;
+    )
+    .with_context(|| log_tail(&f))?;
     assert!(!flowtable_exists(&t)?);
     let s = f.status()?;
     let finding =
