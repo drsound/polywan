@@ -1648,3 +1648,414 @@ fn as94_reload_forget_and_cli_answers() -> Result<()> {
     refused(&f.cli(&["check-config", "--offline", "--config", &path])?, 1, "invalid")?;
     Ok(())
 }
+
+/// AS-101's WireGuard-style key, in a comment of the configuration.
+const AS101_KEY: &str = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
+
+/// AS-101's configuration: probe targets on the internet (one written with
+/// an escape), a policy to one of them, an email channel, a hook whose
+/// arguments are a secret-looking token, a multiline string and a short
+/// word, a comment holding a mail address and a key; `overlay` with the
+/// kill switch when given.
+fn as101_config(sendmail: &std::path::Path, overlay: Option<&str>) -> String {
+    let health = HealthSpec::fast()
+        .with("[health.ipv4]\ntargets = [\"icmp:8.8.8.8\", \"icmp:\\u0039.9.9.9\", \"icmp:1.1.1.1\"]\n");
+    let mut extra = String::from("[[policy]]\nname = \"dns\"\ndestination = \"8.8.8.8/32\"\nuplink = \"a\"\n");
+    let mut routing = String::new();
+    if let Some(o) = overlay {
+        extra += &format!("[[overlay]]\ninterface = \"{o}\"\n");
+        routing += "overlay_kill_switch = true";
+    }
+    extra += &notify_email(sendmail, "", &["ops@example.org"], "");
+    extra += "[[notify.hook]]\ncommand = [\"/bin/true\", \"--token=s3cr3t-T0ken-4711\", \"\"\"multi\nline-arg-73\"\"\", \"on\"]\nevents = [\"config_reloaded\"]\n";
+    format!(
+        "# Office router; contact admin@example.org, peer key {AS101_KEY}\n{}",
+        polywan::config(&ab(), &[Family::V4], &health, &routing, &extra)
+    )
+}
+
+/// `polywan bug-report` in the router namespace, in a UTS namespace of its
+/// own whose host name is `host` (the VM's stays as it is), as root or as
+/// `nobody` without groups, with this run's lock and socket.
+fn bug_report(
+    t: &Topology,
+    f: &Polywan,
+    host: &str,
+    nobody: bool,
+    config: &std::path::Path,
+    args: &[&str],
+) -> Result<std::process::Output> {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = t.exec_dir()?.join("polywan");
+    if !bin.exists() {
+        std::fs::copy(polywan::daemon_bin()?, &bin)?;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
+    }
+    let script = format!("echo {host} > /proc/sys/kernel/hostname && exec \"$@\"");
+    let mut c = t.router().command("unshare");
+    c.args(["--uts", "--", "sh", "-c", &script, "sh"]);
+    if nobody {
+        c.args(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups"]);
+    }
+    c.arg(&bin)
+        .arg("--lock")
+        .arg(&f.lock)
+        .args(["bug-report", "--config"])
+        .arg(config)
+        .arg("--socket")
+        .arg(f.status_socket())
+        .args(args);
+    Ok(c.current_dir("/").output()?)
+}
+
+/// The text of the report's section `name`, its heading included.
+fn report_section<'a>(report: &'a str, name: &str) -> &'a str {
+    let Some(start) = report.find(&format!("== {name} ==\n")) else {
+        return "";
+    };
+    let rest = &report[start + 1..];
+    &report[start..start + 1 + rest.find("\n== ").unwrap_or(rest.len())]
+}
+
+/// FR-API-9's sections, in order.
+const REPORT_SECTIONS: [&str; 10] = [
+    "Report",
+    "Versions",
+    "Status",
+    "Recent events",
+    "Configuration check",
+    "Configuration",
+    "Interfaces",
+    "Rules and routes",
+    "nftables",
+    "Journal",
+];
+
+/// Every section present, in order, each with a line under its heading.
+fn every_section(report: &str) -> Result<()> {
+    let mut at = 0;
+    for name in REPORT_SECTIONS {
+        let heading = format!("== {name} ==\n");
+        let i = report[at..]
+            .find(&heading)
+            .with_context(|| format!("section {name} in order:\n{report}"))?;
+        at += i + heading.len();
+        anyhow::ensure!(
+            report[at..].lines().next().is_some_and(|l| !l.trim().is_empty()),
+            "section {name} says nothing:\n{report}"
+        );
+    }
+    Ok(())
+}
+
+/// The fenced JSON blocks of a section, each line or block valid JSON.
+fn json_blocks(section: &str) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    let mut rest = section;
+    while let Some(i) = rest.find("```json\n") {
+        let body = &rest[i + 8..];
+        let end = body.find("\n```").context("an unterminated block")?;
+        let block = &body[..end];
+        match serde_json::from_str::<Value>(block) {
+            Ok(v) => out.push(v),
+            Err(_) => {
+                for l in block.lines() {
+                    out.push(serde_json::from_str(l).with_context(|| format!("not JSON: {l}"))?);
+                }
+            }
+        }
+        rest = &body[end..];
+    }
+    Ok(out)
+}
+
+/// The router's hardware addresses other than all-zero and broadcast.
+fn router_macs(t: &Topology) -> Result<Vec<String>> {
+    let links = t.router().run("ip", ["-o", "link"])?;
+    let words: Vec<&str> = links.split_whitespace().collect();
+    Ok(words
+        .windows(2)
+        .filter(|w| w[0].starts_with("link/"))
+        .map(|w| w[1].to_owned())
+        .filter(|m| m.len() == 17 && m != "00:00:00:00:00:00" && m != "ff:ff:ff:ff:ff:ff")
+        .collect())
+}
+
+/// AS-101 (FR-API-9), as root with the daemon running (cases: a report as
+/// root with the daemon running; the server name changed after its
+/// finding, the old one only in the events; an existing `--output`;
+/// `--output -`; `--keep-addresses`). The testbed's uplinks have
+/// documentation addresses, which the report keeps: the public addresses
+/// are the probe targets (one written with an escape) and a policy's
+/// destination; 8.8.8.8 made an address of the router at run time gives
+/// `probe_target_local`, whose summary names it, in the status and the
+/// events. The host name is the overlay's interface name, so that it
+/// appears in the status, the events and the interfaces, where an
+/// interface name is otherwise kept. Every section present; none of the
+/// seeded secrets, hook arguments, mail addresses, public addresses,
+/// hardware addresses, host name or server names anywhere; private
+/// addresses and interface names present; one placeholder for 8.8.8.8 in
+/// the status, the events, the configuration and the rules; the JSON
+/// blocks valid; mode 0600; exit 0.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as101_a_report_as_root_redacts_every_section() -> Result<()> {
+    let t = build();
+    let run: String = t
+        .dir()
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("x")
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(6)
+        .collect();
+    let overlay = format!("wgr{run}");
+    let (old, new) = (
+        format!("srv1-{run}.vpn.example.net"),
+        format!("srv2-{run}.vpn.example.net"),
+    );
+    let file = WgQuickFile::write(&overlay, &format!("{old}:51820"))?;
+    let stub = Stub::new(&t, "sendmail")?;
+    let f = t.start_polywan(&as101_config(&stub.path, Some(&overlay)))?;
+    f.wait_installed(&t)?;
+    f.wait_status(&t, "the server given by name", Duration::from_secs(10), |s| {
+        finding(s, Code::WireguardEndpointName).is_some_and(|x| x.to_string().contains(&old))
+    })?;
+    // The server's name changes; a reload reads the file again.
+    drop(file);
+    let _file = WgQuickFile::write(&overlay, &format!("{new}:51820"))?;
+    succeeded(f.reload_cli()?)?;
+    f.wait_status(&t, "the new server name", Duration::from_secs(10), |s| {
+        finding(s, Code::WireguardEndpointName).is_some_and(|x| x.to_string().contains(&new))
+    })?;
+    // A probe target that becomes an address of the router, and a route to
+    // it in the main table (the policy's destination is an nftables rule:
+    // the routes would hold no public address otherwise).
+    t.router().run("ip", ["addr", "add", "8.8.8.8/32", "dev", "lo"])?;
+    t.router()
+        .run("ip", ["route", "add", "8.8.8.8/32", "dev", "wana", "metric", "500"])?;
+    f.wait_status(&t, "the local probe target", Duration::from_secs(15), |s| {
+        finding(s, Code::ProbeTargetLocal).is_some()
+    })?;
+    let s = f.status()?;
+    expect_code(&s, Code::WireguardEndpointName);
+    expect_code(&s, Code::ProbeTargetLocal);
+    let events = f.events_json(0)?;
+    assert!(
+        events.iter().any(|e| e.to_string().contains(&old)),
+        "the old name is in the events"
+    );
+
+    let out_path = f.dir.join("report.txt");
+    let out = bug_report(
+        &t,
+        &f,
+        &overlay,
+        false,
+        &f.config,
+        &["--output", &out_path.display().to_string()],
+    )?;
+    let note = polywan::output_text(&out);
+    assert!(out.status.success(), "{note}");
+    assert!(
+        note.contains("The report is in") && note.contains("Read it before sharing"),
+        "{note}"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&out_path)?.permissions().mode() & 0o7777, 0o600);
+    }
+    let report = std::fs::read_to_string(&out_path)?;
+    every_section(&report)?;
+    let mut secrets = vec![
+        "admin@example.org".to_owned(),
+        AS101_KEY.to_owned(),
+        "s3cr3t-T0ken-4711".to_owned(),
+        "line-arg-73".to_owned(),
+        "router@example.com".to_owned(),
+        "ops@example.org".to_owned(),
+        "8.8.8.8".to_owned(),
+        "9.9.9.9".to_owned(),
+        "1.1.1.1".to_owned(),
+        "\\u0039".to_owned(),
+        old.clone(),
+        new.clone(),
+        overlay.clone(),
+        "Office router".to_owned(),
+    ];
+    secrets.extend(router_macs(&t)?);
+    for s in &secrets {
+        assert!(!report.contains(s.as_str()), "{s} in the report:\n{report}");
+    }
+    assert!(report.contains("192.0.2."), "documentation addresses are kept");
+    assert!(report.contains("lan"), "interface names are kept");
+    assert!(report.contains("<hostname>") && report.contains("<name-"), "{report}");
+    // One placeholder for 8.8.8.8: the first target of the configuration.
+    let conf = report_section(&report, "Configuration");
+    let line = conf
+        .lines()
+        .find(|l| l.starts_with("targets = "))
+        .context("the targets line")?;
+    let p = &line[line.find("icmp:").context("icmp:")? + 5..];
+    let p = &p[..p.find('"').context("quote")?];
+    assert!(p.starts_with("<ipv4-"), "{line}");
+    for name in [
+        "Status",
+        "Recent events",
+        "Configuration",
+        "Rules and routes",
+        "nftables",
+    ] {
+        assert!(report_section(&report, name).contains(p), "{p} in {name}:\n{report}");
+    }
+    // The hook's arguments, the program kept.
+    assert!(conf.contains("\"/bin/true\", \"<argument removed>\""), "{conf}");
+    for name in ["Status", "Recent events"] {
+        let blocks = json_blocks(report_section(&report, name))?;
+        anyhow::ensure!(!blocks.is_empty(), "no JSON in {name}");
+    }
+    assert!(report_section(&report, "nftables").contains("table inet polywan"));
+    assert!(report.contains("the daemon runs this configuration"));
+
+    // An existing path is refused and left as it is.
+    let before = std::fs::read(&out_path)?;
+    let out = bug_report(
+        &t,
+        &f,
+        &overlay,
+        false,
+        &f.config,
+        &["--output", &out_path.display().to_string()],
+    )?;
+    assert_eq!(out.status.code(), Some(1), "{}", polywan::output_text(&out));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("already exists"));
+    assert_eq!(std::fs::read(&out_path)?, before);
+    // To standard output, the note on standard error.
+    let out = bug_report(&t, &f, &overlay, false, &f.config, &["--output", "-"])?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    every_section(&stdout)?;
+    assert!(String::from_utf8_lossy(&out.stderr).contains("The report was written to standard output"));
+    assert!(!stdout.contains("Read it before sharing"));
+    // --keep-addresses keeps the public addresses only.
+    let out = bug_report(
+        &t,
+        &f,
+        &overlay,
+        false,
+        &f.config,
+        &["--output", "-", "--keep-addresses"],
+    )?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    let kept = String::from_utf8_lossy(&out.stdout);
+    assert!(kept.contains("8.8.8.8"), "{kept}");
+    // The escaped spelling hides only an address, kept now.
+    for s in secrets
+        .iter()
+        .filter(|s| !s.starts_with(char::is_numeric) && s.as_str() != "\\u0039")
+    {
+        assert!(!kept.contains(s.as_str()), "{s} with --keep-addresses");
+    }
+    Ok(())
+}
+
+/// AS-101 (FR-API-9), the other cases: as an unprivileged user (the
+/// journal and the nftables table denied, check-config offline, the
+/// closing note asking for sudo), with the daemon stopped (the status and
+/// the events saying why, exit 0), a configuration that is not valid TOML
+/// (its contents left out, the error's line and column given), and the
+/// configuration's line numbers matching check-config's after a multiline
+/// string.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as101_unprivileged_stopped_and_invalid_configurations() -> Result<()> {
+    let t = build();
+    let host = "rpt-as101-host";
+    let stub = Stub::new(&t, "sendmail")?;
+    let mut f = t.start_polywan(&as101_config(&stub.path, None))?;
+    f.wait_installed(&t)?;
+    let secrets = [
+        "s3cr3t-T0ken-4711",
+        "line-arg-73",
+        "ops@example.org",
+        "admin@example.org",
+        "8.8.8.8",
+        host,
+    ];
+    // As nobody: what it may read, and why not the rest.
+    let out = bug_report(&t, &f, host, true, &f.config, &["--output", "-"])?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    let report = String::from_utf8_lossy(&out.stdout).into_owned();
+    every_section(&report)?;
+    for s in secrets {
+        assert!(!report.contains(s), "{s} in the report:\n{report}");
+    }
+    assert!(report.contains("run as: uid 65534"), "{report}");
+    assert!(report_section(&report, "Configuration check").contains("check-config --offline"));
+    assert!(
+        report_section(&report, "Journal").contains("permission denied"),
+        "{report}"
+    );
+    assert!(report_section(&report, "nftables").contains("permission denied: run it with sudo"));
+    assert!(
+        !json_blocks(report_section(&report, "Status"))?.is_empty(),
+        "the status socket serves everyone"
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("sudo"));
+
+    // The daemon stopped.
+    f.stop()?;
+    let out = bug_report(&t, &f, host, false, &f.config, &["--output", "-"])?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    let report = String::from_utf8_lossy(&out.stdout).into_owned();
+    every_section(&report)?;
+    for name in ["Status", "Recent events"] {
+        assert!(
+            report_section(&report, name).contains("is not answering"),
+            "{name}:\n{report}"
+        );
+    }
+    assert!(report.contains("which configuration the daemon runs is unknown"));
+
+    // Not valid TOML: the contents left out.
+    let broken = f.dir.join("broken.toml");
+    std::fs::write(&broken, "[[uplink]\nname = \"s3cr3t-in-a-broken-file\"\n")?;
+    let out = bug_report(&t, &f, host, false, &broken, &["--output", "-"])?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    let report = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(!report.contains("s3cr3t-in-a-broken-file"), "{report}");
+    assert!(
+        report_section(&report, "Configuration").contains("not valid TOML (line 1, column"),
+        "{report}"
+    );
+    assert!(report_section(&report, "Configuration check").contains("config_invalid"));
+
+    // Line numbers after a multiline string: check-config's line holds
+    // the key in the configuration section.
+    let candidate = f.dir.join("candidate.toml");
+    let text = std::fs::read_to_string(&f.config)?.replacen(
+        "events = [\"config_reloaded\"]\n",
+        "events = [\"config_reloaded\"]\nprioriy = 1\n",
+        1,
+    );
+    anyhow::ensure!(text.contains("prioriy"), "the candidate");
+    std::fs::write(&candidate, &text)?;
+    let n = text[..text.find("prioriy").context("prioriy")?].matches('\n').count() + 1;
+    anyhow::ensure!(
+        text[..text.find("prioriy").unwrap_or(0)].contains("\"\"\"multi\nline-arg-73\"\"\""),
+        "a multiline string before the key"
+    );
+    let out = bug_report(&t, &f, host, false, &candidate, &["--output", "-"])?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    let report = String::from_utf8_lossy(&out.stdout).into_owned();
+    let check = report_section(&report, "Configuration check");
+    assert!(
+        check.contains(&format!("line {n}, key <unknown key>")),
+        "line {n}:\n{check}"
+    );
+    let conf = report_section(&report, "Configuration");
+    let body = &conf[conf.find("```toml\n").context("the file")? + 8..];
+    assert_eq!(body.lines().nth(n - 1), Some("prioriy = 1"), "{conf}");
+    Ok(())
+}

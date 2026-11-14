@@ -810,6 +810,20 @@ pub fn validate_file(
             );
         }
     };
+    validate_captured(path, &capture, running, running_state_dir, state, if_digest, inherited)
+}
+
+/// [`validate_file`] of bytes already captured from `path` (the diagnostic
+/// report validates the bytes it shows, FR-API-9).
+pub fn validate_captured(
+    path: &std::path::Path,
+    capture: &config::Capture,
+    running: Option<&Structural>,
+    running_state_dir: Option<&std::path::Path>,
+    state: impl FnOnce(&config::Config) -> Result<Vec<config::Binding>, Vec<Diagnostic>>,
+    if_digest: Option<&str>,
+    inherited: &[i32],
+) -> (Option<String>, Validation) {
     let digest = Some(capture.digest.clone());
     // FR-CFG-9: before anything else, so that nothing of the reload happens.
     if let Some(wanted) = if_digest
@@ -826,7 +840,7 @@ pub fn validate_file(
         );
         return (digest, Err(vec![d]));
     }
-    let checked = match config::check(&capture) {
+    let checked = match config::check(capture) {
         Ok(c) => c,
         Err(d) => return (digest, Err(d)),
     };

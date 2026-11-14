@@ -140,6 +140,35 @@ fn main() -> ExitCode {
                 socket,
             } => polywan::cli::portal_login(&socket, &uplink, length.as_deref(), end, json).await,
             Command::Events { follow, json, socket } => polywan::cli::events(&socket, follow, json).await,
+            Command::BugReport {
+                output,
+                keep_addresses,
+                config,
+                socket,
+            } => {
+                let mut given = Vec::new();
+                if let Some(o) = &output {
+                    given.push(format!("--output {}", o.display()));
+                }
+                if keep_addresses {
+                    given.push("--keep-addresses".to_owned());
+                }
+                if let Some(c) = &config {
+                    given.push(format!("--config {}", c.display()));
+                }
+                if let Some(s) = &socket {
+                    given.push(format!("--socket {}", s.display()));
+                }
+                polywan::report::run(polywan::report::Options {
+                    output,
+                    keep_addresses,
+                    config: config.unwrap_or_else(|| config::DEFAULT_PATH.into()),
+                    socket: socket.unwrap_or_else(|| config::DEFAULT_STATUS_SOCKET.into()),
+                    lock: cli.lock.clone(),
+                    given,
+                })
+                .await
+            }
             Command::Attach {
                 name,
                 unit,

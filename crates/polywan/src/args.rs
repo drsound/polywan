@@ -14,6 +14,11 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(feature = "test-hooks")]
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (test hooks)");
 
+/// The version `--version` prints (the diagnostic report shows it too).
+pub fn version() -> &'static str {
+    VERSION
+}
+
 #[derive(Parser)]
 #[command(
     name = "polywan",
@@ -121,6 +126,28 @@ pub enum Command {
         /// socket when the status socket is disabled.
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_STATUS_SOCKET)]
         socket: PathBuf,
+    },
+    /// Write a diagnostic report to share when asking for help: versions,
+    /// status, recent events, the configuration and its check, interfaces,
+    /// rules and routes, the nftables table and the journal, redacted
+    /// (addresses, names, mail addresses, hook arguments and credentials).
+    /// PolyWAN never sends it anywhere: read it before sharing it.
+    BugReport {
+        /// Where to write it: a new file (an existing path is refused), or
+        /// `-` for standard output; by default
+        /// polywan-report-YYYYMMDD-HHMMSS.txt (UTC) in the current directory.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Keep public IP addresses; everything else is still redacted.
+        #[arg(long)]
+        keep_addresses: bool,
+        /// The configuration file [default: /etc/polywan/config.toml].
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// The API socket [default: the status socket,
+        /// /run/polywan/status.sock].
+        #[arg(long, value_name = "PATH")]
+        socket: Option<PathBuf>,
     },
     /// Drain an uplink: no new connections through it (through the
     /// control socket).

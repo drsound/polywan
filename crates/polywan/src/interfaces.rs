@@ -277,6 +277,106 @@ pub fn text(l: &Listing) -> String {
 
 /// The command.
 pub async fn run(config: &Path, json: bool) -> Result<()> {
+    let read = std::fs::read_to_string(config)
+        .map_err(|e| format!("{}: {e}", config.display()))
+        .and_then(|t| {
+            crate::config::parse(&t).map_err(|d| {
+                format!(
+                    "{}: {}",
+                    config.display(),
+                    d.first().map_or_else(String::new, ToString::to_string)
+                )
+            })
+        });
+    let (cfg, state) = match read {
+        Ok(c) => (Some(c), ConfigRead::Read),
+        Err(e) => (None, ConfigRead::NotRead(shown(&e))),
+    };
+    let l = listing(cfg.as_ref(), state).await?;
+    if json {
+        crate::say!("{}", String::from_utf8_lossy(&crate::doc::Document::to_json(&l)));
+    } else {
+        crate::cli::write_stdout(format_args!("{}", text(&l)), false);
+    }
+    Ok(())
+}
+
+/// [`listing`] within FR-API-9's bounds, for the diagnostic report: each
+/// dump on a socket of its own, read as it comes, `deadline` for each and
+/// at most `max` records of each kind and family; of the routes only the
+/// main table's default routes are kept (the listing shows no other). The
+/// notes say where a dump stopped early.
+pub async fn listing_bounded(
+    cfg: Option<&Config>,
+    state: ConfigRead,
+    deadline: std::time::Duration,
+    max: usize,
+) -> (Listing, Vec<String>) {
+    use netlink_packet_route::RouteNetlinkMessage;
+    use std::ops::ControlFlow;
+    let scope = crate::system::Scope {
+        all_main: true,
+        ..crate::system::Scope::default()
+    };
+    let mut sys = crate::system::System::default();
+    let mut notes = Vec::new();
+    let mut filters = vec![("interfaces".to_owned(), msg::link_dump())];
+    for f in Family::ALL {
+        filters.push((format!("{f} addresses"), msg::address_dump(f)));
+        filters.push((format!("{f} routes"), msg::route_dump(f, Some(msg::TABLE_MAIN))));
+    }
+    for (what, filter) in filters {
+        let (mut n, mut over) = (0usize, false);
+        let dump = crate::netlink::dump_each(crate::netlink::Message::Route(filter), deadline, |m| {
+            n += 1;
+            if n > max {
+                over = true;
+                return ControlFlow::Break(());
+            }
+            let keep = match &m {
+                crate::netlink::Message::Route(RouteNetlinkMessage::NewRoute(r)) => {
+                    msg::ObservedRoute::parse(r).is_some_and(|o| o.destination.is_none())
+                }
+                _ => true,
+            };
+            if keep {
+                sys.apply_message(&scope, &m);
+            }
+            ControlFlow::Continue(())
+        });
+        let result = tokio::time::timeout(deadline, dump).await;
+        match result {
+            Ok(Ok(_)) if over => notes.push(format!("more {what} omitted, count unknown (at most {max})")),
+            Ok(Ok(true)) => notes.push(format!("the {what} changed while they were read")),
+            Ok(Ok(false)) => {}
+            Ok(Err(e)) => notes.push(format!("the {what} could not be read entirely ({e})")),
+            Err(_) => notes.push(format!(
+                "more {what} omitted, count unknown (no answer within {} s)",
+                deadline.as_secs()
+            )),
+        }
+    }
+    let seen = Observed {
+        links: &sys.links,
+        addresses: sys.addresses.values().collect(),
+        routes: sys.routes.values().collect(),
+    };
+    let wifi = |name: &str| {
+        let d = Path::new("/sys/class/net").join(name);
+        d.join("wireless").exists() || d.join("phy80211").exists()
+    };
+    (
+        Listing {
+            interfaces: list(&seen, wifi, cfg),
+            config: state,
+        },
+        notes,
+    )
+}
+
+/// The listing, with the roles of `cfg` when given (`state` says whether
+/// it was read, or why not).
+pub async fn listing(cfg: Option<&Config>, state: ConfigRead) -> Result<Listing> {
     let client = crate::netlink::Client::new().context("netlink socket")?;
     let scope = crate::system::Scope {
         all_main: true,
@@ -296,21 +396,6 @@ pub async fn run(config: &Path, json: bool) -> Result<()> {
             sys.apply_message(&scope, m);
         }
     }
-    let read = std::fs::read_to_string(config)
-        .map_err(|e| format!("{}: {e}", config.display()))
-        .and_then(|t| {
-            crate::config::parse(&t).map_err(|d| {
-                format!(
-                    "{}: {}",
-                    config.display(),
-                    d.first().map_or_else(String::new, ToString::to_string)
-                )
-            })
-        });
-    let (cfg, state) = match read {
-        Ok(c) => (Some(c), ConfigRead::Read),
-        Err(e) => (None, ConfigRead::NotRead(shown(&e))),
-    };
     let seen = Observed {
         links: &sys.links,
         addresses: sys.addresses.values().collect(),
@@ -320,16 +405,10 @@ pub async fn run(config: &Path, json: bool) -> Result<()> {
         let d = Path::new("/sys/class/net").join(name);
         d.join("wireless").exists() || d.join("phy80211").exists()
     };
-    let l = Listing {
-        interfaces: list(&seen, wifi, cfg.as_ref()),
+    Ok(Listing {
+        interfaces: list(&seen, wifi, cfg),
         config: state,
-    };
-    if json {
-        crate::say!("{}", String::from_utf8_lossy(&crate::doc::Document::to_json(&l)));
-    } else {
-        crate::cli::write_stdout(format_args!("{}", text(&l)), false);
-    }
-    Ok(())
+    })
 }
 
 #[cfg(test)]

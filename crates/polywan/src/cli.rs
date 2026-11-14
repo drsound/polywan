@@ -152,14 +152,25 @@ fn print_grouped(diagnostics: &[Diagnostic]) {
 /// state directory instead of the running configuration, and online the
 /// system checks.
 async fn check_candidate(path: &Path, offline: bool, lock: &Path) -> Result<(Option<String>, Vec<Diagnostic>)> {
+    match crate::config::capture(path) {
+        Err(e) => Ok((None, vec![Diagnostic::invalid(None, "", format!("cannot read: {e}"))])),
+        Ok(c) => check_captured(path, &c, offline, lock).await,
+    }
+}
+
+/// [`check_candidate`] of bytes already captured from `path` (the
+/// diagnostic report checks the bytes it shows, FR-API-9).
+pub(crate) async fn check_captured(
+    path: &Path,
+    capture: &crate::config::Capture,
+    offline: bool,
+    lock: &Path,
+) -> Result<(Option<String>, Vec<Diagnostic>)> {
     if offline {
-        return Ok(match crate::config::capture(path) {
-            Err(e) => (None, vec![Diagnostic::invalid(None, "", format!("cannot read: {e}"))]),
-            Ok(c) => (
-                Some(c.digest.clone()),
-                crate::config::check(&c).map_or_else(|d| d, |c| c.warnings),
-            ),
-        });
+        return Ok((
+            Some(capture.digest.clone()),
+            crate::config::check(capture).map_or_else(|d| d, |c| c.warnings),
+        ));
     }
     // The state directory, read only, never created (FR-CFG-8): its
     // structural settings and the bindings that resolution gives back.
@@ -188,7 +199,8 @@ async fn check_candidate(path: &Path, offline: bool, lock: &Path) -> Result<(Opt
         Running::At(path) => (Some(path), None),
         Running::Uncompared(d) => (None, Some(d)),
     };
-    let (digest, validated) = crate::worker::validate_file(path, None, running.as_deref(), state, None, &[]);
+    let (digest, validated) =
+        crate::worker::validate_captured(path, capture, None, running.as_deref(), state, None, &[]);
     let (resolved, mut out) = match validated {
         Ok(v) => v,
         Err(d) => return Ok((digest, d)),

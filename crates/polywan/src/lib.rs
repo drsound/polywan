@@ -63,6 +63,7 @@ pub mod ra;
 pub mod reconcile;
 pub mod record;
 pub mod recovery;
+pub mod report;
 pub mod runrecord;
 pub mod schedule;
 pub mod sdnotify;
