@@ -4524,6 +4524,8 @@
           "$ref": "#/$defs/Code"
         },
         "interface": {
+          "default": null,
+          "description": "Absent for offload as a whole.",
           "type": [
             "string",
             "null"
@@ -4597,6 +4599,8 @@
       "description": "`offload_changed`'s `old` and `new` (FR-EV-1), as\n[`crate::offload::state`] builds them: the state, with the reason of\n`inactive` or the codes of its reasons and the interfaces they concern.",
       "properties": {
         "reason": {
+          "default": null,
+          "description": "With `inactive` only.",
           "enum": [
             "off",
             "external_mode",
@@ -4609,6 +4613,7 @@
           ]
         },
         "reasons": {
+          "description": "With the other states.",
           "items": {
             "$ref": "#/$defs/OffloadReason2"
           },

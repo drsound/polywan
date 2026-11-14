@@ -751,7 +751,9 @@ fn impl4_slow_nft_and_persistence_do_not_delay_withdrawals() -> Result<()> {
     std::fs::write(&slow, "")?;
     f.write_config(&config(&ab(), &policy))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(5))?;
+    // Committed: `config_reloaded` follows the application, which waits.
+    let committed = "the reloaded configuration is committed";
+    f.wait_log(&t, committed, 1, Duration::from_secs(5))?;
     t.wait_for("the slow nftables application", Duration::from_secs(10), || {
         Ok(applying.exists())
     })?;
@@ -781,7 +783,7 @@ fn impl4_slow_nft_and_persistence_do_not_delay_withdrawals() -> Result<()> {
         Ok(waiting.exists())
     })?;
     withdrawn(&f, "slow persistence")?;
-    f.wait_log(&t, "config_reloaded", 2, Duration::from_secs(30))?;
+    f.wait_log(&t, committed, 2, Duration::from_secs(30))?;
     std::fs::remove_file(&writes)?;
     wait_members(&t, Family::V4, &["ppp0", "wana", "wanb"], Duration::from_secs(30))?;
     f.stop()?;

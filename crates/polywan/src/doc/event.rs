@@ -135,8 +135,12 @@ enum DetectionWord {
 pub struct OffloadState {
     #[schemars(extend("enum" = ["active", "suspended", "inactive", "removal_failed"]))]
     state: String,
+    /// With `inactive` only.
+    #[serde(default)]
     #[schemars(extend("enum" = ["off", "external_mode", "host_mode", "kernel"]))]
     reason: Option<String>,
+    /// With the other states.
+    #[serde(default)]
     reasons: Option<Vec<OffloadReason>>,
 }
 
@@ -145,6 +149,8 @@ pub struct OffloadState {
 #[allow(dead_code)]
 struct OffloadReason {
     code: Code,
+    /// Absent for offload as a whole.
+    #[serde(default)]
     interface: Option<String>,
 }
 
