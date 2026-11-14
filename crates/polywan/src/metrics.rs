@@ -8,7 +8,6 @@ use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::config::Target;
 use crate::model::{Family, UplinkId};
 use crate::reconcile::FailureKind;
 use crate::status::Status;
@@ -28,8 +27,14 @@ pub const NOTIFIERS: [&str; 2] = ["email", "hooks"];
 pub struct Totals {
     /// Health transitions by path and new state.
     pub transitions: BTreeMap<(UplinkId, Family, crate::doc::HealthState), u64>,
-    /// Probe samples by path, target and result (`ok`, `lost`).
-    pub probe_samples: BTreeMap<(UplinkId, Family, Target, &'static str), u64>,
+    /// Probe samples by path, target as configured (FR-MET-2: as written
+    /// in the configuration) and result (`ok`, `lost`).
+    pub probe_samples: BTreeMap<(UplinkId, Family, String, &'static str), u64>,
+    /// Probe attempts counted as cancelled, by path (FR-PROBE-3).
+    pub cancelled: BTreeMap<(UplinkId, Family), u64>,
+    /// The kill switch's named counters (its stages' and the local-network
+    /// exception's), accumulated from the start (M2).
+    pub kill_switch: Accumulated,
     pub repairs: BTreeMap<crate::doc::RepairedKind, u64>,
     pub apply_failures: BTreeMap<FailureKind, u64>,
     pub events_dropped: Vec<(&'static str, u64)>,
@@ -43,6 +48,40 @@ pub struct Totals {
     pub group_failures: BTreeMap<String, u64>,
 }
 
+/// Named nftables counters accumulated from the daemon's start (FR-MET-2,
+/// design note 17 M2): the kernel's counters restart with each replacement
+/// of the table. A reading carries its epoch (the replacements dispatched
+/// since the start): the first reading of the start's epoch is a baseline
+/// (the counters of a table that survived the start count from there), a
+/// reading of a new epoch adds its values whole, and within an epoch each
+/// counter adds its increase, or its value when it decreased (another
+/// writer replaced it). Packets counted between a third party's
+/// destruction of a counter and the reading before it are lost: the
+/// totals are lower bounds (documented).
+#[derive(Clone, Debug, Default)]
+pub struct Accumulated {
+    epoch: Option<u64>,
+    last: BTreeMap<String, u64>,
+    pub totals: BTreeMap<String, u64>,
+}
+
+impl Accumulated {
+    pub fn read(&mut self, epoch: u64, values: BTreeMap<String, u64>) {
+        let baseline = self.epoch.is_none() && epoch == 0;
+        let same = self.epoch == Some(epoch);
+        for (name, v) in &values {
+            let add = match self.last.get(name) {
+                _ if baseline => 0,
+                Some(last) if same && v >= last => v - last,
+                _ => *v,
+            };
+            *self.totals.entry(name.clone()).or_default() += add;
+        }
+        self.epoch = Some(epoch);
+        self.last = values;
+    }
+}
+
 /// One path's UDP recovery totals.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Recovery {
@@ -51,10 +90,27 @@ pub struct Recovery {
 }
 
 impl Totals {
-    /// Forgets the paths of the uplinks that are no longer configured.
-    pub fn retain_uplinks(&mut self, configured: impl Fn(UplinkId) -> bool) {
+    /// Forgets what the configuration `cfg` no longer names (FR-MET-3):
+    /// the paths of removed uplinks, the targets a kept uplink no longer
+    /// lists, and UDP recovery's counts of removed uplinks' names (those an
+    /// evaluation of a removed path adds later are not rendered, and go at
+    /// the next reload).
+    pub fn prune(&mut self, cfg: &crate::config::Resolved) {
+        let configured = |id: UplinkId| cfg.uplink(id).is_some();
         self.transitions.retain(|k, _| configured(k.0));
-        self.probe_samples.retain(|k, _| configured(k.0));
+        self.cancelled.retain(|k, _| configured(k.0));
+        self.probe_samples.retain(|(id, family, target, _), _| {
+            cfg.uplink(*id)
+                .is_some_and(|u| u.health.target_text(*family).any(|t| &t == target))
+        });
+        self.recovery
+            .retain(|(name, _), _| cfg.uplinks.iter().any(|u| &u.name == name));
+        self.kill_switch.totals.retain(|name, _| {
+            crate::nft::parse_kill_switch_counter(name)
+                .map(|(_, id, _)| id)
+                .or_else(|| crate::nft::parse_local_counter(name).map(|(id, _)| id))
+                .is_some_and(configured)
+        });
     }
 
     pub fn count<K: Ord>(map: &mut BTreeMap<K, u64>, key: K) -> u64 {
@@ -123,6 +179,23 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             flag(status.status.state == crate::status::StatusState::Degraded),
         )],
     );
+    family(
+        "polywan_findings",
+        "gauge",
+        "The number of active findings of the code at the severity; every runtime code and severity, 0 while none is active.",
+        crate::doc::Code::ALL
+            .iter()
+            .flat_map(|c| {
+                c.meta().runtime.iter().map(move |s| {
+                    let n = status.features.by_severity.get(&(*c, *s)).copied().unwrap_or(0);
+                    (
+                        format!("code=\"{}\",severity=\"{}\"", c.as_str(), s.as_str()),
+                        n.to_string(),
+                    )
+                })
+            })
+            .collect(),
+    );
     let per_path = |f: &dyn Fn(&crate::status::PathStatus) -> Option<String>| {
         status
             .paths
@@ -154,6 +227,31 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
                     .is_some_and(|set| set.contains(&p.uplink)),
             ))
         }),
+    );
+    family(
+        "polywan_path_in_use",
+        "gauge",
+        "1 while the path is in use: its family's traffic leaves through it.",
+        per_path(&|p| Some(flag(p.probing.role == Some("in_use")))),
+    );
+    family(
+        "polywan_selection_member",
+        "gauge",
+        "1 while the uplink is a selected member of the selection in the family.",
+        status
+            .selections
+            .iter()
+            .flat_map(|s| {
+                s.families.iter().flat_map(move |(f, sel)| {
+                    s.uplinks.iter().map(move |u| {
+                        (
+                            format!("selection=\"{}\",uplink=\"{}\",family=\"{f}\"", label(&s.key), label(u)),
+                            flag(sel.members.contains(u)),
+                        )
+                    })
+                })
+            })
+            .collect(),
     );
     family(
         "polywan_uplink_drained",
@@ -258,6 +356,12 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
                 )
             })
             .collect(),
+    );
+    family(
+        "polywan_kill_switch_enabled",
+        "gauge",
+        "1 while the kill switch is on.",
+        vec![(String::new(), flag(status.kill_switch.state == "on"))],
     );
     family(
         "polywan_outage_active",
@@ -376,15 +480,53 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
                 .iter()
                 .filter_map(|((u, f, target, result), n)| {
                     Some((
-                        format!(
-                            "{},target=\"{}\",result=\"{result}\"",
-                            path_of(u, f)?,
-                            label(&target.to_string())
-                        ),
+                        format!("{},target=\"{}\",result=\"{result}\"", path_of(u, f)?, label(target)),
                         n.to_string(),
                     ))
                 })
                 .collect(),
+        );
+        family(
+            "polywan_probe_attempts_cancelled_total",
+            "counter",
+            "Probe attempts of the path counted as cancelled.",
+            c.cancelled
+                .iter()
+                .filter_map(|((u, f), n)| Some((path_of(u, f)?, n.to_string())))
+                .collect(),
+        );
+        let mut stages: BTreeMap<&'static str, u64> = [
+            crate::nft::Stage::Forward,
+            crate::nft::Stage::Output,
+            crate::nft::Stage::Post,
+        ]
+        .iter()
+        .map(|s| (s.title(), 0))
+        .collect();
+        let mut local = Vec::new();
+        for (name, n) in &c.kill_switch.totals {
+            if let Some((stage, ..)) = crate::nft::parse_kill_switch_counter(name) {
+                *stages.entry(stage.title()).or_default() += n;
+            } else if let Some((u, f)) = crate::nft::parse_local_counter(name)
+                && let Some(p) = path_of(&u, &f)
+            {
+                local.push((p, n.to_string()));
+            }
+        }
+        family(
+            "polywan_kill_switch_rejected_total",
+            "counter",
+            "Packets the kill switch rejected or dropped, by stage, from the daemon's start (a lower bound: a counter another program destroys loses what it counted since the last reading).",
+            stages
+                .into_iter()
+                .map(|(s, n)| (format!("stage=\"{s}\""), n.to_string()))
+                .collect(),
+        );
+        family(
+            "polywan_kill_switch_local_network_total",
+            "counter",
+            "Packets the local-network exception permitted, counted once in the final stage, from the daemon's start.",
+            local,
         );
         family(
             "polywan_artifact_repairs_total",
@@ -412,9 +554,13 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
                 ["deleted", "ended", "refused", "failed"].map(|r| (r, c.flows_reset.get(r).copied().unwrap_or(0))),
             ),
         );
+        // FR-MET-3: configured names only (an evaluation of a removed
+        // path counts under its former name).
+        let configured = |u: &String| status.uplinks.iter().any(|s| &s.name == u);
         let recovery = |f: &dyn Fn(&Recovery) -> u64| {
             c.recovery
                 .iter()
+                .filter(|((u, _), _)| configured(u))
                 .map(|((u, fam), r)| (path(u, fam.key()), f(r).to_string()))
                 .collect::<Vec<_>>()
         };
@@ -430,6 +576,7 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             "Entries UDP recovery tried to delete, by result.",
             c.recovery
                 .iter()
+                .filter(|((u, _), _)| configured(u))
                 .flat_map(|((u, fam), r)| {
                     let c = &r.counts;
                     [
@@ -620,7 +767,13 @@ mod tests {
         let mut c = Totals::default();
         c.transitions.insert((a, Family::V4, crate::doc::HealthState::Down), 2);
         c.probe_samples
-            .insert((a, Family::V4, Target::Icmp([192, 0, 2, 1].into()), "lost"), 3);
+            .insert((a, Family::V4, "icmp:192.0.2.1".into(), "lost"), 3);
+        c.cancelled.insert((a, Family::V4), 5);
+        let named = |v: [(&str, u64); 3]| v.into_iter().map(|(n, v)| (n.to_owned(), v)).collect();
+        c.kill_switch.read(
+            1,
+            named([("ks_forward_1_ipv4", 3), ("ks_post_2_ipv4", 1), ("ks_local_1_ipv4", 6)]),
+        );
         // Not named by the status: left out.
         c.transitions
             .insert((UplinkId::new(3).unwrap(), Family::V4, crate::doc::HealthState::Up), 1);
@@ -641,8 +794,46 @@ mod tests {
                 reselected: 2,
             },
         );
-        let text = render(&status(), &Mutex::new(c), &f);
+        // Recovery counts of a name the configuration no longer has.
+        c.recovery.insert(("gone".into(), Family::V4), Recovery::default());
+        let mut st = status();
+        st.features.by_severity.insert(
+            (crate::doc::Code::ForeignRuleBeforeRange, crate::doc::Severity::Warning),
+            2,
+        );
+        st.selections = vec![crate::status::SelectionStatus {
+            key: "voice".into(),
+            number: 1,
+            uplinks: vec!["a".into(), "b\"x".into()],
+            families: [(
+                "ipv4",
+                crate::status::SelectedStatus {
+                    tier: Some(1),
+                    members: vec!["b\"x".into()],
+                    reason: crate::doc::SelectionReason::Healthy,
+                    when_empty: Vec::new(),
+                    message: String::new(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        }];
+        st.paths[0].probing.role = Some("standby");
+        st.paths[1].probing.role = Some("in_use");
+        let text = render(&st, &Mutex::new(c), &f);
         for line in [
+            "polywan_findings{code=\"foreign_rule_before_range\",severity=\"warning\"} 2",
+            "polywan_findings{code=\"foreign_rule_in_range\",severity=\"degraded\"} 0",
+            "polywan_path_in_use{uplink=\"a\",family=\"ipv4\"} 0",
+            "polywan_path_in_use{uplink=\"b\\\"x\",family=\"ipv4\"} 1",
+            "polywan_selection_member{selection=\"voice\",uplink=\"a\",family=\"ipv4\"} 0",
+            "polywan_selection_member{selection=\"voice\",uplink=\"b\\\"x\",family=\"ipv4\"} 1",
+            "polywan_kill_switch_enabled 0",
+            "polywan_probe_attempts_cancelled_total{uplink=\"a\",family=\"ipv4\"} 5",
+            "polywan_kill_switch_rejected_total{stage=\"forward\"} 3",
+            "polywan_kill_switch_rejected_total{stage=\"output\"} 0",
+            "polywan_kill_switch_rejected_total{stage=\"final\"} 1",
+            "polywan_kill_switch_local_network_total{uplink=\"a\",family=\"ipv4\"} 6",
             "polywan_build_info{version=\"2.0.0\"} 1",
             "polywan_status_degraded 1",
             "polywan_path_up{uplink=\"a\",family=\"ipv4\"} 0",
@@ -688,6 +879,28 @@ mod tests {
         assert!(!text.contains("polywan_path_jitter_seconds{uplink=\"a\""));
         assert!(text.contains("polywan_path_jitter_seconds{uplink=\"b\\\"x\",family=\"ipv4\"} 0.004"));
         assert!(!text.contains("to=\"up\""));
+        assert!(!text.contains("uplink=\"gone\""), "FR-MET-3: a removed name");
+    }
+
+    /// The kill switch's totals from the start (M2): a baseline at the
+    /// start's epoch, increases within an epoch, a decrease as a restart,
+    /// a new epoch's values whole.
+    #[test]
+    fn counters_accumulate_across_epochs() {
+        let mut a = Accumulated::default();
+        let read = |a: &mut Accumulated, epoch, v: u64| a.read(epoch, [("ks_forward_1_ipv4".to_owned(), v)].into());
+        let total = |a: &Accumulated| a.totals.get("ks_forward_1_ipv4").copied().unwrap_or(0);
+        read(&mut a, 0, 100);
+        assert_eq!(total(&a), 0, "a surviving table's counters are the baseline");
+        read(&mut a, 0, 130);
+        assert_eq!(total(&a), 30);
+        read(&mut a, 0, 5);
+        assert_eq!(total(&a), 35, "a decrease is a restart by another writer");
+        read(&mut a, 1, 7);
+        assert_eq!(total(&a), 42, "a replacement's first reading adds whole");
+        let mut cold = Accumulated::default();
+        read(&mut cold, 2, 9);
+        assert_eq!(total(&cold), 9, "a table PolyWAN installed counts from zero");
     }
 
     /// Every line follows FR-MET-2's registry (crates/polywan/src/doc/

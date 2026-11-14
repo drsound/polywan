@@ -71,12 +71,20 @@ table inet polywan {
 		comment "uplink b (id 2), ipv6: blocked by the kill switch's final stage"
 	}
 
-	counter ks_local_1 {
-		comment "uplink a (id 1): packets the local-network exception permitted"
+	counter ks_local_1_ipv4 {
+		comment "uplink a (id 1), ipv4: packets the local-network exception permitted"
 	}
 
-	counter ks_local_2 {
-		comment "uplink b (id 2): packets the local-network exception permitted"
+	counter ks_local_1_ipv6 {
+		comment "uplink a (id 1), ipv6: packets the local-network exception permitted"
+	}
+
+	counter ks_local_2_ipv4 {
+		comment "uplink b (id 2), ipv4: packets the local-network exception permitted"
+	}
+
+	counter ks_local_2_ipv6 {
+		comment "uplink b (id 2), ipv6: packets the local-network exception permitted"
 	}
 
 	set downlinks {
@@ -561,14 +569,14 @@ table inet polywan {
 		udp sport 546 udp dport 547 return
 		ct state related meta l4proto { icmp, ipv6-icmp } return
 		# The local network, never DNS (FR-KS-12).
-		oifname "wana" ip daddr @local_1_v4 meta l4proto { tcp, udp } th dport != { 53, 853 } counter name ks_local_1 return comment "uplink a (id 1), ipv4: local network"
-		oifname "wana" ip daddr @local_1_v4 meta l4proto != { tcp, udp } counter name ks_local_1 return comment "uplink a (id 1), ipv4: local network"
-		oifname "wana" ip6 daddr @local_1_v6 meta l4proto { tcp, udp } th dport != { 53, 853 } counter name ks_local_1 return comment "uplink a (id 1), ipv6: local network"
-		oifname "wana" ip6 daddr @local_1_v6 meta l4proto != { tcp, udp } counter name ks_local_1 return comment "uplink a (id 1), ipv6: local network"
-		oifname "wanb" ip daddr @local_2_v4 meta l4proto { tcp, udp } th dport != { 53, 853 } counter name ks_local_2 return comment "uplink b (id 2), ipv4: local network"
-		oifname "wanb" ip daddr @local_2_v4 meta l4proto != { tcp, udp } counter name ks_local_2 return comment "uplink b (id 2), ipv4: local network"
-		oifname "wanb" ip6 daddr @local_2_v6 meta l4proto { tcp, udp } th dport != { 53, 853 } counter name ks_local_2 return comment "uplink b (id 2), ipv6: local network"
-		oifname "wanb" ip6 daddr @local_2_v6 meta l4proto != { tcp, udp } counter name ks_local_2 return comment "uplink b (id 2), ipv6: local network"
+		oifname "wana" ip daddr @local_1_v4 meta l4proto { tcp, udp } th dport != { 53, 853 } counter name ks_local_1_ipv4 return comment "uplink a (id 1), ipv4: local network"
+		oifname "wana" ip daddr @local_1_v4 meta l4proto != { tcp, udp } counter name ks_local_1_ipv4 return comment "uplink a (id 1), ipv4: local network"
+		oifname "wana" ip6 daddr @local_1_v6 meta l4proto { tcp, udp } th dport != { 53, 853 } counter name ks_local_1_ipv6 return comment "uplink a (id 1), ipv6: local network"
+		oifname "wana" ip6 daddr @local_1_v6 meta l4proto != { tcp, udp } counter name ks_local_1_ipv6 return comment "uplink a (id 1), ipv6: local network"
+		oifname "wanb" ip daddr @local_2_v4 meta l4proto { tcp, udp } th dport != { 53, 853 } counter name ks_local_2_ipv4 return comment "uplink b (id 2), ipv4: local network"
+		oifname "wanb" ip daddr @local_2_v4 meta l4proto != { tcp, udp } counter name ks_local_2_ipv4 return comment "uplink b (id 2), ipv4: local network"
+		oifname "wanb" ip6 daddr @local_2_v6 meta l4proto { tcp, udp } th dport != { 53, 853 } counter name ks_local_2_ipv6 return comment "uplink b (id 2), ipv6: local network"
+		oifname "wanb" ip6 daddr @local_2_v6 meta l4proto != { tcp, udp } counter name ks_local_2_ipv6 return comment "uplink b (id 2), ipv6: local network"
 		oifname "wana" meta nfproto ipv4 counter name ks_post_1_ipv4 drop comment "uplink a (id 1), ipv4: blocked by the kill switch"
 		oifname "wana" meta nfproto ipv6 counter name ks_post_1_ipv6 drop comment "uplink a (id 1), ipv6: blocked by the kill switch"
 		oifname "wanb" meta nfproto ipv4 counter name ks_post_2_ipv4 drop comment "uplink b (id 2), ipv4: blocked by the kill switch"

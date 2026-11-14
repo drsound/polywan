@@ -4141,6 +4141,14 @@ impl Daemon {
             self.evidence_failures(now, &packets);
         }
         if self.cfg.routing.overlay_kill_switch {
+            // FR-MET-2's totals from the start (M2), by the epoch of the
+            // table the reading listed.
+            let named: BTreeMap<String, u64> = packets
+                .iter()
+                .filter(|(n, _)| nft::parse_kill_switch_counter(n).is_some() || nft::parse_local_counter(n).is_some())
+                .map(|(n, v)| (n.clone(), *v))
+                .collect();
+            self.totals().kill_switch.read(replacements, named);
             self.ks.read(std::time::SystemTime::now(), &listing, packets);
         }
         self.refresh_forwarding();
@@ -4293,7 +4301,14 @@ impl Daemon {
             let mut st = self.ks.status(&cx);
             let allow = cx.allow_local;
             st.local_networks = crate::localnet::status(&self.cfg, &self.local, |id| {
-                allow.then(|| self.ks.counter(&nft::local_counter(id))).flatten()
+                allow
+                    .then(|| {
+                        Family::ALL
+                            .into_iter()
+                            .filter_map(|f| self.ks.counter(&nft::local_counter(id, f)))
+                            .reduce(|a, b| a + b)
+                    })
+                    .flatten()
             });
             if st != self.ks_status {
                 self.ks_status = st;
@@ -5534,8 +5549,15 @@ impl Daemon {
                 if across {
                     self.check_suspend();
                 }
-                if r.cancelled || across {
-                    info!(uplink = r.path.uplink.get(), family = %r.path.family, canceled = r.canceled + r.samples.len(), "probe round cancelled");
+                // FR-PROBE-3: a cancelled round's attempts are all cancelled.
+                let whole = r.cancelled || across;
+                let cancelled = r.canceled + if whole { r.samples.len() } else { 0 };
+                if cancelled > 0 {
+                    let mut totals = self.totals();
+                    *totals.cancelled.entry((r.path.uplink, r.path.family)).or_default() += cancelled as u64;
+                }
+                if whole {
+                    info!(uplink = r.path.uplink.get(), family = %r.path.family, canceled = cancelled, "probe round cancelled");
                     self.reschedule();
                     return;
                 }
@@ -5548,7 +5570,7 @@ impl Daemon {
                     for sample in &r.samples {
                         let [ok, lost] = crate::metrics::PROBE_RESULTS;
                         let result = if sample.rtt.is_some() { ok } else { lost };
-                        let key = (r.path.uplink, r.path.family, sample.target, result);
+                        let key = (r.path.uplink, r.path.family, health.spelling(&sample.target), result);
                         crate::metrics::Totals::count(&mut totals.probe_samples, key);
                     }
                 }
@@ -7679,6 +7701,7 @@ impl Daemon {
                 .map(|s| status::SelectionStatus {
                     key: s.key.to_string(),
                     number: s.number.get(),
+                    uplinks: self.cfg.uplink_names(&s.tiers.concat()),
                     families: Family::ALL
                         .into_iter()
                         .filter_map(|f| {
@@ -12602,7 +12625,7 @@ impl Daemon {
         // go at once, with their probers, and so do their metrics' totals
         // (an id names one uplink until it is forgotten, FR-MARK-4).
         let configured: BTreeSet<UplinkId> = self.cfg.uplinks.iter().map(|u| u.id).collect();
-        self.totals().retain_uplinks(|id| configured.contains(&id));
+        self.totals().prune(&self.cfg);
         self.prune_paths(|k| configured.contains(&k.uplink));
         let scope = Scope::of(&self.cfg);
         self.scope.identities = scope.identities;

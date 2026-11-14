@@ -4,7 +4,7 @@
 //! `config_invalid` or `config_capacity`, the warnings and information that
 //! accept the configuration carry their own codes (FR-CFG-8).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::ops::{Range, RangeInclusive};
 use std::path::{Path, PathBuf};
@@ -905,7 +905,8 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
     }
     let fall = cx.int::<u8>(h.fall, 2, 1..=20, span, &k("fall"));
     let rise = cx.int::<u8>(h.rise, 3, 1..=20, span, &k("rise"));
-    let targets = |cx: &mut Ctx, family: Family| -> Vec<Target> {
+    let mut spelled = BTreeMap::new();
+    let mut targets = |cx: &mut Ctx, family: Family| -> Vec<Target> {
         let list: Vec<String> = match family {
             Family::V4 => h.ipv4.as_ref().map(|t| t.targets.clone()),
             Family::V6 => h.ipv6.as_ref().map(|t| t.targets.clone()),
@@ -931,7 +932,10 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
                     format!("{text:?}: the address is not global unicast (FR-PROBE-2)"),
                 ),
                 Ok(t) if out.contains(&t) => cx.err(span, &key, format!("{text:?} is listed more than once")),
-                Ok(t) => out.push(t),
+                Ok(t) => {
+                    out.push(t);
+                    spelled.insert(t, text.clone());
+                }
                 Err(e) => cx.err(span, &key, e),
             }
         }
@@ -1008,6 +1012,7 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
         rise,
         targets_v4,
         targets_v6,
+        spelled,
         quality,
         quality_window,
         quality_min_samples,

@@ -2922,7 +2922,8 @@ fn ks_core_withdrawn_state_passes_only_the_exceptions() -> Result<()> {
         // on A's private on-link network pass, its DNS does not.
         let gw = ks_local_peer(fam);
         let mark = egress.mark()?;
-        let before = r.counter("inet", "polywan", "ks_local_1")?;
+        let local = format!("ks_local_1_{fam}");
+        let before = r.counter("inet", "polywan", &local)?;
         t.connect_to(Node::Router, &[endpoint(&gw, 8080)], 1, false, timeout)?;
         let dns = t.connect_to(Node::Router, &[endpoint(&gw, 53)], 1, false, timeout)?;
         assert_eq!(
@@ -2945,10 +2946,7 @@ fn ks_core_withdrawn_state_passes_only_the_exceptions() -> Result<()> {
             "{fam}: {}",
             testbed::capture::listing(seen.iter().map(|(_, p)| p))
         );
-        assert!(
-            r.counter("inet", "polywan", "ks_local_1")? > before,
-            "{fam}: ks_local_1"
-        );
+        assert!(r.counter("inet", "polywan", &local)? > before, "{fam}: {local}");
     }
 
     // Negative controls (AS-68), IPv4.

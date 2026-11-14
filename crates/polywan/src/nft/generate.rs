@@ -75,9 +75,19 @@ pub fn parse_kill_switch_counter(name: &str) -> Option<(Stage, UplinkId, Family)
     ))
 }
 
-/// FR-KS-12's counter of the local-network exception of uplink `id`.
-pub fn local_counter(id: UplinkId) -> String {
-    format!("ks_local_{id}")
+/// FR-KS-12's counter of the local-network exception of uplink `id` in
+/// `family` (`polywan_kill_switch_local_network_total`, FR-MET-2).
+pub fn local_counter(id: UplinkId, family: Family) -> String {
+    format!("ks_local_{id}_{}", family.key())
+}
+
+/// The uplink and family of a [`local_counter`]'s name.
+pub fn parse_local_counter(name: &str) -> Option<(UplinkId, Family)> {
+    let (id, f) = name.strip_prefix("ks_local_")?.split_once('_')?;
+    Some((
+        id.parse().ok().and_then(UplinkId::new)?,
+        Family::ALL.into_iter().find(|x| x.key() == f)?,
+    ))
 }
 
 /// IPv4's multicast and limited broadcast destinations.
@@ -907,7 +917,7 @@ impl<'a> Gen<'a> {
                         m.extend(extra);
                         let mut r = Rule::new(m);
                         if stage == Stage::Post {
-                            r = r.set(Statement::Count(local_counter(u.id)));
+                            r = r.set(Statement::Count(local_counter(u.id, f)));
                         }
                         l.push(Line::Rule(r.returns().comment(text.clone())));
                     }
@@ -1101,13 +1111,15 @@ impl<'a> Gen<'a> {
         }
         if self.local_network {
             for (u, _) in &self.uplinks {
-                v.push(Counter {
-                    name: local_counter(u.id),
-                    comment: format!(
-                        "uplink {} (id {}): packets the local-network exception permitted",
-                        u.name, u.id
-                    ),
-                });
+                for f in Family::ALL {
+                    v.push(Counter {
+                        name: local_counter(u.id, f),
+                        comment: format!(
+                            "uplink {} (id {}), {f}: packets the local-network exception permitted",
+                            u.name, u.id
+                        ),
+                    });
+                }
             }
         }
         v

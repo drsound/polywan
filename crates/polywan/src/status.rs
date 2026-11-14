@@ -210,6 +210,9 @@ pub struct Features {
     pub reduced: Vec<crate::doc::Feature>,
     /// Per code, the number of active findings.
     pub counts: BTreeMap<crate::doc::Code, u64>,
+    /// Per code and severity, as `polywan_findings` reports them.
+    #[serde(skip)]
+    pub by_severity: BTreeMap<(crate::doc::Code, crate::doc::Severity), u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -266,6 +269,7 @@ pub fn features(findings: &[Finding], off: impl Fn(crate::doc::Feature) -> bool)
         notifications: state(F::Notifications),
         reduced: Vec::new(),
         counts: BTreeMap::new(),
+        by_severity: BTreeMap::new(),
     };
     out.reduced = [
         (F::Offload, &out.offload),
@@ -280,6 +284,7 @@ pub fn features(findings: &[Finding], off: impl Fn(crate::doc::Feature) -> bool)
     .collect();
     for f in findings {
         *out.counts.entry(f.code()).or_default() += 1;
+        *out.by_severity.entry((f.code(), f.severity())).or_default() += 1;
     }
     out
 }
@@ -982,6 +987,9 @@ pub struct SelectionStatus {
     /// As FR-MARK-4 writes it: the strategy's name, or `uplink:NAME`.
     pub key: String,
     pub number: u8,
+    /// The uplinks of its tiers (`polywan_selection_member`).
+    #[serde(skip)]
+    pub uplinks: Vec<String>,
     pub families: BTreeMap<&'static str, SelectedStatus>,
 }
 

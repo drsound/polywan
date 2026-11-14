@@ -230,6 +230,8 @@ pub struct Health {
     pub rise: u8,
     pub targets_v4: Vec<Target>,
     pub targets_v6: Vec<Target>,
+    /// Each target as written in the configuration (FR-MET-2's `target`).
+    pub spelled: std::collections::BTreeMap<Target, String>,
     pub quality: Quality,
     pub quality_window: u8,
     pub quality_min_samples: u16,
@@ -241,6 +243,16 @@ impl Health {
             Family::V4 => &self.targets_v4,
             Family::V6 => &self.targets_v6,
         }
+    }
+
+    /// `target` as written in the configuration.
+    pub fn spelling(&self, target: &Target) -> String {
+        self.spelled.get(target).cloned().unwrap_or_else(|| target.to_string())
+    }
+
+    /// The family's targets as written in the configuration.
+    pub fn target_text(&self, family: Family) -> impl Iterator<Item = String> + '_ {
+        self.targets(family).iter().map(|t| self.spelling(t))
     }
 }
 
