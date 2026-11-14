@@ -338,8 +338,8 @@ struct Ownership {
 enum Removed {
     /// A rule: its family, priority and shape.
     Rule(Family, u32, Option<(crate::plan::Selector, crate::plan::Action)>),
-    /// A route of a table.
-    Route(Family, u32),
+    /// A route, by its key (family, table, destination).
+    Route(crate::plan::RouteKey),
     Table,
     /// A sysctl, by its key.
     Setting(String),
@@ -353,8 +353,28 @@ impl Removed {
     /// The artifact `artifact_repaired` names (E7).
     fn artifact(&self) -> String {
         match self {
-            Removed::Rule(family, priority, _) => format!("{family} rule at priority {priority}"),
-            Removed::Route(family, table) => format!("{family} routes of table {table}"),
+            Removed::Rule(family, priority, shape) => {
+                let mut text = format!("{family} rule at priority {priority}");
+                if let Some((s, _)) = shape {
+                    if let Some(a) = s.source {
+                        text += &format!(" from {a}");
+                    }
+                    if let Some(d) = s.destination {
+                        text += &format!(" to {d}");
+                    }
+                    if let Some((v, m)) = s.fwmark {
+                        text += &format!(" fwmark {v:#x}/{m:#x}");
+                    }
+                    if let Some(o) = &s.oif {
+                        text += &format!(" oif {o}");
+                    }
+                }
+                text
+            }
+            Removed::Route((family, table, destination)) => match destination {
+                Some(d) => format!("{family} route {d} in table {table}"),
+                None => format!("{family} default route in table {table}"),
+            },
             Removed::Table => format!("nftables table inet {}", nft::TABLE),
             Removed::Setting(key) => sysctl::dotted(key),
         }
@@ -1057,7 +1077,7 @@ struct Daemon {
     started: std::time::SystemTime,
     /// Artifacts a third party removed, by kind and name, each reported as
     /// repaired once a pass leaves nothing to do (FR-COEX-3, E7).
-    repairs: BTreeSet<(RepairedKind, String)>,
+    repairs: Vec<(RepairedKind, Removed)>,
     /// The totals of FR-MET-2, shared with the metrics' scrape.
     totals: Arc<Mutex<crate::metrics::Totals>>,
     /// The API listener manager; none in a dry run.
@@ -2118,7 +2138,7 @@ pub async fn run(opts: Options) -> Result<()> {
         status: watch::channel(Arc::new(Status::default())).0,
         status_dirty: true,
         started: std::time::SystemTime::now(),
-        repairs: BTreeSet::new(),
+        repairs: Vec::new(),
         totals: Arc::default(),
         api: None,
         notify_config: watch::channel(Arc::new(cfg.notify.clone())).0,
@@ -4149,7 +4169,13 @@ impl Daemon {
                 .filter(|(n, _)| nft::parse_kill_switch_counter(n).is_some() || nft::parse_local_counter(n).is_some())
                 .map(|(n, v)| (n.clone(), *v))
                 .collect();
-            self.totals().kill_switch.read(replacements, named);
+            let mut totals = self.totals();
+            for (name, n) in totals.kill_switch.read(replacements, named) {
+                if let Some((stage, ..)) = nft::parse_kill_switch_counter(&name) {
+                    *totals.kill_switch_stages.entry(stage.title()).or_default() += n;
+                }
+            }
+            drop(totals);
             self.ks.read(std::time::SystemTime::now(), &listing, packets);
         }
         self.refresh_forwarding();
@@ -4421,7 +4447,9 @@ impl Daemon {
     }
 
     fn count_removal(&mut self, kind: RepairedKind, removed: Removed) {
-        self.repairs.insert((kind, removed.artifact()));
+        if !self.repairs.iter().any(|(k, r)| *k == kind && *r == removed) {
+            self.repairs.push((kind, removed.clone()));
+        }
         self.removals_seen += 1;
         let o = self.ownership.entry(kind).or_default();
         let now = Instant::now();
@@ -4518,7 +4546,7 @@ impl Daemon {
                 RepairedKind::Rule => self.held_rules.drain(..).map(|r| Removed::rule(&r)).collect(),
                 RepairedKind::Route => std::mem::take(&mut self.held_routes)
                     .into_iter()
-                    .map(|r| Removed::Route(r.family, r.table))
+                    .map(|r| Removed::Route(r.key()))
                     .collect(),
                 RepairedKind::Nftables => {
                     self.held_table = false;
@@ -4682,7 +4710,7 @@ impl Daemon {
                             self.reread.insert(table);
                         }
                         if deleted && reconcile::is_own_route(&r, self.layout, self.protocol) {
-                            removed_route = Some(((r.family, r.table), r.as_planned()));
+                            removed_route = Some((r.key(), r.as_planned()));
                         }
                         // A WireGuard overlay's routes or table: its device
                         // is read again (design note 9 D5).
@@ -4759,7 +4787,7 @@ impl Daemon {
                 table = key.1,
                 "PolyWAN artifact removed by a third party"
             );
-            self.count_removal(RepairedKind::Route, Removed::Route(key.0, key.1));
+            self.count_removal(RepairedKind::Route, Removed::Route(key));
             if !self.immediate_repairs(RepairedKind::Route)
                 && let Some(route) = route
             {
@@ -11253,11 +11281,12 @@ impl Daemon {
         }
         // FR-COEX-3: a repair is reported once it completed, not while
         // FR-COEX-4 holds it (PK7-F12).
-        let (done, held): (BTreeSet<_>, BTreeSet<_>) = std::mem::take(&mut self.repairs)
+        let (done, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.repairs)
             .into_iter()
             .partition(|(k, _)| !self.held(*k));
         self.repairs = held;
-        for (kind, artifact) in done {
+        for (kind, removed) in done {
+            let artifact = removed.artifact();
             crate::metrics::Totals::count(&mut self.totals().repairs, kind);
             self.pending_events.push(
                 NewEvent::new(

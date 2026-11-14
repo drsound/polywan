@@ -35,6 +35,9 @@ pub struct Totals {
     /// The kill switch's named counters (its stages' and the local-network
     /// exception's), accumulated from the start (M2).
     pub kill_switch: Accumulated,
+    /// The packets each stage rejected from the start, never pruned: a
+    /// removed uplink's counts stay in its stage's total.
+    pub kill_switch_stages: BTreeMap<&'static str, u64>,
     pub repairs: BTreeMap<crate::doc::RepairedKind, u64>,
     pub apply_failures: BTreeMap<FailureKind, u64>,
     pub events_dropped: Vec<(&'static str, u64)>,
@@ -66,9 +69,11 @@ pub struct Accumulated {
 }
 
 impl Accumulated {
-    pub fn read(&mut self, epoch: u64, values: BTreeMap<String, u64>) {
+    /// Takes a reading; returns what it added to each counter.
+    pub fn read(&mut self, epoch: u64, values: BTreeMap<String, u64>) -> BTreeMap<String, u64> {
         let baseline = self.epoch.is_none() && epoch == 0;
         let same = self.epoch == Some(epoch);
+        let mut added = BTreeMap::new();
         for (name, v) in &values {
             let add = match self.last.get(name) {
                 _ if baseline => 0,
@@ -76,9 +81,13 @@ impl Accumulated {
                 _ => *v,
             };
             *self.totals.entry(name.clone()).or_default() += add;
+            if add > 0 {
+                added.insert(name.clone(), add);
+            }
         }
         self.epoch = Some(epoch);
         self.last = values;
+        added
     }
 }
 
@@ -105,6 +114,7 @@ impl Totals {
         });
         self.recovery
             .retain(|(name, _), _| cfg.uplinks.iter().any(|u| &u.name == name));
+        // The stages' totals are apart (`kill_switch_stages`).
         self.kill_switch.totals.retain(|name, _| {
             crate::nft::parse_kill_switch_counter(name)
                 .map(|(_, id, _)| id)
@@ -503,11 +513,12 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
         .iter()
         .map(|s| (s.title(), 0))
         .collect();
+        for (stage, n) in &c.kill_switch_stages {
+            *stages.entry(stage).or_default() += n;
+        }
         let mut local = Vec::new();
         for (name, n) in &c.kill_switch.totals {
-            if let Some((stage, ..)) = crate::nft::parse_kill_switch_counter(name) {
-                *stages.entry(stage.title()).or_default() += n;
-            } else if let Some((u, f)) = crate::nft::parse_local_counter(name)
+            if let Some((u, f)) = crate::nft::parse_local_counter(name)
                 && let Some(p) = path_of(&u, &f)
             {
                 local.push((p, n.to_string()));
@@ -774,6 +785,7 @@ mod tests {
             1,
             named([("ks_forward_1_ipv4", 3), ("ks_post_2_ipv4", 1), ("ks_local_1_ipv4", 6)]),
         );
+        c.kill_switch_stages = [("forward", 3), ("final", 1)].into_iter().collect();
         // Not named by the status: left out.
         c.transitions
             .insert((UplinkId::new(3).unwrap(), Family::V4, crate::doc::HealthState::Up), 1);
@@ -901,6 +913,11 @@ mod tests {
         let mut cold = Accumulated::default();
         read(&mut cold, 2, 9);
         assert_eq!(total(&cold), 9, "a table PolyWAN installed counts from zero");
+        assert_eq!(
+            cold.read(2, [("ks_forward_1_ipv4".to_owned(), 12)].into()),
+            [("ks_forward_1_ipv4".to_owned(), 3)].into(),
+            "what a reading adds"
+        );
     }
 
     /// Every line follows FR-MET-2's registry (crates/polywan/src/doc/
