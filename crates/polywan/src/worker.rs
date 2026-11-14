@@ -409,6 +409,11 @@ pub enum Done {
         seq: u64,
         result: Result<(), crate::api::PrepareError>,
     },
+    /// The API manager serves them (A10).
+    ApiCommitted {
+        seq: u64,
+        result: Result<(), String>,
+    },
     /// A WireGuard device read (design note 9 D3).
     Wireguard {
         job: crate::overlay::track::Job,
@@ -656,8 +661,17 @@ impl Lanes {
     pub fn prepare_api(&self, seq: u64, api: crate::api::Api, endpoints: Vec<crate::api::Endpoint>) {
         let done = self.done.clone();
         self.handle.spawn(async move {
-            let result = api.prepare(endpoints).await;
+            let result = api.prepare(seq, endpoints).await;
             let _ = done.send(Done::ApiPrepared { seq, result }.into()).await;
+        });
+    }
+
+    /// Has the API manager serve preparation `id` (A10).
+    pub fn commit_api(&self, seq: u64, api: crate::api::Api, id: u64) {
+        let done = self.done.clone();
+        self.handle.spawn(async move {
+            let result = api.commit(id).await;
+            let _ = done.send(Done::ApiCommitted { seq, result }.into()).await;
         });
     }
 

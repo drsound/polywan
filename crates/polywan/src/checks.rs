@@ -783,6 +783,18 @@ pub fn ownership(path: &Path, what: &str) -> Findings {
     f
 }
 
+/// The directories that resolving `path` (a directory) goes through, root
+/// first, `path`'s own last (FR-API-1's traversal by the clients).
+pub fn traversed_directories(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    traversed(&std::path::absolute(path)?, |p| {
+        fs::symlink_metadata(p)?
+            .file_type()
+            .is_symlink()
+            .then(|| fs::read_link(p))
+            .transpose()
+    })
+}
+
 /// The directories and the file that resolving the absolute `path` goes
 /// through, root first: each one's owner can replace what follows. `link` returns the
 /// target of a symbolic link, `None` for anything else. Symbolic links

@@ -865,7 +865,7 @@ fn api_status_and_events_through_the_sockets() -> Result<()> {
     let socket = f.status_socket().display().to_string();
     let text = polywan::output_text(&succeeded(f.cli(&["status", "--socket", &socket])?)?);
     assert!(
-        text.contains(", ready, active") && text.contains(", not ready, not active"),
+        text.contains(", ready, active") && text.contains(", not ready (carrier lost), not active"),
         "{text}"
     );
     let out = succeeded(f.cli(&["events", "--json", "--socket", &socket])?)?;
@@ -897,11 +897,14 @@ fn api_status_and_events_through_the_sockets() -> Result<()> {
     Ok(())
 }
 
-/// FR-API-1: a foreign object at a socket path refuses startup and is left
-/// alone; after a crash the record of published sockets identifies the
-/// stale sockets, which a restart replaces; a reload changes the status
-/// socket's access (group, mode 0660), disables it (removed), and is
-/// refused when it would swap the roles of the existing paths.
+/// FR-API-1: a foreign object at a socket path refuses startup (§9: exit
+/// 78) and is left alone; after a crash the record of published sockets
+/// identifies the stale sockets, which a restart replaces; a reload changes
+/// the status socket's access (group, mode 0660) by a replacement socket,
+/// in effect when it commits, disables it (removed), and is refused when it
+/// would swap the roles of the existing paths, when a socket's directory
+/// does not let its clients search it, and when the second of two
+/// replacements fails (A4: the first one is put back, the old access kept).
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn api_socket_lifecycle() -> Result<()> {
@@ -911,11 +914,17 @@ fn api_socket_lifecycle() -> Result<()> {
     let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
     let (status, control) = (f.status_socket(), f.control_socket());
     std::fs::write(&status, "not a socket")?;
-    f.start(&t)?;
-    f.wait_exit(&t, Duration::from_secs(10))?;
-    assert!(f.log().contains("PolyWAN cannot identify as its own"), "{}", f.log());
+    let out = f.run_refused(&[])?;
+    let text = polywan::output_text(&out);
+    assert_eq!(out.status.code(), Some(78), "{text}");
+    assert!(
+        text.contains("listener_failed") && text.contains("PolyWAN cannot identify as its own"),
+        "{text}"
+    );
     assert_eq!(std::fs::read_to_string(&status)?, "not a socket", "left alone");
     std::fs::remove_file(&status)?;
+    let faults = f.dir.join("faults");
+    f.set_env("POLYWAN_TEST_FAULTS", &faults.display().to_string());
     f.start(&t)?;
     f.wait_installed(&t)?;
     // A crash leaves the sockets; the record identifies them.
@@ -929,12 +938,14 @@ fn api_socket_lifecycle() -> Result<()> {
         c += &format!("\n[api]\nsocket = \"{}\"\ngroup = \"root\"\n{extra}", control.display());
         c
     };
-    // Restricted access: group and mode change, the socket stays.
+    // Restricted access: group and mode change, by a replacement socket
+    // in effect when the reload commits (A4, A10).
     let ino = std::fs::metadata(&status)?.ino();
-    f.write_config(&api(&format!(
+    let restricted = api(&format!(
         "status_socket = \"{}\"\nstatus_group = \"daemon\"\n",
         status.display()
-    )))?;
+    ));
+    f.write_config(&restricted)?;
     f.reload()?;
     f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(10))?;
     let daemon_gid = t
@@ -942,13 +953,60 @@ fn api_socket_lifecycle() -> Result<()> {
         .sh("getent group daemon | cut -d: -f3")?
         .trim()
         .parse::<u32>()?;
-    // `config_reloaded` follows the State's hand-over of the commit to the
-    // API task, which changes the access on a blocking thread: the old
-    // access was read at the line once (the fifth gate, min).
-    t.wait_for("the status socket's new access", Duration::from_secs(5), || {
-        let m = std::fs::metadata(&status)?;
-        Ok((m.mode() & 0o7777, m.gid(), m.ino()) == (0o660, daemon_gid, ino))
-    })?;
+    let m = std::fs::metadata(&status)?;
+    assert_eq!((m.mode() & 0o7777, m.gid()), (0o660, daemon_gid));
+    assert_ne!(m.ino(), ino, "a replacement socket");
+    // A directory its clients cannot search is refused (FR-API-1): the
+    // status socket is for every local process.
+    let closed = f.dir.join("closed");
+    std::fs::create_dir_all(&closed)?;
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o750))?;
+    f.write_config(&api(&format!(
+        "status_socket = \"{}\"\n",
+        closed.join("status.sock").display()
+    )))?;
+    f.reload()?;
+    f.wait_log(&t, "reload_failed", 1, Duration::from_secs(10))?;
+    assert!(
+        f.log().contains("listener_failed") && f.log().contains("cannot reach the socket"),
+        "{}",
+        f.log()
+    );
+    assert!(!closed.join("status.sock").exists());
+    // Two replacements, the second failing: the first goes back, its old
+    // access kept, and its listener still serves (A4).
+    let before = std::fs::metadata(&control)?;
+    std::fs::write(&faults, format!("match:api: publish {}", status.display()))?;
+    let mut both = polywan::ipv4(&ab());
+    both += &format!(
+        "\n[api]\nsocket = \"{}\"\ngroup = \"daemon\"\nstatus_socket = \"{}\"\n",
+        control.display(),
+        status.display()
+    );
+    f.write_config(&both)?;
+    f.reload()?;
+    f.wait_log(&t, "reload_failed", 2, Duration::from_secs(10))?;
+    std::fs::remove_file(&faults)?;
+    let after = std::fs::metadata(&control)?;
+    assert_eq!(
+        (after.ino(), after.gid(), after.mode() & 0o7777),
+        (before.ino(), before.gid(), before.mode() & 0o7777),
+        "the control socket put back"
+    );
+    let m = std::fs::metadata(&status)?;
+    assert_eq!(
+        (m.mode() & 0o7777, m.gid()),
+        (0o660, daemon_gid),
+        "the status socket kept"
+    );
+    assert_eq!(t.http(&control, "GET", "/v1/status")?.0, 200);
+    let leftovers: Vec<_> = std::fs::read_dir(&f.dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".polywan-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    f.write_config(&restricted)?;
     // Swapping the roles of the existing paths is refused.
     let mut swapped = polywan::ipv4(&ab());
     swapped += &format!(
@@ -958,7 +1016,7 @@ fn api_socket_lifecycle() -> Result<()> {
     );
     f.write_config(&swapped)?;
     f.reload()?;
-    f.wait_log(&t, "reload_failed", 1, Duration::from_secs(10))?;
+    f.wait_log(&t, "reload_failed", 3, Duration::from_secs(10))?;
     assert!(f.log().contains("cannot change from the"), "{}", f.log());
     // Disabled: removed.
     f.write_config(&api("status_socket = \"\"\n"))?;
@@ -972,9 +1030,8 @@ fn api_socket_lifecycle() -> Result<()> {
     f.stop()?;
     std::os::unix::fs::symlink("/dev/null", &status)?;
     f.write_config(&polywan::ipv4(&ab()))?;
-    f.start(&t)?;
-    f.wait_exit(&t, Duration::from_secs(10))?;
-    assert!(f.log().contains("PolyWAN cannot identify as its own"), "{}", f.log());
+    let out = f.run_refused(&[])?;
+    assert_eq!(out.status.code(), Some(78), "{}", polywan::output_text(&out));
     std::fs::remove_file(&status)?;
     Ok(())
 }

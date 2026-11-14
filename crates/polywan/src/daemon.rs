@@ -744,6 +744,17 @@ enum ReloadPhase {
     },
     Binding {
         seq: u64,
+        /// The preparation of the API listeners (FR-API-1).
+        api: u64,
+        config: Arc<Resolved>,
+        drained: BTreeSet<UplinkId>,
+        checked: ReloadMeta,
+    },
+    /// The manifest is written; the API manager serves the prepared
+    /// listeners (A10): the reload commits once it has.
+    Committing {
+        seq: u64,
+        api: u64,
         config: Arc<Resolved>,
         drained: BTreeSet<UplinkId>,
         checked: ReloadMeta,
@@ -12523,6 +12534,7 @@ impl Daemon {
 
     /// The API listeners are prepared: the manifest binding follows.
     fn api_prepared(&mut self, seq: u64, result: std::result::Result<(), crate::api::PrepareError>) {
+        let api = seq;
         let Some(ReloadPhase::Preparing {
             config: new, checked, ..
         }) = self
@@ -12552,13 +12564,14 @@ impl Daemon {
             Ok(()) => {
                 self.reload = Some(ReloadPhase::Binding {
                     seq,
+                    api,
                     config: new,
                     drained,
                     checked,
                 })
             }
             Err(Lost::Full) => {
-                self.api_command(crate::api::Command::Rollback);
+                self.api_rollback(api);
                 {
                     let e = Diagnostic::invalid(None, "", "the persistence queue is full");
                     self.reload_failed(checked.digest, vec![e])
@@ -12568,17 +12581,19 @@ impl Daemon {
         }
     }
 
-    fn api_command(&mut self, c: crate::api::Command) {
-        if let Some(api) = &self.api
-            && !api.send(c)
-        {
-            warn!("the API manager did not take a command");
+    /// Undoes the API preparation `id` (A10: never dropped, outside the
+    /// State).
+    fn api_rollback(&mut self, id: u64) {
+        if let Some(api) = self.api.clone() {
+            self.lanes.spawn(async move { api.rollback(id).await });
         }
     }
 
-    /// The manifest and the drain intent are written: the reload commits.
+    /// The manifest and the drain intent are written: the API manager
+    /// serves the prepared listeners, then the reload commits.
     fn reload_bound(&mut self, seq: u64, result: std::result::Result<(), Vec<String>>) {
         let Some(ReloadPhase::Binding {
+            api,
             config,
             drained,
             checked,
@@ -12590,11 +12605,49 @@ impl Daemon {
             return;
         };
         if let Err(errors) = result {
-            self.api_command(crate::api::Command::Rollback);
+            self.api_rollback(api);
             let errors = errors.into_iter().map(|e| Diagnostic::invalid(None, "", e)).collect();
             return self.reload_failed(checked.digest, errors);
         }
-        self.api_command(crate::api::Command::Commit);
+        let Some(manager) = self.api.clone() else {
+            let e = Diagnostic::invalid(None, "", "the API is not running");
+            return self.reload_failed(checked.digest, vec![e]);
+        };
+        let seq = self.next_seq();
+        self.lanes.commit_api(seq, manager, api);
+        self.reload = Some(ReloadPhase::Committing {
+            seq,
+            api,
+            config,
+            drained,
+            checked,
+        });
+    }
+
+    /// The API manager serves the new listeners (A10): the reload commits;
+    /// a manager that stopped fails it.
+    fn api_committed(&mut self, seq: u64, result: std::result::Result<(), String>) {
+        let Some(ReloadPhase::Committing {
+            api,
+            config,
+            drained,
+            checked,
+            ..
+        }) = self
+            .reload
+            .take_if(|r| matches!(r, ReloadPhase::Committing { seq: s, .. } if *s == seq))
+        else {
+            return;
+        };
+        if let Err(e) = result {
+            self.api_rollback(api);
+            return self.reload_failed(checked.digest, vec![Diagnostic::listener_failed("api.socket", e)]);
+        }
+        self.reload_commit(config, drained, checked);
+    }
+
+    /// The reload commits: the new configuration runs.
+    fn reload_commit(&mut self, config: Arc<Resolved>, drained: BTreeSet<UplinkId>, checked: ReloadMeta) {
         self.config_findings = status_findings(&checked.warnings);
         // FR-GRP-1: the groups task takes the new groups and their test's
         // result; a changed gate restarts the traffic-control reading.
@@ -12882,6 +12935,7 @@ impl Daemon {
             Done::Reload(outcome) => self.reload_validated(outcome),
             Done::ConfigFile(c) => self.config_file_checked(c),
             Done::ApiPrepared { seq, result } => self.api_prepared(seq, result),
+            Done::ApiCommitted { seq, result } => self.api_committed(seq, result),
             Done::Drained { seq, result } => self.drained(seq, result),
             Done::WindowWritten { seq, result } => self.window_written(seq, result),
             Done::OverlaysWritten { result } => self.overlays_written(result),

@@ -29,7 +29,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Serialize;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::time::Instant;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use crate::doc::answer::ErrorBody;
 use crate::doc::{Code, Document, ErrorCode};
@@ -287,19 +287,23 @@ pub const ORDER_QUEUE: usize = 8;
 const BODY_BYTES: usize = 64 * 1024;
 
 /// Commands of the listener manager, which runs on the I/O runtime.
-pub enum Command {
-    /// Binds the sockets of new paths and addresses (a reload, FR-API-1,
-    /// FR-MET-1); nothing changes for clients until the commit.
+enum Command {
+    /// Binds the sockets of new paths and addresses and, for a changed
+    /// access, a replacement socket (a reload, FR-API-1, FR-MET-1), each
+    /// published at its path by rename, a replaced socket kept aside until
+    /// the commit; connections are served by the old listeners until then.
+    /// `id` names the preparation.
     Prepare {
+        id: u64,
         endpoints: Vec<Endpoint>,
         reply: oneshot::Sender<Result<(), PrepareError>>,
     },
-    /// Serves the prepared configuration: new sockets start, removed ones
-    /// close with their connections, changed access applies and closes the
-    /// existing connections.
-    Commit,
-    /// Removes what the last preparation bound.
-    Rollback,
+    /// Serves preparation `id`: new and replacement sockets start, removed
+    /// and replaced ones close with their connections.
+    Commit { id: u64, reply: oneshot::Sender<()> },
+    /// Undoes preparation `id`: replaced sockets go back to their paths,
+    /// new ones are removed.
+    Rollback { id: u64 },
     /// Closes every listener and removes the published sockets.
     Shutdown(oneshot::Sender<()>),
 }
@@ -329,18 +333,33 @@ impl Api {
         Ok(Api { commands })
     }
 
-    pub async fn prepare(&self, endpoints: Vec<Endpoint>) -> Result<(), PrepareError> {
+    /// Prepares the listeners of a reload (FR-API-1): `id` names the
+    /// preparation for its commit or rollback, which may arrive out of
+    /// order with a later preparation.
+    pub async fn prepare(&self, id: u64, endpoints: Vec<Endpoint>) -> Result<(), PrepareError> {
         let stopped = || (Role::Control, "the API manager stopped".to_owned());
         let (reply, rx) = oneshot::channel();
         self.commands
-            .send(Command::Prepare { endpoints, reply })
+            .send(Command::Prepare { id, endpoints, reply })
             .await
             .map_err(|_| stopped())?;
         rx.await.map_err(|_| stopped())?
     }
 
-    pub fn send(&self, c: Command) -> bool {
-        self.commands.try_send(c).is_ok()
+    /// Serves preparation `id`, once the manager has done it.
+    pub async fn commit(&self, id: u64) -> Result<(), String> {
+        let stopped = || "the API manager stopped".to_owned();
+        let (reply, rx) = oneshot::channel();
+        self.commands
+            .send(Command::Commit { id, reply })
+            .await
+            .map_err(|_| stopped())?;
+        rx.await.map_err(|_| stopped())
+    }
+
+    /// Undoes preparation `id`.
+    pub async fn rollback(&self, id: u64) {
+        let _ = self.commands.send(Command::Rollback { id }).await;
     }
 
     pub async fn shutdown(&self) {
@@ -357,6 +376,8 @@ struct Bound {
     listener: Accepting,
     /// The socket file of a Unix endpoint.
     published: Option<Published>,
+    /// The socket it replaced, kept aside until the commit.
+    previous: Option<socket::Previous>,
 }
 
 /// A serving listener.
@@ -365,10 +386,14 @@ struct Listener {
     published: Option<Published>,
     /// Stops the listener and its connections.
     stop: watch::Sender<bool>,
-    /// Advanced when the access policy changes: the connections admitted
-    /// under the old one close (FR-API-1). Never advanced for the metrics,
-    /// which have no access policy.
-    cut: watch::Sender<u64>,
+}
+
+/// The listeners a reload prepared, not served yet.
+#[derive(Default)]
+struct Prepared {
+    id: u64,
+    bound: Vec<Bound>,
+    endpoints: Vec<Endpoint>,
 }
 
 async fn manager(
@@ -379,14 +404,13 @@ async fn manager(
     ready: oneshot::Sender<Result<(), StartError>>,
 ) {
     let mut serving: Vec<Listener> = Vec::new();
-    let mut prepared: Vec<Bound> = Vec::new();
-    let mut next: Option<Vec<Endpoint>> = None;
+    let mut prepared: Option<Prepared> = None;
     // At startup the record identifies the sockets of an earlier instance.
     let known = record.read();
     let mut started = Ok(());
     for e in initial {
         let setting = e.role.setting();
-        match bind(e, &known).await {
+        match bind(e, &known, false).await {
             Ok(b) => serving.push(serve(b, &shared)),
             // FR-API-8: the startup log names the code and the setting.
             Err((err, occupied)) => {
@@ -398,11 +422,15 @@ async fn manager(
             }
         }
     }
-    let save = |serving: &[Listener], prepared: &[Bound]| {
+    let save = |serving: &[Listener], prepared: &Option<Prepared>| {
         let list: Vec<Published> = serving
             .iter()
             .filter_map(|l| l.published.clone())
-            .chain(prepared.iter().filter_map(|b| b.published.clone()))
+            .chain(
+                prepared
+                    .iter()
+                    .flat_map(|p| p.bound.iter().filter_map(|b| b.published.clone())),
+            )
             .collect();
         if let Err(e) = record.write(&list) {
             warn!("recording the API sockets: {e}");
@@ -421,100 +449,94 @@ async fn manager(
     }
     while let Some(c) = rx.recv().await {
         match c {
-            Command::Prepare { endpoints, reply } => {
-                discard(&mut prepared);
-                let mut result = Ok(());
-                for e in &endpoints {
-                    match serving.iter().find(|l| l.endpoint.address.same_place(&e.address)) {
-                        // FR-API-1: an existing path never changes role.
-                        Some(l) if l.endpoint.role != e.role => {
-                            result = Err((
-                                e.role,
-                                format!(
-                                    "{} cannot change from the {:?} to the {:?} socket on reload",
-                                    e.address, l.endpoint.role, e.role
-                                ),
-                            ));
-                            break;
-                        }
-                        Some(_) => {}
-                        // FR-MET-1: a new metrics address too is bound
-                        // before the commit; a bind failure rejects the
-                        // reload.
-                        None => match bind(e.clone(), &[]).await {
-                            Ok(b) => prepared.push(b),
-                            Err((err, _)) => {
-                                result = Err((e.role, err));
-                                break;
-                            }
-                        },
+            Command::Prepare { id, endpoints, reply } => {
+                // An earlier preparation that was neither committed nor
+                // rolled back is undone first.
+                if let Some(p) = prepared.take() {
+                    undo(p.bound);
+                }
+                let result = match prepare(&serving, &endpoints).await {
+                    Ok(bound) => {
+                        prepared = Some(Prepared { id, bound, endpoints });
+                        Ok(())
                     }
-                }
-                if result.is_err() {
-                    discard(&mut prepared);
-                    next = None;
-                } else {
-                    next = Some(endpoints);
-                }
+                    Err(e) => Err(e),
+                };
                 save(&serving, &prepared);
                 let _ = reply.send(result);
             }
-            Command::Commit => {
-                let Some(wanted) = next.take() else { continue };
-                let mut kept = Vec::new();
-                for l in serving.drain(..) {
-                    match wanted.iter().find(|e| e.address.same_place(&l.endpoint.address)) {
-                        Some(e) if *e == l.endpoint => kept.push(l),
-                        // A changed access applies to the socket file;
-                        // connections admitted under the old policy close.
-                        Some(e) => {
-                            if let Address::Unix { path, access } = e.address.clone() {
-                                let applied =
-                                    tokio::task::spawn_blocking(move || socket::apply_access(&path, access)).await;
-                                if !matches!(applied, Ok(Ok(()))) {
-                                    // Never served under the old access:
-                                    // closed, and bound again by the next
-                                    // reload (FR-API-1).
-                                    error!(path = %e.address, "changing the access of an API socket failed: the socket is closed");
-                                    close(l);
-                                    continue;
-                                }
-                            }
-                            // The listening socket stays; its connections
-                            // are cut.
-                            l.cut.send_modify(|g| *g += 1);
-                            kept.push(Listener {
-                                endpoint: e.clone(),
-                                ..l
-                            });
-                        }
-                        // The old metrics address and its connections
-                        // close too.
-                        None => close(l),
-                    }
+            Command::Commit { id, reply } => {
+                let Some(p) = prepared.take_if(|p| p.id == id) else {
+                    let _ = reply.send(());
+                    continue;
+                };
+                // Kept: the listeners of an unchanged endpoint. Replaced
+                // and removed ones close with their connections (FR-API-1).
+                let (kept, gone): (Vec<_>, Vec<_>) = serving.drain(..).partition(|l| p.endpoints.contains(&l.endpoint));
+                for l in gone {
+                    close(l);
                 }
                 serving = kept;
-                for b in prepared.drain(..) {
+                for mut b in p.bound {
+                    if let Some(previous) = b.previous.take() {
+                        socket::release(previous);
+                    }
                     serving.push(serve(b, &shared));
                 }
                 save(&serving, &prepared);
+                let _ = reply.send(());
             }
-            Command::Rollback => {
-                next = None;
-                discard(&mut prepared);
-                save(&serving, &prepared);
+            Command::Rollback { id } => {
+                if let Some(p) = prepared.take_if(|p| p.id == id) {
+                    undo(p.bound);
+                    save(&serving, &prepared);
+                }
             }
             Command::Shutdown(done) => {
+                if let Some(p) = prepared.take() {
+                    undo(p.bound);
+                }
                 for l in serving.drain(..) {
                     close(l);
                 }
-                discard(&mut prepared);
                 save(&serving, &prepared);
                 let _ = done.send(());
                 return;
             }
         }
     }
+}
+
+/// Binds what a reload's `endpoints` need beyond what is `serving`
+/// (FR-API-1, FR-MET-1): a new path or address, or a replacement socket
+/// for a changed access. A failure undoes what it bound.
+async fn prepare(serving: &[Listener], endpoints: &[Endpoint]) -> Result<Vec<Bound>, PrepareError> {
+    let known: Vec<Published> = serving.iter().filter_map(|l| l.published.clone()).collect();
+    let mut bound = Vec::new();
+    for e in endpoints {
+        let result = match serving.iter().find(|l| l.endpoint.address.same_place(&e.address)) {
+            // FR-API-1: an existing path never changes role.
+            Some(l) if l.endpoint.role != e.role => Err(format!(
+                "{} cannot change from the {:?} to the {:?} socket on reload",
+                e.address, l.endpoint.role, e.role
+            )),
+            Some(l) if l.endpoint == *e => continue,
+            // A changed access: a replacement socket with the new one,
+            // the current kept aside until the commit.
+            Some(_) => bind(e.clone(), &known, true).await.map_err(|(err, _)| err),
+            // FR-MET-1: a new metrics address too is bound before the
+            // commit; a bind failure rejects the reload.
+            None => bind(e.clone(), &[], false).await.map_err(|(err, _)| err),
+        };
+        match result {
+            Ok(b) => bound.push(b),
+            Err(err) => {
+                undo(bound);
+                return Err((e.role, err));
+            }
+        }
+    }
+    Ok(bound)
 }
 
 fn close(l: Listener) {
@@ -524,26 +546,29 @@ fn close(l: Listener) {
     }
 }
 
-/// Removes what a preparation bound.
-fn discard(prepared: &mut Vec<Bound>) {
-    for b in prepared.drain(..) {
-        if let Some(p) = &b.published {
-            socket::unpublish(p);
+/// Undoes a preparation: replaced sockets go back to their paths, new
+/// ones are removed (FR-API-1).
+fn undo(bound: Vec<Bound>) {
+    for b in bound {
+        match (b.previous, &b.published) {
+            (Some(previous), Some(p)) => socket::restore(previous, p),
+            (None, Some(p)) => socket::unpublish(p),
+            _ => {}
         }
     }
 }
 
 /// The endpoint bound, or why not, with whether its path is occupied by
 /// a foreign or unidentifiable object.
-async fn bind(endpoint: Endpoint, known: &[Published]) -> Result<Bound, (String, bool)> {
+async fn bind(endpoint: Endpoint, known: &[Published], keep_previous: bool) -> Result<Bound, (String, bool)> {
     let address = endpoint.address.clone();
     let known = known.to_vec();
-    let (listener, published) = tokio::task::spawn_blocking(move || match address {
-        Address::Unix { path, access } => socket::bind(&path, access, &known)
-            .map(|(l, p)| (Accepting::Unix(l), Some(p)))
+    let (listener, published, previous) = tokio::task::spawn_blocking(move || match address {
+        Address::Unix { path, access } => socket::bind(&path, access, &known, keep_previous)
+            .map(|b| (Accepting::Unix(b.listener), Some(b.published), b.previous))
             .map_err(|err| (err.to_string(), err.kind() == std::io::ErrorKind::AlreadyExists)),
         Address::Tcp(addr) => std::net::TcpListener::bind(addr)
-            .map(|l| (Accepting::Tcp(l), None))
+            .map(|l| (Accepting::Tcp(l), None, None))
             .map_err(|e| (format!("metrics.listen {addr}: {e}"), false)),
     })
     .await
@@ -552,6 +577,7 @@ async fn bind(endpoint: Endpoint, known: &[Published]) -> Result<Bound, (String,
         endpoint,
         listener,
         published,
+        previous,
     })
 }
 
@@ -560,13 +586,13 @@ fn serve(b: Bound, shared: &Shared) -> Listener {
         endpoint,
         listener,
         published,
+        previous: _,
     } = b;
     let (stop, stopped) = watch::channel(false);
-    let (cut, cuts) = watch::channel(0);
     let role = endpoint.role;
     let shared = shared.clone();
     tokio::spawn(async move {
-        if let Err(e) = accept_loop(listener, role, shared, stopped, cuts).await {
+        if let Err(e) = accept_loop(listener, role, shared, stopped).await {
             match role {
                 Role::Metrics => warn!("metrics listener stopped: {e}"),
                 Role::Control | Role::Status => warn!("API listener stopped: {e}"),
@@ -581,7 +607,6 @@ fn serve(b: Bound, shared: &Shared) -> Listener {
         endpoint,
         published,
         stop,
-        cut,
     }
 }
 
@@ -630,7 +655,6 @@ async fn accept_loop(
     role: Role,
     shared: Shared,
     mut stopped: watch::Receiver<bool>,
-    cuts: watch::Receiver<u64>,
 ) -> std::io::Result<()> {
     let listener = match listener {
         Accepting::Unix(l) => {
@@ -656,9 +680,9 @@ async fn accept_loop(
                     continue;
                 };
                 let shared = shared.clone();
-                let (stopped, cuts) = (stopped.clone(), cuts.clone());
+                let stopped = stopped.clone();
                 tokio::spawn(async move {
-                    connection(stream, peer, role, shared, stopped, cuts).await;
+                    connection(stream, peer, role, shared, stopped).await;
                     drop(permit);
                 });
             }
@@ -695,9 +719,7 @@ async fn connection(
     role: Role,
     shared: Shared,
     mut stopped: watch::Receiver<bool>,
-    mut cuts: watch::Receiver<u64>,
 ) {
-    let generation = *cuts.borrow();
     let (deadline_tx, mut deadline) = watch::channel(Instant::now() + DEADLINE);
     let deadline_tx = Arc::new(deadline_tx);
     let service = hyper::service::service_fn(move |req| {
@@ -721,7 +743,6 @@ async fn connection(
             _ = tokio::time::sleep_until(until) => return,
             r = deadline.changed() => if r.is_err() { return },
             _ = stopped.changed() => return,
-            _ = cuts.wait_for(|g| *g != generation) => return,
         }
     }
 }
