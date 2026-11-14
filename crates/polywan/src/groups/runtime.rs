@@ -570,8 +570,8 @@ impl std::fmt::Display for NotFollowedReason {
     }
 }
 
-/// A scope that appeared while a launch of its user awaited following
-/// and that no launch explains (`unmatched_scope`, FR-GRP-5).
+/// A scope that appeared within a minute of a launch of its user and
+/// that no launch explains (`unmatched_scope`, FR-GRP-5).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnmatchedScope {
     pub uid: u32,

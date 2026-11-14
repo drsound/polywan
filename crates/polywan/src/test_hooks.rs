@@ -113,6 +113,19 @@ pub fn groups_check(default: Duration) -> Duration {
         .map_or(default, Duration::from_millis)
 }
 
+/// `POLYWAN_TEST_UNMATCHED_WITHIN_MS`: how long after a launch's
+/// acknowledgement an unproven scope judged then is still reported
+/// unmatched, in milliseconds, instead of `default` (a minute,
+/// `follow::REPORTED_WITHIN`), so that AS-91 need not wait a minute;
+/// following's unit tests cover the minute.
+#[cfg(feature = "test-hooks")]
+pub fn unmatched_within(default: Duration) -> Duration {
+    std::env::var("POLYWAN_TEST_UNMATCHED_WITHIN_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(default, Duration::from_millis)
+}
+
 /// `POLYWAN_TEST_HOLD_REPEAT_MS`: how long a path that returned through
 /// the roaming hold must be `up` before a loss of carrier is held again,
 /// in milliseconds, instead of `default` (a minute, `hold::REPEAT_MS`), so
@@ -497,6 +510,11 @@ pub fn gateway_warning(default: Duration) -> Duration {
 
 #[cfg(not(feature = "test-hooks"))]
 pub fn groups_check(default: Duration) -> Duration {
+    default
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn unmatched_within(default: Duration) -> Duration {
     default
 }
 

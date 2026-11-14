@@ -1846,12 +1846,17 @@ fn as91_an_application_and_a_launcher_never_share_a_scope() -> Result<()> {
     Ok(())
 }
 
+/// AS-91's report window for unmatched scopes (`POLYWAN_TEST_UNMATCHED_WITHIN_MS`).
+const UNMATCHED_WITHIN: Duration = Duration::from_secs(10);
+
 /// AS-91 (following, where the user has a message bus): a launched
 /// program moving itself to `app-ID-PID.scope` (Chromium's way) and a
 /// descendant moving, followed and marked; a launch adopted across a
 /// restart of the daemon, its program moving afterwards, followed; a
 /// wrapper that exits before its child moves, and a scope no launch
-/// explains, not followed and reported as unmatched in the log.
+/// explains, not followed and reported as unmatched in the status; a
+/// scope started after the report window, while a launch scope lives,
+/// not reported (owner's decision 46).
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as91_moved_scopes_are_followed() -> Result<()> {
@@ -1921,6 +1926,13 @@ fn as91_moved_scopes_are_followed() -> Result<()> {
         std::thread::sleep(Duration::from_millis(50));
     };
     wait_attached(&t, f, key, &launch_scope)?;
+    // From the restart on, unmatched scopes are reported within 10 s of a
+    // launch instead of a minute (owner's decision 46; following's unit
+    // tests cover the minute).
+    f.set_env(
+        "POLYWAN_TEST_UNMATCHED_WITHIN_MS",
+        &UNMATCHED_WITHIN.as_millis().to_string(),
+    );
     f.stop()?;
     f.start(&t)?;
     f.wait_installed(&t)?;
@@ -1941,6 +1953,7 @@ fn as91_moved_scopes_are_followed() -> Result<()> {
         ],
     )?;
     anyhow::ensure!(out.status.success(), "the wrapper: {} {}", out.status, stderr(&out));
+    let last_launch = std::time::Instant::now();
     // A scope no launch explains, while launches await following (a
     // shell of the user's own, outside any launch).
     let mut c = as_user(user, "sh");
@@ -1972,7 +1985,33 @@ fn as91_moved_scopes_are_followed() -> Result<()> {
         "lost chains are never followed: {}",
         s["groups"]
     );
-    drop((chr, desc, late, unrelated));
+    // Past the window, with the descendant's launch scope alive (a
+    // launched browser left open): a scope of the user's own is not
+    // reported (owner's decision 46).
+    std::thread::sleep(
+        (last_launch + UNMATCHED_WITHIN + Duration::from_secs(1)).saturating_duration_since(std::time::Instant::now()),
+    );
+    let mut c = as_user(user, "sh");
+    c.args(["-c", &mv("app-v-$$.scope")]);
+    let outside = Running(c.spawn()?);
+    let scope_v = format!("{apps}/app-v-{}.scope", outside.0.id());
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !Path::new("/sys/fs/cgroup")
+        .join(scope_v.trim_start_matches('/'))
+        .exists()
+    {
+        anyhow::ensure!(std::time::Instant::now() < deadline, "{scope_v} did not appear");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Its judgement's last recheck comes 2 s after it is found.
+    std::thread::sleep(Duration::from_secs(3));
+    let s = f.status()?;
+    anyhow::ensure!(
+        !unmatched(&s, "/app-v-") && unmatched(&s, "/app-u-"),
+        "only scopes started in the window after a launch are unmatched: {}",
+        s["groups"]
+    );
+    drop((chr, desc, late, unrelated, outside));
     let _ = fs::remove_file(&trigger);
     Ok(())
 }

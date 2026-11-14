@@ -4035,7 +4035,7 @@
       "type": "string"
     },
     "UnmatchedScope": {
-      "description": "A scope that appeared while a launch of its user awaited following and\nthat no launch explains (FR-GRP-5), shown for 10 min.",
+      "description": "A scope that appeared within a minute of a launch of its user and that\nno launch explains (FR-GRP-5), shown for 10 min.",
       "properties": {
         "pid": {
           "description": "The PID its name gives (absent for a Snap scope).",

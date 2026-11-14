@@ -105,8 +105,8 @@ pub struct LaunchNotFollowable {
     pub reason: &'static str,
 }
 
-/// A scope that appeared while a launch of its user awaited following and
-/// that no launch explains (FR-GRP-5), shown for 10 min.
+/// A scope that appeared within a minute of a launch of its user and that
+/// no launch explains (FR-GRP-5), shown for 10 min.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct UnmatchedScope {

@@ -3194,14 +3194,64 @@ async fn d7_a_wrapper_gone_before_the_move_is_unmatched_never_guessed() {
     created(&mut t, &fake, "app-old-4400.scope", 161).await;
     assert_eq!(t.snapshot().unmatched.len(), 1);
     // After the window, with the launch scope gone: nothing reported.
-    t.follow.launches.get_mut(&launch_key()).unwrap().since = Instant::now()
+    let l = t.follow.launches.get_mut(&launch_key()).unwrap();
+    l.since = Instant::now()
         .checked_sub(follow::AWAIT + Duration::from_secs(1))
         .unwrap();
+    l.report_until = Some(l.since + follow::REPORTED_WITHIN);
     t.attachments.remove(&launch_key());
     let late = format!("{APPS}/app-late-4500.scope");
     proc_(&fake, 4500, LS + 50, 900, 1000, &late);
     created(&mut t, &fake, "app-late-4500.scope", 162).await;
     assert_eq!(t.snapshot().unmatched.len(), 1);
+}
+
+#[tokio::test]
+async fn d7_unmatched_only_in_the_minute_after_a_launch() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
+    proc_(&fake, 900, 10, 1, 1000, &format!("{MGR}/init.scope"));
+    let until = t.follow.launches[&launch_key()].report_until.expect("acknowledged");
+    assert!(until > Instant::now() + follow::REPORTED_WITHIN - Duration::from_secs(5));
+    let window = |t: &mut Task<Fake>, open: bool| {
+        let l = t.follow.launches.get_mut(&launch_key()).unwrap();
+        l.report_until = Some(if open {
+            Instant::now() + Duration::from_secs(30)
+        } else {
+            Instant::now().checked_sub(Duration::from_secs(1)).unwrap()
+        });
+    };
+    // Owner's decision 46: past the minute, while the launch awaits
+    // following by its scope alone (a launched browser left open), an
+    // application started from the desktop is no report.
+    t.follow.launches.get_mut(&launch_key()).unwrap().since = Instant::now()
+        .checked_sub(follow::AWAIT + Duration::from_secs(1))
+        .unwrap();
+    window(&mut t, false);
+    proc_(
+        &fake,
+        4600,
+        LS + 9000,
+        900,
+        1000,
+        &format!("{APPS}/app-gnome-x-4600.scope"),
+    );
+    created(&mut t, &fake, "app-gnome-x-4600.scope", 160).await;
+    assert!(t.snapshot().unmatched.is_empty());
+    // In the minute: reported.
+    window(&mut t, true);
+    let path = format!("{APPS}/app-electron-4100.scope");
+    proc_(&fake, 4100, LS + 50, 900, 1000, &path);
+    created(&mut t, &fake, "app-electron-4100.scope", 161).await;
+    assert_eq!(t.snapshot().unmatched.len(), 1);
+    // Expired, the minute long past: gone, and found again (a walk) not
+    // reported again.
+    window(&mut t, false);
+    t.follow.expire_reports();
+    t.pass().await;
+    assert!(t.snapshot().unmatched.is_empty(), "expired");
+    created(&mut t, &fake, "app-electron-4100.scope", 161).await;
+    assert!(t.snapshot().unmatched.is_empty(), "not again");
 }
 
 #[tokio::test]
@@ -3349,6 +3399,8 @@ async fn d6_a_launch_adopted_at_a_restart_is_followed_on_a_later_move() {
     t2.pass().await;
     assert_eq!(fake.0.lock().unwrap().attaches, 0, "adopted");
     assert!(t2.follow.launches.contains_key(&launch_key()), "awaits following again");
+    // It reports no unmatched scope (owner's decision 46).
+    assert_eq!(t2.follow.launches[&launch_key()].report_until, None);
     let path = format!("{APPS}/app-chromium-{LP}.scope");
     proc_(&fake, LP, LS, 1, 1000, &path);
     created(&mut t2, &fake, &format!("app-chromium-{LP}.scope"), 160).await;
@@ -3826,6 +3878,7 @@ async fn c9_f8_retained_launches_go_only_when_proven_dead() {
                 start: LS,
                 scope: format!("{APPS}/polywan-web-{i:08x}.scope"),
                 since: Instant::now(),
+                report_until: None,
                 gone: None,
             },
         );

@@ -483,7 +483,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             Severity::Info,
             Object::new(ObjectKind::Scope, &scope),
             format!(
-                "{scope} of user {} appeared while a launch of that user awaited following, and no launch explains it",
+                "{scope} of user {} appeared within a minute of a launch of that user, and no launch explains it",
                 u.uid
             ),
             format!(

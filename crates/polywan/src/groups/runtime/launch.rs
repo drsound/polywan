@@ -610,7 +610,7 @@ impl<K: Kernel> Task<K> {
                 );
                 self.waiting.remove(&pin);
                 // A user's recorded launch awaits following again (D6).
-                self.follow_admit((group, id)).await;
+                self.follow_adopt((group, id)).await;
             }
             Verdict::Adopt if self.attachments.get(&(group, id)).is_some_and(|a| a.pin == pin) => {
                 self.waiting.remove(&pin);

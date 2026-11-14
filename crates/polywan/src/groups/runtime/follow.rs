@@ -36,10 +36,13 @@
 //!   A proven chain that cannot be followed (another group's attachment,
 //!   capacity, the kernel's refusal) is `launch_not_followed`, naming the
 //!   scope, and tried again with FR-REC-5's backoff while the scope and
-//!   the launch's data last (FR-GRP-1: following is no request); an unproven one is an `unmatched_scope` for [`UNMATCHED_FOR`]
-//!   while a launch of its uid awaits following and its process started
-//!   after that launch, never attributed. Bounds: [`REPORTS_PER_UID`] per
-//!   uid and [`REPORTS`] in all, the oldest dropped.
+//!   the launch's data last (FR-GRP-1: following is no request); an
+//!   unproven one is an `unmatched_scope` for [`UNMATCHED_FOR`] when it is
+//!   judged in the first [`REPORTED_WITHIN`] after a launch of its uid
+//!   acknowledged in this run and holds a process started after that
+//!   launch (owner's decision 46), never attributed; a launch adopted at a
+//!   start reports none. Bounds: [`REPORTS_PER_UID`] per uid and
+//!   [`REPORTS`] in all, the oldest dropped.
 
 use super::super::apps::App;
 use super::super::launch::{Caller, pid_target};
@@ -59,6 +62,12 @@ pub const CANDIDATES_PER_UID: usize = 64;
 pub const CANDIDATES: usize = 1024;
 /// An unmatched scope is shown this long (FR-GRP-5).
 pub const UNMATCHED_FOR: Duration = Duration::from_secs(600);
+/// Unmatched scopes are reported only when judged this long after a
+/// launch's acknowledgement at most (FR-GRP-5, owner's decision 46: a
+/// launched browser left open would make every later desktop application
+/// one). Shorter than [`UNMATCHED_FOR`], so that an expired report never
+/// reappears for the same launch.
+pub const REPORTED_WITHIN: Duration = Duration::from_secs(60);
 /// Reports per uid and in all (C2, R2-3).
 pub const REPORTS_PER_UID: usize = 32;
 pub const REPORTS: usize = 256;
@@ -95,6 +104,11 @@ pub struct Launch {
     pub scope: String,
     /// Acknowledged, or adopted at a start.
     pub since: Instant,
+    /// Until when an unproven scope is reported for it (owner's decision
+    /// 46): [`REPORTED_WITHIN`] after its acknowledgement; none for a
+    /// launch adopted at a start or admitted late by the bounds, past its
+    /// first minute or unknown.
+    pub report_until: Option<Instant>,
     /// When its launch attachment was first found gone.
     pub gone: Option<Instant>,
 }
@@ -203,6 +217,16 @@ impl Follow {
             self.prune_at = None;
             self.prune_due = true;
         }
+    }
+
+    /// Ages every report past [`UNMATCHED_FOR`] and makes the pruning
+    /// due.
+    #[cfg(test)]
+    pub fn expire_reports(&mut self) {
+        for r in self.reports.values_mut() {
+            r.at = r.at.checked_sub(UNMATCHED_FOR).expect("an instant");
+        }
+        self.prune_due = true;
     }
 
     /// What an event left to do.
@@ -517,14 +541,22 @@ fn judge<K: Kernel>(
 }
 
 impl<K: Kernel> Task<K> {
-    /// Retains a launch for following (D6): a user's `polywan launch`.
+    /// Retains a launch for following (D6): a user's `polywan launch`,
+    /// just acknowledged.
     pub(super) async fn follow_admit(&mut self, key: (Number, u64)) {
-        self.admit(key, false).await;
+        self.admit(key, false, true).await;
+    }
+
+    /// Retains a recorded launch adopted at a start (D6): it reports no
+    /// unmatched scope (owner's decision 46).
+    pub(super) async fn follow_adopt(&mut self, key: (Number, u64)) {
+        self.admit(key, false, false).await;
     }
 
     /// [`Self::follow_admit`]; `again`: a launch refused before, tried at a
-    /// pruning (its refusal logged once, Fable N1).
-    async fn admit(&mut self, key: (Number, u64), again: bool) -> bool {
+    /// pruning (its refusal logged once, Fable N1); `fresh`: just
+    /// acknowledged.
+    async fn admit(&mut self, key: (Number, u64), again: bool, fresh: bool) -> bool {
         if self.follow.launches.contains_key(&key) || self.follow.unadmitted.contains(&key) {
             return false;
         }
@@ -567,6 +599,7 @@ impl<K: Kernel> Task<K> {
                 start: start_time,
                 scope,
                 since: Instant::now(),
+                report_until: fresh.then(|| Instant::now() + crate::test_hooks::unmatched_within(REPORTED_WITHIN)),
                 gone: None,
             },
         );
@@ -1041,16 +1074,18 @@ impl<K: Kernel> Task<K> {
             },
             Judged::Unproven { starts } => {
                 self.drop_candidate(path);
-                // Reported only while a launch of its uid awaits following
-                // and its process started after it (C5).
+                // Reported only in the first minute after a launch of its
+                // uid, holding a process started after it (C5, owner's
+                // decision 46). The starts are the final window's: a Snap
+                // or Flatpak scope crowded beyond it can miss its report,
+                // which is information only.
+                let now = Instant::now();
                 let awaiting = launches
                     .iter()
-                    .filter(|(k, l, _)| self.awaits(k, l))
+                    .filter(|(_, l, _)| l.report_until.is_some_and(|u| now < u))
                     .any(|(_, l, _)| starts.iter().any(|s| *s >= l.start));
                 if awaiting {
-                    tracing::info!(
-                        "the scope {path} appeared while a launch awaits following, but no launch explains it"
-                    );
+                    tracing::info!("the scope {path} appeared within a minute of a launch, but no launch explains it");
                     self.add_report(path, c.uid, c.inode, Report::Unmatched { pid: c.app.pid });
                 }
             }
@@ -1307,10 +1342,12 @@ impl<K: Kernel> Task<K> {
         self.follow.unadmitted.retain(|k| attachments.contains_key(k));
         // Launches refused by the bounds, admitted when places free up (F8);
         // their user's scopes are then judged again, unmatched ones included
-        // (a move may have come before, Codex R2-3).
+        // (a move may have come before, Codex R2-3); an unmatched one is
+        // reported again only within another launch's minute (a late launch
+        // reports none, owner's decision 46), so its report can end early.
         let mut late = BTreeSet::new();
         for key in std::mem::take(&mut self.follow.unadmitted) {
-            if self.admit(key, true).await
+            if self.admit(key, true, false).await
                 && let Some(l) = self.follow.launches.get(&key)
             {
                 late.insert(l.uid);
