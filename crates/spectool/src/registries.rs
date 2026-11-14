@@ -535,6 +535,9 @@ struct CodeRow {
     lifecycle: Option<String>,
     feature: Option<String>,
     defined_by: Vec<String>,
+    /// Listed in the table "Configuration and startup": a diagnostic of the
+    /// configuration, whose texts may echo rejected input (FR-API-9).
+    configuration: bool,
 }
 
 struct EventRow {
@@ -593,6 +596,7 @@ fn parse_codes(s: &Spec) -> anyhow::Result<Vec<CodeRow>> {
     let mut used_object = BTreeSet::new();
     for table in spec::tables(&block)? {
         let feature = table_feature(&table)?;
+        let configuration = table.caption.trim_start().starts_with("*Configuration and startup*");
         let (c_code, c_sev, c_obj, c_where, c_def) = (
             table.column("Code")?,
             table.column("Severity")?,
@@ -687,6 +691,7 @@ fn parse_codes(s: &Spec) -> anyhow::Result<Vec<CodeRow>> {
                 lifecycle,
                 feature,
                 defined_by: spec::citations(&r[c_def]),
+                configuration,
             });
         }
     }
@@ -705,6 +710,10 @@ fn parse_codes(s: &Spec) -> anyhow::Result<Vec<CodeRow>> {
         ensure!(seen.insert(&r.code), "code {} listed twice", r.code);
     }
     ensure!(!rows.is_empty(), "FR-API-8 has no code rows");
+    ensure!(
+        rows.iter().any(|r| r.configuration),
+        "FR-API-8 has no table captioned \"Configuration and startup\""
+    );
     Ok(rows)
 }
 
@@ -1118,6 +1127,7 @@ impl Registries {
                     .map_or("None".into(), |f| format!("Some(Feature::{})", camel(f)))
             );
             let _ = writeln!(o, "        defined_by: &[{}],", quoted(&c.defined_by));
+            let _ = writeln!(o, "        configuration: {},", c.configuration);
             o += "    },\n";
         }
         o += "];\n\n";

@@ -57,6 +57,9 @@ pub struct CodeMeta {
     pub feature: Option<Feature>,
     /// The requirements that define it.
     pub defined_by: &'static [&'static str],
+    /// Listed under "Configuration and startup": a diagnostic of the
+    /// configuration, whose texts may echo rejected input (FR-API-9).
+    pub configuration: bool,
 }
 
 impl Code {

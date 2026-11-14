@@ -556,6 +556,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-CFG-1", "§11.3", "FR-GRP-1"],
+        configuration: true,
     },
     // config_capacity
     CodeMeta {
@@ -567,6 +568,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-CFG-17"],
+        configuration: true,
     },
     // untrusted_path
     CodeMeta {
@@ -578,6 +580,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-CFG-5"],
+        configuration: true,
     },
     // account_invalid
     CodeMeta {
@@ -589,6 +592,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-HOOK-3", "FR-CFG-15"],
+        configuration: true,
     },
     // manifest_conflict
     CodeMeta {
@@ -600,6 +604,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-CFG-4", "FR-MARK-4", "IMPL-6"],
+        configuration: true,
     },
     // state_unrecognised
     CodeMeta {
@@ -611,6 +616,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["IMPL-6"],
+        configuration: true,
     },
     // platform_unsupported
     CodeMeta {
@@ -622,6 +628,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["PLAT-1", "PLAT-2"],
+        configuration: true,
     },
     // networkd_manages_foreign
     CodeMeta {
@@ -633,6 +640,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-COEX-1"],
+        configuration: true,
     },
     // local_rule_missing
     CodeMeta {
@@ -644,6 +652,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-ROUTE-6"],
+        configuration: true,
     },
     // overlay_type_unsupported
     CodeMeta {
@@ -655,6 +664,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-CFG-16"],
+        configuration: true,
     },
     // service_ordering_cycle
     CodeMeta {
@@ -666,6 +676,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-GRP-2"],
+        configuration: true,
     },
     // digest_mismatch
     CodeMeta {
@@ -677,6 +688,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-CFG-9"],
+        configuration: true,
     },
     // listener_failed
     CodeMeta {
@@ -688,6 +700,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-API-1", "FR-MET-1"],
+        configuration: true,
     },
     // apply_failed
     CodeMeta {
@@ -699,6 +712,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-REC-5", "FR-ROUTE-2", "FR-DISC-7"],
+        configuration: false,
     },
     // policy_transition
     CodeMeta {
@@ -710,6 +724,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-REC-3"],
+        configuration: false,
     },
     // ownership_conflict
     CodeMeta {
@@ -721,6 +736,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-COEX-4"],
+        configuration: false,
     },
     // external_ruleset_missing
     CodeMeta {
@@ -732,6 +748,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-REC-8", "FR-FW-2"],
+        configuration: false,
     },
     // foreign_rule_in_range
     CodeMeta {
@@ -743,6 +760,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-ROUTE-10", "FR-ROUTE-6"],
+        configuration: false,
     },
     // foreign_route_in_range
     CodeMeta {
@@ -754,6 +772,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-ROUTE-10", "FR-ROUTE-6"],
+        configuration: false,
     },
     // foreign_rule_after_guard
     CodeMeta {
@@ -765,6 +784,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-ROUTE-10"],
+        configuration: false,
     },
     // foreign_rule_before_range
     CodeMeta {
@@ -776,6 +796,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-ROUTE-6", "FR-ROUTE-10", "FR-KS-6"],
+        configuration: false,
     },
     // default_config_differs
     CodeMeta {
@@ -787,6 +808,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-CFG-7"],
+        configuration: false,
     },
     // forget_incomplete
     CodeMeta {
@@ -798,6 +820,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-MARK-4"],
+        configuration: false,
     },
     // nft_path_forks
     CodeMeta {
@@ -809,6 +832,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-OFL-5"],
+        configuration: false,
     },
     // health_checkpoint_ignored
     CodeMeta {
@@ -820,6 +844,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["IMPL-6"],
+        configuration: false,
     },
     // config_not_reloaded
     CodeMeta {
@@ -831,6 +856,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-CFG-18"],
+        configuration: false,
     },
     // config_file_invalid
     CodeMeta {
@@ -842,6 +868,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-CFG-18"],
+        configuration: false,
     },
     // forwarding_blocked
     CodeMeta {
@@ -853,6 +880,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-FW-7"],
+        configuration: false,
     },
     // conntrack_zone_unsupported
     CodeMeta {
@@ -864,6 +892,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-CT-4"],
+        configuration: false,
     },
     // identity_conflict
     CodeMeta {
@@ -875,6 +904,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-DISC-1"],
+        configuration: false,
     },
     // identity_hint_inherited_address
     CodeMeta {
@@ -886,6 +916,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-DISC-1"],
+        configuration: false,
     },
     // identity_hint_replaced_device
     CodeMeta {
@@ -897,6 +928,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-DISC-1"],
+        configuration: false,
     },
     // gateway_hidden_by_vpn
     CodeMeta {
@@ -908,6 +940,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-DISC-3"],
+        configuration: false,
     },
     // ra_observation_unavailable
     CodeMeta {
@@ -919,6 +952,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-DISC-5"],
+        configuration: false,
     },
     // gateway_nexthop_group
     CodeMeta {
@@ -930,6 +964,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-DISC-3"],
+        configuration: false,
     },
     // ipv6_gateway_missing
     CodeMeta {
@@ -941,6 +976,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-SYS-3"],
+        configuration: false,
     },
     // accept_ra_disabled
     CodeMeta {
@@ -952,6 +988,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-SYS-3"],
+        configuration: false,
     },
     // sysctl_differs
     CodeMeta {
@@ -963,6 +1000,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["§4.6"],
+        configuration: false,
     },
     // downlink_prefix_missing
     CodeMeta {
@@ -974,6 +1012,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-DISC-8"],
+        configuration: false,
     },
     // probe_target_local
     CodeMeta {
@@ -985,6 +1024,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-PROBE-2"],
+        configuration: false,
     },
     // notrack_rules
     CodeMeta {
@@ -996,6 +1036,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-CT-1"],
+        configuration: false,
     },
     // foreign_nat
     CodeMeta {
@@ -1007,6 +1048,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-NAT-4"],
+        configuration: false,
     },
     // ping_unanswered
     CodeMeta {
@@ -1018,6 +1060,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-PROBE-6"],
+        configuration: false,
     },
     // portal_detected
     CodeMeta {
@@ -1029,6 +1072,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-PORTAL-3"],
+        configuration: false,
     },
     // clat_unsupported
     CodeMeta {
@@ -1040,6 +1084,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-DISC-10"],
+        configuration: false,
     },
     // provider_resolver_unpinned
     CodeMeta {
@@ -1051,6 +1096,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-COEX-5"],
+        configuration: false,
     },
     // overlay_not_derived
     CodeMeta {
@@ -1062,6 +1108,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OverlayChanged),
         feature: Some(Feature::Overlays),
         defined_by: &["FR-ROUTE-7", "FR-KS-5"],
+        configuration: false,
     },
     // overlay_mtu_missing
     CodeMeta {
@@ -1073,6 +1120,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: Some(Feature::Overlays),
         defined_by: &["FR-ROUTE-7"],
+        configuration: false,
     },
     // policy_bypasses_overlay
     CodeMeta {
@@ -1084,6 +1132,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-ROUTE-7"],
+        configuration: false,
     },
     // vpn_default_in_use
     CodeMeta {
@@ -1095,6 +1144,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::VpnDefaultChanged),
         feature: Some(Feature::Overlays),
         defined_by: &["FR-ROUTE-10"],
+        configuration: false,
     },
     // vpn_default_not_chosen
     CodeMeta {
@@ -1106,6 +1156,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::VpnDefaultChanged),
         feature: Some(Feature::Overlays),
         defined_by: &["FR-ROUTE-9"],
+        configuration: false,
     },
     // vpn_default_not_copied
     CodeMeta {
@@ -1117,6 +1168,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::VpnDefaultChanged),
         feature: Some(Feature::Overlays),
         defined_by: &["FR-ROUTE-9"],
+        configuration: false,
     },
     // vpn_default_blocked
     CodeMeta {
@@ -1128,6 +1180,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::VpnDefaultChanged),
         feature: Some(Feature::Overlays),
         defined_by: &["FR-ROUTE-9", "FR-KS-9"],
+        configuration: false,
     },
     // unused_default_route
     CodeMeta {
@@ -1139,6 +1192,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-ROUTE-10"],
+        configuration: false,
     },
     // unused_short_route
     CodeMeta {
@@ -1150,6 +1204,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-ROUTE-10"],
+        configuration: false,
     },
     // borrowed_source_address
     CodeMeta {
@@ -1161,6 +1216,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-ROUTE-10"],
+        configuration: false,
     },
     // foreign_mark_socket
     CodeMeta {
@@ -1172,6 +1228,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-ROUTE-10"],
+        configuration: false,
     },
     // foreign_mark_writer
     CodeMeta {
@@ -1183,6 +1240,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-ROUTE-10"],
+        configuration: false,
     },
     // wireguard_mark_in_field
     CodeMeta {
@@ -1194,6 +1252,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Overlays),
         defined_by: &["FR-ROUTE-10"],
+        configuration: false,
     },
     // strategy_unused
     CodeMeta {
@@ -1205,6 +1264,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-CFG-14"],
+        configuration: false,
     },
     // no_default_lines
     CodeMeta {
@@ -1216,6 +1276,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-CFG-14"],
+        configuration: false,
     },
     // family_not_enabled
     CodeMeta {
@@ -1227,6 +1288,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-ROUTE-11"],
+        configuration: false,
     },
     // line_family_unused
     CodeMeta {
@@ -1238,6 +1300,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-ROUTE-11"],
+        configuration: false,
     },
     // uid0_policy
     CodeMeta {
@@ -1249,6 +1312,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-POL-4"],
+        configuration: false,
     },
     // terminal_policy_lost_destinations
     CodeMeta {
@@ -1260,6 +1324,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-POL-6"],
+        configuration: false,
     },
     // terminal_policy_unmanaged_family
     CodeMeta {
@@ -1271,6 +1336,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: None,
         defined_by: &["FR-CFG-13"],
+        configuration: false,
     },
     // policy_destination_shadowed
     CodeMeta {
@@ -1282,6 +1348,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: None,
         defined_by: &["FR-POL-6"],
+        configuration: false,
     },
     // kill_switch_compromised
     CodeMeta {
@@ -1293,6 +1360,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-8"],
+        configuration: false,
     },
     // external_ruleset_mismatch
     CodeMeta {
@@ -1304,6 +1372,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-8", "FR-FW-2"],
+        configuration: false,
     },
     // kill_switch_unmanaged_family
     CodeMeta {
@@ -1315,6 +1384,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-6"],
+        configuration: false,
     },
     // unmanaged_egress_interface
     CodeMeta {
@@ -1326,6 +1396,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-1"],
+        configuration: false,
     },
     // kill_switch_unmanaged_default
     CodeMeta {
@@ -1337,6 +1408,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-6"],
+        configuration: false,
     },
     // wireguard_endpoint_name
     CodeMeta {
@@ -1348,6 +1420,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-9"],
+        configuration: false,
     },
     // tailscale_not_connected
     CodeMeta {
@@ -1359,6 +1432,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-9"],
+        configuration: false,
     },
     // bootstrap_record_missing
     CodeMeta {
@@ -1370,6 +1444,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["IMPL-5"],
+        configuration: false,
     },
     // connectivity_check_blocked
     CodeMeta {
@@ -1381,6 +1456,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-13"],
+        configuration: false,
     },
     // overlay_not_connecting
     CodeMeta {
@@ -1392,6 +1468,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-13"],
+        configuration: false,
     },
     // kill_switch_setting_inactive
     CodeMeta {
@@ -1403,6 +1480,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-CFG-16"],
+        configuration: false,
     },
     // local_network_blocked
     CodeMeta {
@@ -1414,6 +1492,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-12"],
+        configuration: false,
     },
     // local_network_not_covered
     CodeMeta {
@@ -1425,6 +1504,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-12"],
+        configuration: false,
     },
     // local_network_dns_blocked
     CodeMeta {
@@ -1436,6 +1516,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::KillSwitch),
         defined_by: &["FR-KS-12"],
+        configuration: false,
     },
     // foreign_flowtable
     CodeMeta {
@@ -1447,6 +1528,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-CT-2"],
+        configuration: false,
     },
     // flowtable_inspection_failed
     CodeMeta {
@@ -1458,6 +1540,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-CT-2"],
+        configuration: false,
     },
     // offload_removal_failed
     CodeMeta {
@@ -1469,6 +1552,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-9"],
+        configuration: false,
     },
     // offload_foreign_routing
     CodeMeta {
@@ -1480,6 +1564,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-7"],
+        configuration: false,
     },
     // offload_established_rule
     CodeMeta {
@@ -1491,6 +1576,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-7"],
+        configuration: false,
     },
     // offload_nfqueue
     CodeMeta {
@@ -1502,6 +1588,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-1", "FR-OFL-7"],
+        configuration: false,
     },
     // offload_tc_mark_filter
     CodeMeta {
@@ -1513,6 +1600,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-7"],
+        configuration: false,
     },
     // offload_chain_priority
     CodeMeta {
@@ -1524,6 +1612,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-7"],
+        configuration: false,
     },
     // offload_iptables_legacy
     CodeMeta {
@@ -1535,6 +1624,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-7"],
+        configuration: false,
     },
     // offload_conntrack_zone
     CodeMeta {
@@ -1546,6 +1636,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-7", "FR-CT-4"],
+        configuration: false,
     },
     // offload_bridge_filter
     CodeMeta {
@@ -1557,6 +1648,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-7"],
+        configuration: false,
     },
     // offload_retirement_storm
     CodeMeta {
@@ -1568,6 +1660,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-7"],
+        configuration: false,
     },
     // offload_udp_timeout
     CodeMeta {
@@ -1579,6 +1672,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-7", "FR-OFL-5"],
+        configuration: false,
     },
     // offload_retirement_failed
     CodeMeta {
@@ -1590,6 +1684,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-9"],
+        configuration: false,
     },
     // offload_install_failed
     CodeMeta {
@@ -1601,6 +1696,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-9"],
+        configuration: false,
     },
     // offload_resync
     CodeMeta {
@@ -1612,6 +1708,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-9"],
+        configuration: false,
     },
     // offload_fwmark_rule
     CodeMeta {
@@ -1623,6 +1720,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-7"],
+        configuration: false,
     },
     // offload_mark_write
     CodeMeta {
@@ -1634,6 +1732,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-7"],
+        configuration: false,
     },
     // offload_inspection_incomplete
     CodeMeta {
@@ -1645,6 +1744,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-7"],
+        configuration: false,
     },
     // offload_evidence_pressure
     CodeMeta {
@@ -1656,6 +1756,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-4"],
+        configuration: false,
     },
     // offload_neighbour_overflow
     CodeMeta {
@@ -1667,6 +1768,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-5"],
+        configuration: false,
     },
     // offload_ipsec_unfollowed
     CodeMeta {
@@ -1678,6 +1780,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-5"],
+        configuration: false,
     },
     // offload_inactive
     CodeMeta {
@@ -1689,6 +1792,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::OffloadChanged),
         feature: Some(Feature::Offload),
         defined_by: &["FR-OFL-1", "FR-CFG-11", "PLAT-6"],
+        configuration: false,
     },
     // flow_offload_ignored
     CodeMeta {
@@ -1700,6 +1804,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: Some(Feature::Offload),
         defined_by: &["FR-CFG-11", "PLAT-6"],
+        configuration: false,
     },
     // udp_unlabelled_flows
     CodeMeta {
@@ -1711,6 +1816,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::UdpRecovery),
         defined_by: &["FR-UDP-5"],
+        configuration: false,
     },
     // udp_undeclared_flows
     CodeMeta {
@@ -1722,6 +1828,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::UdpRecovery),
         defined_by: &["FR-UDP-5"],
+        configuration: false,
     },
     // sip_helper
     CodeMeta {
@@ -1733,6 +1840,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::UdpRecovery),
         defined_by: &["FR-UDP-5"],
+        configuration: false,
     },
     // foreign_label_writer
     CodeMeta {
@@ -1744,6 +1852,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::UdpRecovery),
         defined_by: &["FR-CT-6"],
+        configuration: false,
     },
     // groups_unavailable
     CodeMeta {
@@ -1755,6 +1864,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-1", "FR-CFG-15"],
+        configuration: false,
     },
     // group_conflict
     CodeMeta {
@@ -1766,6 +1876,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-1"],
+        configuration: false,
     },
     // handshake_mismatch
     CodeMeta {
@@ -1777,6 +1888,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-2", "FR-CFG-7"],
+        configuration: false,
     },
     // groups_check_incomplete
     CodeMeta {
@@ -1788,6 +1900,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-1", "FR-CFG-8"],
+        configuration: false,
     },
     // service_unattached
     CodeMeta {
@@ -1799,6 +1912,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-2"],
+        configuration: false,
     },
     // service_kept_from_starting
     CodeMeta {
@@ -1810,6 +1924,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-2"],
+        configuration: false,
     },
     // service_attached_in_place
     CodeMeta {
@@ -1821,6 +1936,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-2"],
+        configuration: false,
     },
     // coverage_unknown
     CodeMeta {
@@ -1832,6 +1948,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-1"],
+        configuration: false,
     },
     // unknown_service
     CodeMeta {
@@ -1843,6 +1960,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-2"],
+        configuration: false,
     },
     // unit_alias
     CodeMeta {
@@ -1854,6 +1972,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: None,
         feature: Some(Feature::Groups),
         defined_by: &["FR-CFG-15"],
+        configuration: false,
     },
     // group_attachment_failed
     CodeMeta {
@@ -1865,6 +1984,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-1"],
+        configuration: false,
     },
     // foreign_bpf_pin
     CodeMeta {
@@ -1876,6 +1996,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-1"],
+        configuration: false,
     },
     // scope_watch_limit
     CodeMeta {
@@ -1887,6 +2008,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-4"],
+        configuration: false,
     },
     // launch_not_followed
     CodeMeta {
@@ -1898,6 +2020,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-5"],
+        configuration: false,
     },
     // launch_not_followable
     CodeMeta {
@@ -1909,6 +2032,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-5"],
+        configuration: false,
     },
     // unmatched_scope
     CodeMeta {
@@ -1920,6 +2044,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Groups),
         defined_by: &["FR-GRP-5"],
+        configuration: false,
     },
     // email_failing
     CodeMeta {
@@ -1931,6 +2056,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Notifications),
         defined_by: &["FR-MAIL-3"],
+        configuration: false,
     },
     // hook_user_invalid
     CodeMeta {
@@ -1942,6 +2068,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Notifications),
         defined_by: &["FR-HOOK-3"],
+        configuration: false,
     },
     // email_state_not_persisted
     CodeMeta {
@@ -1953,6 +2080,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Notifications),
         defined_by: &["FR-MAIL-5"],
+        configuration: false,
     },
     // email_state_unreadable
     CodeMeta {
@@ -1964,6 +2092,7 @@ static CODE_META: [CodeMeta; 129] = [
         lifecycle: Some(EventType::DetectionChanged),
         feature: Some(Feature::Notifications),
         defined_by: &["FR-MAIL-5"],
+        configuration: false,
     },
 ];
 

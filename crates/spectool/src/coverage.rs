@@ -137,13 +137,13 @@ pub fn run(root: &Path, enforce: bool) -> anyhow::Result<()> {
     bail!("{} coverage failures", failures.len())
 }
 
-/// `asNN…` names scenario AS-NN.
+/// `asNN…` (or `asNNN…`) names scenario AS-NN.
 fn scenario_of(name: &str) -> Option<String> {
     let rest = name.strip_prefix("as")?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     let after = &rest[digits.len()..];
-    let ok =
-        digits.len() == 2 && (after.starts_with('_') || after.chars().next().is_some_and(|c| c.is_ascii_lowercase()));
+    let ok = (2..=3).contains(&digits.len())
+        && (after.starts_with('_') || after.chars().next().is_some_and(|c| c.is_ascii_lowercase()));
     ok.then(|| format!("AS-{digits}"))
 }
 
@@ -157,13 +157,20 @@ fn scenario_list(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The scenarios of §14.3's tables: rows `| AS-NN | ...`.
+/// The scenarios of §14.3's tables: rows `| AS-NN | ...` (two or three
+/// digits).
 fn scenario_ids(spec: &Spec) -> BTreeSet<String> {
     spec.lines()
         .filter_map(|l| l.strip_prefix("| AS-"))
-        .filter_map(|r| r.get(..2).filter(|d| d.chars().all(|c| c.is_ascii_digit())))
+        .filter_map(scenario_number)
         .map(|d| format!("AS-{d}"))
         .collect()
+}
+
+/// The two or three digits that open a scenario row's rest (`100 | …`).
+fn scenario_number(rest: &str) -> Option<&str> {
+    let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+    ((2..=3).contains(&n) && rest[n..].starts_with(' ')).then(|| &rest[..n])
 }
 
 /// The scripts listed in the manifest: their scenarios and expected codes.
@@ -507,6 +514,11 @@ mod tests {
     fn scenario_names() {
         assert_eq!(scenario_of("as45b_reload").as_deref(), Some("AS-45"));
         assert_eq!(scenario_of("as05_x").as_deref(), Some("AS-05"));
+        assert_eq!(scenario_of("as101_report").as_deref(), Some("AS-101"));
+        assert_eq!(scenario_of("as1001_x"), None);
+        assert_eq!(scenario_number("100 | Kill"), Some("100"));
+        assert_eq!(scenario_number("01 | Two"), Some("01"));
+        assert_eq!(scenario_number("1x | no"), None);
         assert_eq!(scenario_of("assert_x"), None);
         assert_eq!(scenario_of("as1_x"), None);
         assert_eq!(scenario_list("AS-73(a, b), AS-74"), ["AS-73", "AS-74"]);
