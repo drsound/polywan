@@ -69,7 +69,7 @@ fn age_text(s: u64) -> String {
     }
 }
 
-fn render(s: &Value, details: bool, now: SystemTime) -> String {
+pub(crate) fn render(s: &Value, details: bool, now: SystemTime) -> String {
     let mut o = String::new();
     let _ = writeln!(o, "{}", text(&s["status"]["summary"]));
     let d = &s["daemon"];
@@ -83,7 +83,7 @@ fn render(s: &Value, details: bool, now: SystemTime) -> String {
         d["generation"]["desired"],
         d["generation"]["applied"]
     );
-    if let Some(r) = d["last_reload"].as_object() {
+    if let r @ Value::Object(_) = &d["last_reload"] {
         let _ = writeln!(o, "last reload: {} at {}", text(&r["result"]), text(&r["at"]));
     }
     let findings = entries(&s["findings"]);
@@ -140,11 +140,11 @@ fn render(s: &Value, details: bool, now: SystemTime) -> String {
     paths(&mut o, s, now);
     for u in entries(&s["uplinks"]) {
         let mut l = format!("uplink {}", text(&u["name"]));
-        match u["device"].as_object() {
-            Some(dev) => {
+        match &u["device"] {
+            dev @ Value::Object(_) => {
                 let _ = write!(l, ": device {}", text(&dev["name"]));
             }
-            None => {
+            _ => {
                 let _ = write!(l, ": no device ({})", words(&u["unmatched"]));
             }
         }
@@ -331,7 +331,7 @@ fn kill_switch(o: &mut String, s: &Value, details: bool) {
         let _ = write!(l, ", {} destinations blocked", total(&k["blocked"]));
     }
     let _ = writeln!(o, "{l}");
-    if let Some(w) = k["portal_login"].as_object() {
+    if let w @ Value::Object(_) = &k["portal_login"] {
         let _ = writeln!(
             o,
             "  direct traffic through {} allowed for the portal-login window until {}",
@@ -347,7 +347,7 @@ fn kill_switch(o: &mut String, s: &Value, details: bool) {
             words(&b["state"])
         );
     }
-    if let Some(t) = k["tailscale"].as_object() {
+    if let t @ Value::Object(_) = &k["tailscale"] {
         let _ = writeln!(
             o,
             "  tailscale {}: {}, {} packets of tailscaled rejected",
@@ -374,7 +374,7 @@ fn kill_switch(o: &mut String, s: &Value, details: bool) {
 }
 
 fn portal_login(o: &mut String, s: &Value) {
-    let Some(w) = s["portal_login"].as_object() else {
+    let w @ Value::Object(_) = &s["portal_login"] else {
         return;
     };
     let mut l = format!(
@@ -440,7 +440,7 @@ fn groups(o: &mut String, s: &Value) {
 
 fn notifications(o: &mut String, s: &Value) {
     let n = &s["notifications"];
-    if let Some(e) = n["email"].as_object() {
+    if let e @ Value::Object(_) = &n["email"] {
         let mut l = format!("email: {} delayed", e["delayed"]);
         if let Some(t) = e["failing_since"].as_str() {
             let _ = write!(l, ", failing since {t}");
@@ -450,7 +450,7 @@ fn notifications(o: &mut String, s: &Value) {
         }
         let _ = writeln!(o, "{l}");
     }
-    if let Some(out) = n["outage"].as_object() {
+    if let out @ Value::Object(_) = &n["outage"] {
         let _ = writeln!(
             o,
             "outage since {}, paths down: {}",
@@ -502,14 +502,14 @@ fn offload(o: &mut String, s: &Value) {
         let _ = write!(l, ": {}", reasons.join(", "));
     }
     let _ = writeln!(o, "{l}");
-    if let Some(t) = f["flowtable"].as_object() {
+    if let t @ Value::Object(_) = &f["flowtable"] {
         let _ = writeln!(
             o,
             "  flowtable: {} connections, {} packets, {} bytes",
             t["connections"], t["packets"], t["bytes"]
         );
     }
-    if let Some(last) = f["retirements"]["last"].as_object() {
+    if let last @ Value::Object(_) = &f["retirements"]["last"] {
         let failed = if last["succeeded"] == false { ", failed" } else { "" };
         let _ = writeln!(
             o,
@@ -607,6 +607,40 @@ mod tests {
 
     fn now() -> SystemTime {
         crate::events::parse_rfc3339("2026-11-14T11:00:00.000Z").unwrap()
+    }
+
+    /// FR-API-5: fields the document leaves out (optional ones, or those of
+    /// another version) are tolerated: email working, without
+    /// `failing_since` (AS-101 found the human form panicking there), and
+    /// every object the form reads present with no field at all.
+    #[test]
+    fn absent_fields_are_tolerated() {
+        let mut d = document();
+        d["notifications"]["email"] = json!({"delayed": 0, "last_attempt_failed": false, "state_persisted": true});
+        let t = render(&d, true, now());
+        assert!(t.contains("email: 0 delayed\n"), "{t}");
+        for (path, value) in [
+            ("/daemon/last_reload", json!({})),
+            ("/uplinks/0/device", json!({})),
+            ("/kill_switch/portal_login", json!({})),
+            ("/kill_switch/tailscale", json!({})),
+            ("/portal_login", json!({})),
+            ("/notifications/email", json!({})),
+            ("/notifications/outage", json!({})),
+            ("/offload/flowtable", json!({})),
+            ("/offload/retirements/last", json!({})),
+        ] {
+            let mut d = document();
+            let (parent, key) = path.rsplit_once('/').unwrap_or_default();
+            match d.pointer_mut(parent).unwrap_or_else(|| panic!("{path}")) {
+                Value::Object(o) => {
+                    o.insert(key.to_owned(), value);
+                }
+                Value::Array(a) => a[key.parse::<usize>().unwrap_or_default()] = value,
+                other => panic!("{path}: {other}"),
+            }
+            render(&d, true, now());
+        }
     }
 
     /// §9: the summary line first, the reduced feature with its finding,
