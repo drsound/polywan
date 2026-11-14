@@ -1231,10 +1231,12 @@ struct Daemon {
     incidents: status::IncidentLog,
     /// Since when the overall status is in its state (RFC 3339, UTC).
     status_since: String,
-    /// The findings of the degradation reasons the State task detects
-    /// itself (`apply_failed`, `policy_transition`, `ownership_conflict`,
+    /// The findings the State task detects itself: the degradation
+    /// reasons `apply_failed`, `policy_transition`, `ownership_conflict`,
     /// `external_ruleset_missing`, `kill_switch_compromised`,
-    /// `foreign_flowtable`), by code and object.
+    /// `foreign_flowtable`, and the warnings `ra_observation_unavailable`,
+    /// `flowtable_inspection_failed`, `ipv6_gateway_missing`; by code and
+    /// object.
     conditions: Vec<Finding>,
     /// The last reload since the start (FR-API-6 `daemon`).
     last_reload: Option<status::LastReload>,
@@ -1613,7 +1615,7 @@ pub async fn run(opts: Options) -> Result<()> {
             "descriptors inherited without close-on-exec: hooks and sendmail stay refused while they are open"
         );
     }
-    let mut findings = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
+    let mut findings = checks::kernel(&crate::test_hooks::osrelease());
     findings.extend(checks::offload_kernel(
         checked.config.routing.flow_offload,
         checked.config.firewall.mode == FirewallMode::Managed && !checked.config.host_mode(),
@@ -2147,7 +2149,7 @@ pub async fn run(opts: Options) -> Result<()> {
     // with the lanes (FR-REC-7).
     let (ra_tx, ra_rx) = mpsc::unbounded_channel();
     // A raw socket, as the ICMP probes need anyway.
-    let listener = crate::ra::spawn(ra_tx).context("listening to Router Advertisements")?;
+    let listener = crate::ra::spawn(ra_tx, inbox_tx.clone());
     let observer = tokio::spawn(observer::task::run(
         observer::task::Observer {
             routes: subscription,
@@ -2263,9 +2265,16 @@ pub async fn run(opts: Options) -> Result<()> {
         groups: d.groups.clone(),
     };
     d.mail = Some(stop_mail);
+    // FR-API-1: a listener that cannot be bound refuses the start (78).
     let api = crate::api::Api::start(&io_handle, endpoints, runtime_dir, shared)
         .await
-        .map_err(|e| anyhow::anyhow!("api: {e}"))?;
+        .map_err(|e| {
+            if e.starts_with(Code::ListenerFailed.as_str()) {
+                anyhow::Error::new(ConfigRefused(e))
+            } else {
+                anyhow::anyhow!("api: {e}")
+            }
+        })?;
     d.api = Some(api);
     // Applied by the first pass, with the failure handling of any other
     // (FR-REC-3, FR-REC-5).
@@ -2676,7 +2685,7 @@ pub async fn observe_snapshot(cfg: &Resolved) -> Result<nft::Snapshot> {
 /// orphan check too, `without_manifest`) and the flowtable inspection
 /// that a reload requires.
 pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &Path) -> Result<checks::Findings> {
-    let mut f = checks::kernel(&std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default());
+    let mut f = checks::kernel(&crate::test_hooks::osrelease());
     let release = crate::offload::kernel::Release::running();
     f.extend(checks::offload_inactive(cfg, release.as_ref()));
     f.extend(checks::hypothetical(checks::offload_udp_timeout(cfg, release.as_ref())));
@@ -2715,6 +2724,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     // retained gateways (its status reports those).
     let discovered = discover::discover(cfg, &identification, &system, cfg.routing.route_protocol);
     f.extend(checks::gateway_hidden(cfg, &identification, &system, &discovered));
+    f.extend(checks::gateway_nexthop_groups(cfg, &discovered));
     let ppp = ppp_once(cfg, &identification, &system, runtime_dir).await;
     let below = checks::below_configured(cfg, &identification, &ppp.inputs(&system.links, &system.bridge_vlans));
     let (found, ruleset, generation) = system_findings(&system, cfg, &identification, &below).await;
@@ -2811,6 +2821,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     )));
     f.extend(detect::lost_destinations(cfg, &identification, &system));
     f.extend(detect::shadowed(cfg, &system));
+    f.extend(checks::uid0_policies(cfg));
     // FR-ROUTE-9, FR-ROUTE-10 (design note 9 D7 to D9).
     let now = std::time::Instant::now();
     let mut vpn = crate::vpn::Tracker::default();
@@ -2851,23 +2862,6 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
             );
         }
     }
-    for d in sysctl::differences(&sysctl::desired(cfg, &identification), sysctl::read)? {
-        let what = if cfg.routing.manage_sysctls {
-            "will be set to"
-        } else {
-            "should be"
-        };
-        f.warning(
-            Code::SysctlDiffers,
-            Object::setting(&d.setting.display().to_string()),
-            format!(
-                "{} is {} and {what} {}",
-                d.setting.display(),
-                d.current,
-                d.setting.value
-            ),
-        );
-    }
     Ok(f)
 }
 
@@ -2892,6 +2886,29 @@ async fn system_findings(
     f.extend(checks::downlinks(system, cfg, identification));
     f.extend(checks::targets(&checks::local_addresses(system), cfg, identification));
     f.extend(checks::accept_ra(cfg, identification, sysctl::read));
+    // §4.6: in the startup log and in `check-config` (FR-API-8).
+    match sysctl::differences(&sysctl::desired(cfg, identification), sysctl::read) {
+        Ok(differences) => {
+            for d in differences {
+                let what = if cfg.routing.manage_sysctls {
+                    "will be set to"
+                } else {
+                    "should be"
+                };
+                f.warning(
+                    Code::SysctlDiffers,
+                    Object::setting(&d.setting.display().to_string()),
+                    format!(
+                        "{} is {} and {what} {}",
+                        d.setting.display(),
+                        d.current,
+                        d.setting.value
+                    ),
+                );
+            }
+        }
+        Err(e) => warn!("reading the sysctls PolyWAN compares: {e}"),
+    }
     let downlink_names = identification.downlink_names();
     if checks::networkd_running() {
         f.extend(checks::networkd(Path::new("/")));
@@ -3415,7 +3432,8 @@ impl Daemon {
         }
         let (discovered, edges) = self.discover();
         // FR-DISC-3's cold-start diagnostic at startup.
-        let hidden = checks::gateway_hidden(&self.cfg, &self.identification, &self.system, &discovered);
+        let mut hidden = checks::gateway_hidden(&self.cfg, &self.identification, &self.system, &discovered);
+        hidden.extend(checks::gateway_nexthop_groups(&self.cfg, &discovered));
         for w in &hidden.items {
             warn!("{} {w}", w.code.as_str());
         }
@@ -3427,9 +3445,6 @@ impl Daemon {
             }
         }
         for (key, d) in discovered {
-            if d.group_only {
-                self.warn_group_only(key);
-            }
             let ready = d.ready.as_ref().ok();
             let warm = checkpoint.as_ref().and_then(|c| {
                 let p = c
@@ -3576,6 +3591,26 @@ impl Daemon {
         self.status_dirty |= replace_detected(&mut self.conditions, new, &mut self.pending_events);
     }
 
+    /// The Router Advertisement listener's availability (FR-DISC-5).
+    fn advertisements(&mut self, error: Option<String>) {
+        if let Some(e) = &error {
+            warn!("Router Advertisements cannot be observed: {e}; retrying every 30 s");
+        }
+        let found = error.and_then(|e| {
+            logged(Finding::new(
+                Code::RaObservationUnavailable,
+                Severity::Warning,
+                Object::daemon(),
+                "Router Advertisements cannot be observed: changes of advertised default routes are found late",
+                format!(
+                    "Check that PolyWAN may open a raw ICMPv6 socket (it runs as root with CAP_NET_RAW; a seccomp or SELinux policy can refuse it); PolyWAN tries again every 30 s. Why: the socket failed ({e}), so changes of advertised default routes that the kernel does not notify are found only by the full reconciliations, every few minutes."
+                ),
+                events::rfc3339(std::time::SystemTime::now()),
+            ))
+        });
+        self.conditions_of(Code::RaObservationUnavailable, found.into_iter().collect(), None);
+    }
+
     /// Whether a finding of `code` of the State task's own is active.
     fn condition_active(&self, code: Code) -> bool {
         self.conditions.iter().any(|f| f.code() == code)
@@ -3658,8 +3693,52 @@ impl Daemon {
                 }
             }
             // A failed inspection is reported and never clears the reason.
-            Err(e) => error!("flowtable inspection failed: {e}"),
+            Err(e) => {
+                error!("flowtable inspection failed: {e}");
+                let found = logged(Finding::new(
+                    Code::FlowtableInspectionFailed,
+                    Severity::Warning,
+                    Object::daemon(),
+                    "the flowtables of other programs could not be inspected",
+                    "Check the log (journalctl -u polywan) for the nft error, and that firewall.nft_path runs nft; PolyWAN inspects again at each change of the ruleset and at each full reconciliation. Why: until an inspection succeeds, a flowtable of another program that accelerates a configured interface past PolyWAN's line choice and kill switch would go unnoticed.",
+                    events::rfc3339(std::time::SystemTime::now()),
+                ));
+                self.conditions_of(Code::FlowtableInspectionFailed, found.into_iter().collect(), None);
+                return;
+            }
         }
+        self.conditions_of(Code::FlowtableInspectionFailed, Vec::new(), None);
+    }
+
+    /// FR-SYS-3: an IPv6 path with `gateway = "auto"` still without a
+    /// discovered gateway after the delay, with the likely causes.
+    fn gateway_missing(&mut self, key: PathKey, interface: &str, delay: &str, causes: &str) {
+        // The gateway may have arrived while the causes were read.
+        if !self
+            .paths
+            .get(&key)
+            .is_some_and(|p| p.gateway_wait.is_some_and(|(_, warned)| warned))
+        {
+            return;
+        }
+        let Some(u) = self.cfg.uplink(key.uplink) else {
+            return;
+        };
+        let found = logged(Finding::new(
+            Code::Ipv6GatewayMissing,
+            Severity::Warning,
+            Object::path(&u.name, key.family),
+            format!(
+                "uplink {} has no IPv6 default route on {interface} after {delay}",
+                u.name
+            ),
+            format!(
+                "Set a static gateway for the uplink's ipv6 path, or make Router Advertisements reach {interface}: {causes}. Why: the path uses gateway = \"auto\", and no IPv6 default route was discovered {delay} after startup or after its link came up, so the path cannot become ready."
+            ),
+            events::rfc3339(std::time::SystemTime::now()),
+        ));
+        let object = Object::path(&u.name, key.family);
+        self.conditions_of(Code::Ipv6GatewayMissing, found.into_iter().collect(), Some(&object));
     }
 
     /// The names external mode compares the loaded table with: the
@@ -4413,16 +4492,6 @@ impl Daemon {
     }
 
     /// FR-DISC-3: a path whose only candidate routes use nexthop groups.
-    fn warn_group_only(&self, key: PathKey) {
-        let u = self.cfg.uplink(key.uplink).expect("configured");
-        warn!(
-            uplink = %u.name,
-            family = %key.family,
-            "the only default routes on {} use a nexthop group, which PolyWAN does not use: the path is not ready; configure a static gateway (FR-DISC-3)",
-            self.identification.uplink(u.id).unwrap_or_default()
-        );
-    }
-
     /// Notification handling (§12.2, FR-COEX-3).
     fn notification(&mut self, message: Message, port: u32, flags: u16) {
         let message = match message {
@@ -8139,7 +8208,8 @@ impl Daemon {
     /// input.
     fn evaluate(&mut self) -> Input {
         let (discovered, edges) = self.discover();
-        let found = checks::gateway_hidden(&self.cfg, &self.identification, &self.system, &discovered);
+        let mut found = checks::gateway_hidden(&self.cfg, &self.identification, &self.system, &discovered);
+        found.extend(checks::gateway_nexthop_groups(&self.cfg, &discovered));
         let found = sip_findings(&found, &events::rfc3339(std::time::SystemTime::now()));
         self.status_dirty |= replace_detected(&mut self.gateway_findings, found, &mut self.pending_events);
         let mut input = Input::default();
@@ -8165,9 +8235,6 @@ impl Daemon {
         for (key, raw) in discovered {
             let previous = self.paths.get(&key).and_then(|p| p.discovered.as_ref());
             let unchanged = previous == Some(&raw);
-            if raw.group_only && !previous.is_some_and(|d| d.group_only) {
-                self.warn_group_only(key);
-            }
             if !unchanged {
                 // FR-DISC-7: installation is retried at each discovery change.
                 self.route_failed.remove(&key);
@@ -8248,8 +8315,9 @@ impl Daemon {
                     };
                     // The causes come from the interface's settings, read
                     // outside the State task (IMPL-4).
+                    let _ = u;
                     let job = PersistJob::GatewayWarning {
-                        uplink: u.name.clone(),
+                        path: key,
                         interface: interface.clone().unwrap_or_default(),
                         delay,
                     };
@@ -8331,6 +8399,29 @@ impl Daemon {
         self.prune_paths(|k| input.paths.contains_key(k));
         self.manage_probers();
         // The roaming hold's deciding round (FR-HEALTH-3): immediate.
+        // FR-SYS-3: a gateway discovered, or the path gone, ends its
+        // warning.
+        let waiting: Vec<Object> = self
+            .paths
+            .iter()
+            .filter(|(_, p)| p.gateway_wait.is_some_and(|(_, warned)| warned))
+            .filter_map(|(k, _)| Some(Object::path(&self.cfg.uplink(k.uplink)?.name, k.family)))
+            .collect();
+        let kept: Vec<Finding> = self
+            .conditions
+            .iter()
+            .filter(|f| f.code() == Code::Ipv6GatewayMissing && waiting.contains(f.object()))
+            .cloned()
+            .collect();
+        if kept.len()
+            != self
+                .conditions
+                .iter()
+                .filter(|f| f.code() == Code::Ipv6GatewayMissing)
+                .count()
+        {
+            self.conditions_of(Code::Ipv6GatewayMissing, kept, None);
+        }
         for key in restored {
             if let Some((_, schedule)) = self.paths.get_mut(&key).and_then(|p| p.prober.as_mut()) {
                 schedule.immediate();
@@ -8404,16 +8495,26 @@ impl Daemon {
     /// D8): every pass follows a notification or a full reconciliation.
     /// Degraded ones are degradation reasons by their codes.
     fn observe_detections(&mut self) {
-        let mut found: Vec<detect::Detection> = checks::routing_of(&self.system, &self.cfg)
-            .items
-            .into_iter()
-            .map(|d| detect::Detection {
+        let mut found: Vec<detect::Detection> = Vec::new();
+        for d in checks::routing_of(&self.system, &self.cfg).items {
+            // One finding per object (several routes of one table).
+            if found.iter().any(|f| f.code == d.code && f.object == d.object) {
+                continue;
+            }
+            let detail = match d.code {
+                Code::ForeignRuleInRange | Code::ForeignRouteInRange => format!(
+                    "Remove it, or have the program that installs it use a priority or a table outside PolyWAN's ranges; PolyWAN leaves it in place. Why: {}; routing in PolyWAN's range may not follow the configuration while it is there.",
+                    d.message.trim_end_matches(" (FR-ROUTE-6)")
+                ),
+                _ => d.message.clone(),
+            };
+            found.push(detect::Detection {
                 code: d.code,
                 object: d.object,
-                summary: d.message.clone(),
-                detail: d.message,
-            })
-            .collect();
+                summary: d.message,
+                detail,
+            });
+        }
         found.extend(detect::routes::observed(
             &self.cfg,
             &self.identification,
@@ -12324,6 +12425,12 @@ impl Daemon {
             Done::Drained { seq, result } => self.drained(seq, result),
             Done::WindowWritten { seq, result } => self.window_written(seq, result),
             Done::OverlaysWritten { result } => self.overlays_written(result),
+            Done::GatewayMissing {
+                path,
+                interface,
+                delay,
+                causes,
+            } => self.gateway_missing(path, &interface, &delay, &causes),
             Done::Endpoints { seq, read } => self.endpoints_read(seq, read),
             Done::OffloadRead { seq, read, ended } => self.offload_read(seq, read, ended),
             Done::Tailscale { seq, result } => self.tailscale_read(seq, result),
@@ -12538,6 +12645,7 @@ impl Daemon {
                     Some(Item::Probe(r)) => self.probe_report(r),
                     Some(Item::Token(t)) => self.heartbeat_token(t),
                     Some(Item::Managers(v)) => self.managers_read(v),
+                    Some(Item::Advertisements(e)) => self.advertisements(e),
                     Some(Item::Neighbours(generation, n)) => self.neighbours(generation, n),
                     Some(Item::Tc(generation, r)) => self.tc_reading(generation, r),
                     Some(Item::Xfrm(generation, x)) => self.xfrm(generation, x),

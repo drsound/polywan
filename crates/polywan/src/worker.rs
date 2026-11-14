@@ -253,10 +253,10 @@ pub enum PersistJob {
         last_names: BTreeMap<String, String>,
         renames: Vec<Vec<(String, String)>>,
     },
-    /// Logs the FR-SYS-3 warning about a missing IPv6 gateway, with the
-    /// causes read from the interface's settings.
+    /// The FR-SYS-3 warning about a missing IPv6 gateway: the causes read
+    /// from the interface's settings.
     GatewayWarning {
-        uplink: String,
+        path: crate::model::PathKey,
         interface: String,
         delay: String,
     },
@@ -273,6 +273,13 @@ pub enum Done {
     Endpoints {
         seq: u64,
         read: crate::endpoints::Read,
+    },
+    /// FR-SYS-3: the likely causes of a missing IPv6 gateway on a path.
+    GatewayMissing {
+        path: crate::model::PathKey,
+        interface: String,
+        delay: String,
+        causes: String,
     },
     /// The overlay record written, or why not (FR-KS-12).
     OverlaysWritten {
@@ -1470,17 +1477,17 @@ fn persist(job: PersistJob, dir: &StateDir, mut manifest: Manifest) -> (Option<D
             }
             (None, manifest)
         }
-        PersistJob::GatewayWarning {
-            uplink,
-            interface,
-            delay,
-        } => {
-            warn!(
-                uplink = %uplink,
-                "no IPv6 default route discovered on {interface} {delay} after startup or after its link came up: {}; a static gateway avoids depending on Router Advertisements (FR-SYS-3)",
-                checks::gateway_causes(&interface, sysctl::read)
-            );
-            (None, manifest)
+        PersistJob::GatewayWarning { path, interface, delay } => {
+            let causes = checks::gateway_causes(&interface, sysctl::read);
+            (
+                Some(Done::GatewayMissing {
+                    path,
+                    interface,
+                    delay,
+                    causes,
+                }),
+                manifest,
+            )
         }
     }
 }

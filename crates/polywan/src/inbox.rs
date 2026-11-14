@@ -26,6 +26,9 @@ pub enum Item {
     Xfrm(u64, crate::netlink::xfrm::Xfrm),
     /// The groups task's snapshot (FR-GRP-1, design note 14 D2).
     Groups(crate::groups::runtime::Published),
+    /// The Router Advertisement listener: working (`None`), or why it
+    /// cannot observe (FR-DISC-5).
+    Advertisements(Option<String>),
 }
 
 impl From<Observed> for Item {

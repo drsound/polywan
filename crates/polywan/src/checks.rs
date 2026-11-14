@@ -1112,6 +1112,59 @@ pub fn gateway_hidden(
     f
 }
 
+/// FR-POL-4: a `user` policy for uid 0 also classifies the kernel's own
+/// sockets (`uid0_policy`, in `check-config`).
+pub fn uid0_policies(config: &Resolved) -> Findings {
+    let mut f = Findings::default();
+    let mut seen = std::collections::BTreeSet::new();
+    for p in config
+        .local_policies
+        .iter()
+        .filter(|p| p.who == crate::config::LocalWho::Uid(0))
+    {
+        if !seen.insert(p.name.as_str()) {
+            continue;
+        }
+        f.summarised(
+            Code::Uid0Policy,
+            CheckSeverity::Warning,
+            Object::new(ObjectKind::Policy, &p.name),
+            format!("local policy {:?} for uid 0 also classifies traffic the kernel originates", p.name),
+            format!(
+                "Keep the policy only if the kernel's own traffic may follow it too, or select root's programs by group instead (a unit, slice or application). Why: the kernel's own sockets also carry uid 0, so the lookups of kernel-originated traffic (ICMP errors, TCP resets, tunnels the kernel creates) follow local policy {:?}; declared overlays' transports skip it.",
+                p.name
+            ),
+        );
+    }
+    f
+}
+
+/// FR-DISC-3: paths whose only default routes use a nexthop group, which
+/// PolyWAN does not use (`gateway_nexthop_group`).
+pub fn gateway_nexthop_groups(
+    config: &Resolved,
+    discovered: &BTreeMap<crate::model::PathKey, discover::Discovered>,
+) -> Findings {
+    let mut f = Findings::default();
+    for key in discovered.iter().filter(|(_, d)| d.group_only).map(|(k, _)| k) {
+        let Some(u) = config.uplink(key.uplink) else {
+            continue;
+        };
+        let (name, family) = (&u.name, key.family);
+        f.summarised(
+            Code::GatewayNexthopGroup,
+            CheckSeverity::Warning,
+            Object::path(name, family),
+            format!("{name}'s only {} default routes use a nexthop group: the path is not ready", family.title()),
+            format!(
+                "Add gateway = \"ADDRESS\" under [uplink.{}] of {name} in the PolyWAN configuration, with this line's gateway. Why: the default routes through the line's interface use a nexthop group (ip nexthop), which PolyWAN does not use; it resolves only single nexthop objects.",
+                family.key()
+            ),
+        );
+    }
+    f
+}
+
 /// The identification's conflicts and hints (FR-DISC-1), for the status,
 /// its `detection_changed` events and online `check-config`, which
 /// reports them without refusing the configuration.

@@ -66,7 +66,40 @@ pub struct Advertisement {
 }
 
 /// Starts the listener; it reports advertisements on `tx`.
-pub fn spawn(tx: mpsc::UnboundedSender<Advertisement>) -> io::Result<JoinHandle<()>> {
+/// How long a listener that cannot open or that failed waits before it
+/// tries again (FR-DISC-5).
+const RETRY: Duration = Duration::from_secs(30);
+
+/// The listener: it opens its socket, listens, and when the socket cannot
+/// be opened or fails, says so on `inbox` (`ra_observation_unavailable`,
+/// FR-DISC-5) and tries again every [`RETRY`]; it never ends.
+pub fn spawn(tx: mpsc::UnboundedSender<Advertisement>, inbox: mpsc::Sender<crate::inbox::Item>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut shown: Option<Option<String>> = None;
+        loop {
+            let error = match open() {
+                Ok(fd) => {
+                    if shown != Some(None) {
+                        shown = Some(None);
+                        let _ = inbox.send(crate::inbox::Item::Advertisements(None)).await;
+                    }
+                    listen(fd, tx.clone()).await;
+                    "the socket stopped reporting".to_owned()
+                }
+                Err(e) => e.to_string(),
+            };
+            if shown.as_ref().is_none_or(|s| s.as_deref() != Some(error.as_str())) {
+                shown = Some(Some(error.clone()));
+                let _ = inbox.send(crate::inbox::Item::Advertisements(Some(error))).await;
+            }
+            tokio::time::sleep(crate::test_hooks::ra_retry(RETRY)).await;
+        }
+    })
+}
+
+/// The listener's socket.
+fn open() -> io::Result<AsyncFd<Socket>> {
+    crate::test_hooks::ra_socket()?;
     let s = Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6))?;
     s.set_nonblocking(true)?;
     // Only advertisements reach the socket: other ICMPv6 messages, probe
@@ -77,8 +110,7 @@ pub fn spawn(tx: mpsc::UnboundedSender<Advertisement>) -> io::Result<JoinHandle<
     s.set_recv_hoplimit_v6(true)?;
     // Owned for the listener's life (RUSTSEC-2026-0386, see probe.rs).
     #[allow(deprecated)]
-    let fd = AsyncFd::new(s)?;
-    Ok(tokio::spawn(listen(fd, tx)))
+    AsyncFd::new(s)
 }
 
 /// One datagram: its fixed part, its source and its hop limit.

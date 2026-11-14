@@ -89,6 +89,36 @@ pub fn managers_file() -> Option<std::path::PathBuf> {
 /// `POLYWAN_TEST_GATEWAY_WARNING_MS`: the delay of the FR-SYS-3 warning about a
 /// missing IPv6 gateway, in milliseconds, instead of `default`, so that a
 /// scenario need not wait for it.
+/// `POLYWAN_TEST_RA_RETRY_MS`: how long the Router Advertisement
+/// listener waits before trying again, in milliseconds, instead of
+/// `default` (AS-92's `ra_observation_unavailable`).
+#[cfg(feature = "test-hooks")]
+pub fn ra_retry(default: Duration) -> Duration {
+    std::env::var("POLYWAN_TEST_RA_RETRY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(default, Duration::from_millis)
+}
+
+/// `POLYWAN_TEST_RA_FAIL_FILE`: while this file exists, the Router
+/// Advertisement listener's socket cannot be opened (AS-92).
+#[cfg(feature = "test-hooks")]
+pub fn ra_socket() -> std::io::Result<()> {
+    match std::env::var_os("POLYWAN_TEST_RA_FAIL_FILE") {
+        Some(f) if std::path::Path::new(&f).exists() => Err(std::io::Error::other("refused by the test hook")),
+        _ => Ok(()),
+    }
+}
+
+/// `POLYWAN_TEST_OSRELEASE`: the kernel release the daemon and
+/// `check-config` read instead of `/proc/sys/kernel/osrelease`
+/// (AS-92's `platform_unsupported`).
+#[cfg(feature = "test-hooks")]
+pub fn osrelease() -> String {
+    std::env::var("POLYWAN_TEST_OSRELEASE")
+        .unwrap_or_else(|_| std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default())
+}
+
 #[cfg(feature = "test-hooks")]
 pub fn gateway_warning(default: Duration) -> Duration {
     static DELAY: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
@@ -506,6 +536,21 @@ pub fn pin_dir_env() -> Vec<(String, String)> {
 #[cfg(not(feature = "test-hooks"))]
 pub fn gateway_warning(default: Duration) -> Duration {
     default
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn ra_retry(default: Duration) -> Duration {
+    default
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn ra_socket() -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(feature = "test-hooks"))]
+pub fn osrelease() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default()
 }
 
 #[cfg(not(feature = "test-hooks"))]

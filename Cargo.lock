@@ -1642,6 +1642,7 @@ dependencies = [
  "base64",
  "clap",
  "ipnet",
+ "jsonschema",
  "nix",
  "polywan",
  "rcgen",

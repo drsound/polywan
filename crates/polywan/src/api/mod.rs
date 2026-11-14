@@ -32,7 +32,7 @@ use tokio::time::Instant;
 use tracing::{error, info, warn};
 
 use crate::doc::answer::ErrorBody;
-use crate::doc::{Document, ErrorCode};
+use crate::doc::{Code, Document, ErrorCode};
 use crate::events::{self, Ring};
 use crate::status::Status;
 use socket::{Access, Published, Record};
@@ -373,10 +373,12 @@ async fn manager(
     let known = record.read();
     let mut started = Ok(());
     for e in initial {
+        let setting = e.role.setting();
         match bind(e, &known).await {
             Ok(b) => serving.push(serve(b, &shared)),
+            // FR-API-8: the startup log names the code and the setting.
             Err(err) => {
-                started = Err(err);
+                started = Err(format!("{} {setting}: {err}", Code::ListenerFailed.as_str()));
                 break;
             }
         }

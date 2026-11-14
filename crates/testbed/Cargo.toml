@@ -38,6 +38,8 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring", "
 [dev-dependencies]
 # m8's prefixes.
 ipnet.workspace = true
+# AS-92: the documents validated against docs/api/schema.json.
+jsonschema = { version = "=0.60.0", default-features = false }
 # The scenarios expect codes as `Code::Name` (polywan::doc::testing).
 polywan = { path = "../polywan" }
 
