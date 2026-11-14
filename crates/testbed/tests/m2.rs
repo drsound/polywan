@@ -8,7 +8,7 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use testbed::dhcpv6::{DELEGATED_POOL, DHCPV6_T1, DHCPV6_T2, DHCPV6_UNICAST, DHCPV6_VALID, Dhcpv6Client};
 use testbed::plan::{self, Family, Node, Uplink};
 use testbed::polywan;
