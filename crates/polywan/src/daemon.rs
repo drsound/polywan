@@ -812,7 +812,8 @@ fn replace_logging(old: &mut Vec<Finding>, new: Vec<Finding>, log: impl Fn(&Find
 /// The log line of an emitted event (FR-EV-3, E9): one per event, the
 /// damped ones as damped (FR-EV-4), so that the log sees the events the
 /// ring and the notifiers see. `apply_failed` keeps its line where it fails,
-/// which also carries the error the event leaves out (FR-API-2).
+/// which also carries the error the event leaves out (FR-API-2), and
+/// `path_state_changed` its line with the uplink's id and the states.
 fn log_event(e: &NewEvent) {
     use crate::doc::EventType as T;
     let kind = e.body.type_str();
@@ -820,7 +821,7 @@ fn log_event(e: &NewEvent) {
     let Some((old, new, changes)) = crate::damp::states(&e.body) else {
         let code = e.code.map(|c| c.as_str()).unwrap_or_default();
         match e.body.event_type() {
-            T::ApplyFailed => {}
+            T::ApplyFailed | T::PathStateChanged => {}
             T::StatusDegraded
             | T::ReloadFailed
             | T::GroupAttachmentFailed
@@ -7180,6 +7181,9 @@ impl Daemon {
         if in_use && t.to == health::State::Down {
             self.probe_standby(key.family);
         }
+        // The line keeps its own fields (the uplink's id, the states):
+        // the central line skips this type (E9).
+        info!(uplink = key.uplink.get(), family = %key.family, from = ?t.from, to = ?t.to, reason = %t.reason, "path state changed");
         crate::metrics::Totals::count(
             &mut self.totals().transitions,
             (key.uplink, key.family, HealthState::from(t.to)),
