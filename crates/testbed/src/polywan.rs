@@ -557,7 +557,7 @@ impl Polywan {
 
     /// The running daemon's `daemon_started` event (FR-EV-1).
     pub fn started_event(&self) -> Result<serde_json::Value> {
-        let page = self.get("/v1/events")?;
+        let page = self.events_page("/v1/events")?;
         page["events"]
             .as_array()
             .into_iter()
@@ -576,7 +576,19 @@ impl Polywan {
         } else {
             "/v1/events".to_owned()
         };
-        Ok(self.get(&query)?["events"].as_array().cloned().unwrap_or_default())
+        Ok(self.events_page(&query)?["events"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// A page of `/v1/events`, validated against the published schema
+    /// (FR-API-5, AS-93): every event the scenarios read has its type's
+    /// required contents and values.
+    fn events_page(&self, query: &str) -> Result<serde_json::Value> {
+        let page = self.get(query)?;
+        crate::schema::validate("EventsPage", &page)?;
+        Ok(page)
     }
 
     pub fn latest_event(&self) -> Result<u64> {
@@ -609,7 +621,7 @@ impl Polywan {
             // Whole seconds within the agent's 15 s read timeout.
             let left = timeout.saturating_sub(start.elapsed());
             query.push(format!("wait={}", left.as_secs().clamp(1, 10)));
-            let page = self.get(&format!("/v1/events?{}", query.join("&")))?;
+            let page = self.events_page(&format!("/v1/events?{}", query.join("&")))?;
             if page["reset"] == true {
                 found = 0;
             }

@@ -34,12 +34,13 @@ rustix = { version = "=1.1.6", default-features = false, features = ["std", "pro
 # certificate authority.
 rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
+# AS-92, AS-93: the documents and every events page validated against
+# docs/api/schema.json (src/schema.rs).
+jsonschema = { version = "=0.60.0", default-features = false }
 
 [dev-dependencies]
 # m8's prefixes.
 ipnet.workspace = true
-# AS-92: the documents validated against docs/api/schema.json.
-jsonschema = { version = "=0.60.0", default-features = false }
 # The scenarios expect codes as `Code::Name` (polywan::doc::testing).
 polywan = { path = "../polywan" }
 

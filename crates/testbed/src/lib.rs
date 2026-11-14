@@ -23,6 +23,7 @@ pub mod netns;
 pub mod plan;
 pub mod polywan;
 pub mod root;
+pub mod schema;
 pub mod sendmail;
 pub mod smtp;
 pub mod tailscale;
