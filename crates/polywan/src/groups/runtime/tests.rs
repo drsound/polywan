@@ -3159,11 +3159,12 @@ async fn c5_an_empty_scope_is_judged_when_its_process_arrives() {
     let c = &t.follow.candidates[&other];
     assert!(c.next.is_none() && c.wd.is_some(), "waits for its file");
     // A deadline that fires while passes return early is cleared by the
-    // timer itself: no busy loop.
+    // timer itself: no busy loop. Only this candidate's: another's
+    // recheck may fall due meanwhile on a loaded machine.
     t.follow.candidates.get_mut(&other).unwrap().next = Some(Instant::now());
     t.follow.fire();
-    assert!(t.follow.next_at().is_none_or(|n| n > Instant::now()));
-    assert_eq!(t.follow.pending().0, 1, "due at the next pass");
+    let c = &t.follow.candidates[&other];
+    assert!(c.next.is_none() && c.due, "cleared, due at the next pass");
 }
 
 const RECHECKS_N: usize = follow::RECHECKS.len();
