@@ -257,6 +257,20 @@ pub fn marked(field: u32, sockets: &[Socket], owners: &BTreeMap<u32, Vec<Owner>>
         .collect()
 }
 
+/// Whether the kernel's socket tables show a socket whose PolyWAN field
+/// holds `value` (a forgotten group's, FR-MARK-4); `None`, logged, when
+/// they cannot be read.
+pub async fn carrying(mask: crate::model::FwMask, value: crate::model::FieldValue) -> Option<bool> {
+    let field = mask.mask();
+    match crate::netlink::sockdiag::marked(field).await {
+        Ok(sockets) => Some(sockets.iter().any(|s| mask.field(s.mark) == value)),
+        Err(e) => {
+            tracing::warn!("reading the socket tables for a forgotten group's value: {e}");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -83,4 +83,6 @@ documents! {
     "CheckAnswer": super::answer::CheckAnswer,
     "ReloadAnswer": super::answer::ReloadAnswer,
     "FollowNotice": super::answer::FollowNotice,
+    "InterfacesListing": crate::interfaces::Listing,
+    "ApplicationsListing": crate::groups::applications::Listing,
 }

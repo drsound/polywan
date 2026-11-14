@@ -1648,6 +1648,7 @@ fn uplink_forget(key: &str, number: u8, reason: Option<String>, cleared: Option<
         number: number.into(),
         reason,
         cleared,
+        sockets_left: None,
     }
 }
 
@@ -1714,6 +1715,8 @@ fn reset_answer(dry_run: bool, done: &crate::flows::Reset) -> crate::doc::answer
         dry_run,
         counts,
         uplinks,
+        // A5: a reset that stopped partway reports its counts so far.
+        stopped: done.error.clone(),
     }
 }
 
@@ -5971,8 +5974,24 @@ impl Daemon {
                 self.dirty = true;
                 return;
             }
-            Ok(a) => {
+            Ok(mut a) => {
                 info!(kind = a.kind.word(), name = %a.name, number = a.number, result = a.result.as_str(), reason = a.reason.as_deref().unwrap_or(""), "forget");
+                // FR-MARK-4: a released group's sockets, read outside the
+                // State (INV-8) before the answer.
+                if let (config::BindingKind::Group, ForgetResult::Released, Some(n)) = (
+                    a.kind,
+                    a.result,
+                    u8::try_from(a.number).ok().and_then(crate::model::Number::new),
+                ) {
+                    let mask = self.cfg.routing.fwmark_mask;
+                    self.lanes.spawn(async move {
+                        a.sockets_left = crate::sockets::carrying(mask, crate::model::FieldValue::group(n)).await;
+                        let _ = reply.send(Answer::json(StatusCode::OK, &a));
+                    });
+                    self.status_dirty = true;
+                    self.intent_written();
+                    return;
+                }
                 Answer::json(StatusCode::OK, &a)
             }
             Err((code, e)) => Answer::error(code, e),
@@ -6374,14 +6393,7 @@ impl Daemon {
             });
         }
         if let Some(reply) = r.reply {
-            let a = match &result.error {
-                None => Answer::json(StatusCode::OK, &answer),
-                Some(why) => Answer::error(
-                    ErrorCode::Internal,
-                    format!("the reset stopped: {why}; so far {}", answer.counts),
-                ),
-            };
-            let _ = reply.send(a);
+            let _ = reply.send(Answer::json(StatusCode::OK, &answer));
         }
     }
 

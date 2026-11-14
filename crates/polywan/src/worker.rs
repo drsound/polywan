@@ -647,6 +647,11 @@ impl Lanes {
         });
     }
 
+    /// Runs `task` on the I/O runtime, outside the State (INV-8).
+    pub fn spawn(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        self.handle.spawn(task);
+    }
+
     /// Prepares the API and metrics listeners of a reloaded configuration.
     pub fn prepare_api(&self, seq: u64, api: crate::api::Api, endpoints: Vec<crate::api::Endpoint>) {
         let done = self.done.clone();
@@ -1541,6 +1546,7 @@ pub fn forget(
         number: number.into(),
         reason,
         cleared: None,
+        sockets_left: None,
     };
     if kind == BindingKind::Group
         && let Forgotten::Released { number } = outcome

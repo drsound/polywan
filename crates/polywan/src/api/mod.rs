@@ -953,8 +953,14 @@ async fn command_within(action: Action, shared: &Shared, wait: Duration) -> Repl
         reply: tx,
         received: Instant::now(),
     };
-    if shared.orders.try_send(order).is_err() {
-        return error(ErrorCode::Busy, "too many commands in progress; not taken");
+    match shared.orders.try_send(order) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            return error(ErrorCode::Busy, "too many commands in progress; not taken");
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            return error(ErrorCode::Busy, "the daemon is stopping; not taken");
+        }
     }
     // The State task answers within the deadline; the margin leaves time
     // for the response write.
@@ -1217,6 +1223,11 @@ fn status(shared: &Shared) -> Reply {
     document(StatusCode::OK, &reply)
 }
 
+/// The bytes of an events page around its events: the instance, the flags
+/// and the punctuation; the separators are counted with the events, so
+/// that a response holds at most 4 MiB (FR-API-2).
+const PAGE_ENVELOPE: usize = 256;
+
 /// Query parameters of `GET /v1/events`.
 #[derive(Debug, Default, PartialEq)]
 struct EventsQuery {
@@ -1260,7 +1271,7 @@ async fn events(query: &str, shared: &Shared, deadline: &watch::Sender<Instant>)
             q.instance.as_deref(),
             q.after,
             q.limit,
-            events::RING_BYTES,
+            events::RING_BYTES - PAGE_ENVELOPE,
         )
     };
     let mut p = page(&q);

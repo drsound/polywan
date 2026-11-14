@@ -70,6 +70,7 @@ pub mod select;
 pub mod sockets;
 pub mod state;
 pub mod status;
+pub mod status_text;
 pub mod subprocess;
 pub mod sysctl;
 pub mod system;

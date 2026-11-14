@@ -22,6 +22,9 @@
       ],
       "type": "object"
     },
+    "ApplicationsListing": {
+      "$ref": "#/$defs/Listing2"
+    },
     "AttachedCgroup": {
       "properties": {
         "cgroup": {
@@ -513,6 +516,38 @@
       ],
       "type": "string"
     },
+    "ConfigRead": {
+      "oneOf": [
+        {
+          "properties": {
+            "state": {
+              "const": "read",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "state": {
+              "const": "not_read",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "DaemonSection": {
       "description": "FR-API-6's `daemon`.",
       "properties": {
@@ -573,6 +608,30 @@
         "last_reload",
         "mode",
         "firewall"
+      ],
+      "type": "object"
+    },
+    "DefaultRoute": {
+      "properties": {
+        "family": {
+          "$ref": "#/$defs/Family"
+        },
+        "gateway": {
+          "format": "ip",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metric": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "family",
+        "metric"
       ],
       "type": "object"
     },
@@ -2891,6 +2950,13 @@
         },
         "result": {
           "$ref": "#/$defs/ForgetResult"
+        },
+        "sockets_left": {
+          "description": "For a released group, whether the kernel's socket tables still show\nsockets carrying its value (FR-API-3, FR-MARK-4); absent for the\nother kinds, and when the tables could not be read.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
@@ -3774,6 +3840,90 @@
       ],
       "type": "object"
     },
+    "Interface": {
+      "description": "One interface.",
+      "properties": {
+        "address": {
+          "description": "The current hardware address.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "address_note": {
+          "description": "`no_permanent_address`, `differs_from_permanent` or\n`locally_administered_differs_from_permanent`; absent when the\ncurrent address is the permanent one or the device has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "addresses": {
+          "description": "The IP addresses with their prefix lengths.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "default_routes": {
+          "description": "The main table's default routes through it.",
+          "items": {
+            "$ref": "#/$defs/DefaultRoute"
+          },
+          "type": "array"
+        },
+        "index": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kernel_kind": {
+          "description": "The kernel's kind (`IFLA_INFO_KIND`), when it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "`ethernet`, `wifi`, `bridge`, `vlan`, `ppp`, `wireguard`, `tunnel`\nor `other`.",
+          "type": "string"
+        },
+        "line": {
+          "description": "The line that identifies it in the configuration; absent when no\nline can (a name the configuration does not accept, no permanent\naddress of its own).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "permanent_address": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "description": "The role the configuration gives it (`uplink NAME`, `downlink`,\n`overlay`), when the configuration was read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "up": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "index",
+        "kind",
+        "up",
+        "addresses",
+        "default_routes"
+      ],
+      "type": "object"
+    },
     "InterfaceOffload": {
       "description": "Whether offload may use a configured interface and, if not, why\n(FR-OFL-3); when it may, the reasons it is suspended for that\ninterface alone (FR-OFL-7's bridge filter).",
       "properties": {
@@ -3819,6 +3969,9 @@
         "eligible"
       ],
       "type": "object"
+    },
+    "InterfacesListing": {
+      "$ref": "#/$defs/Listing"
     },
     "KeyBinding": {
       "properties": {
@@ -4228,6 +4381,72 @@
         "ready",
         "carrier",
         "ifindex"
+      ],
+      "type": "object"
+    },
+    "Listing": {
+      "description": "The listing.",
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/ConfigRead",
+          "description": "Whether the configuration was read (the roles shown), or why not."
+        },
+        "interfaces": {
+          "items": {
+            "$ref": "#/$defs/Interface"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "interfaces",
+        "config"
+      ],
+      "type": "object"
+    },
+    "Listing2": {
+      "description": "What the walk found.",
+      "properties": {
+        "applications": {
+          "items": {
+            "$ref": "#/$defs/Unit"
+          },
+          "type": "array"
+        },
+        "groups_known": {
+          "description": "Whether the daemon's status answered (the groups shown).",
+          "type": "boolean"
+        },
+        "truncated": {
+          "description": "Users whose walk stopped at the bound: their lists may miss units.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "unparsed": {
+          "description": "Units that start like an application (`app-`, `dbus-`, `snap.`) and\ndo not follow the scheme: no selector names them.",
+          "items": {
+            "$ref": "#/$defs/Unit"
+          },
+          "type": "array"
+        },
+        "unreadable": {
+          "description": "Directories that could not be read, with the error.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "applications",
+        "unparsed",
+        "truncated",
+        "unreadable",
+        "groups_known"
       ],
       "type": "object"
     },
@@ -5604,6 +5823,13 @@
         "dry_run": {
           "type": "boolean"
         },
+        "stopped": {
+          "description": "Why the reset stopped before it examined every uplink, its counts\nbeing those so far; absent when it completed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "uplinks": {
           "items": {
             "$ref": "#/$defs/UplinkResetAnswer"
@@ -6217,6 +6443,58 @@
         "manager_unreachable"
       ],
       "type": "string"
+    },
+    "Unit": {
+      "description": "A unit of a user manager below its application slices.",
+      "properties": {
+        "cgroup": {
+          "description": "Its control group.",
+          "type": "string"
+        },
+        "group": {
+          "description": "The group that has attached it, when the status says so.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The id to write as `application` (absent for a unit that is not an\napplication id).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "description": "`systemd`, `flatpak` or `snap` (absent with `id`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unit": {
+          "description": "The unit's name.",
+          "type": "string"
+        },
+        "user": {
+          "description": "The user's name, absent when the system has none for the uid.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "uid",
+        "unit",
+        "cgroup"
+      ],
+      "type": "object"
     },
     "UnmatchedScope": {
       "description": "A scope that appeared within a minute of a launch of its user and that\nno launch explains (FR-GRP-5), shown for 10 min.",

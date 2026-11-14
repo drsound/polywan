@@ -138,6 +138,11 @@ pub struct ForgetAnswer {
     /// cleared (FR-API-3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cleared: Option<u64>,
+    /// For a released group, whether the kernel's socket tables still show
+    /// sockets carrying its value (FR-API-3, FR-MARK-4); absent for the
+    /// other kinds, and when the tables could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sockets_left: Option<bool>,
 }
 
 /// The answer of `reset-udp-flows` (FR-UDP-6, FR-API-3): the counts over
@@ -148,6 +153,10 @@ pub struct ResetAnswer {
     pub dry_run: bool,
     pub counts: super::event::ResetCounts,
     pub uplinks: Vec<UplinkResetAnswer>,
+    /// Why the reset stopped before it examined every uplink, its counts
+    /// being those so far; absent when it completed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
 }
 
 /// One uplink's part of a reset: a configured uplink, or a reserved id by

@@ -31,6 +31,7 @@ const WALK: usize = 65_536;
 
 /// A unit of a user manager below its application slices.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Unit {
     pub uid: u32,
     /// The user's name, absent when the system has none for the uid.
@@ -54,6 +55,7 @@ pub struct Unit {
 
 /// What the walk found.
 #[derive(Debug, Default, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Listing {
     pub applications: Vec<Unit>,
     /// Units that start like an application (`app-`, `dbus-`, `snap.`) and
@@ -177,7 +179,7 @@ pub async fn run(socket: &Path, json: bool) -> Result<()> {
         correlate(&mut l, &s);
     }
     if json {
-        crate::say!("{}", serde_json::to_string(&l)?);
+        crate::say!("{}", String::from_utf8_lossy(&crate::doc::Document::to_json(&l)));
     } else {
         crate::say!("{}", text(&l));
     }

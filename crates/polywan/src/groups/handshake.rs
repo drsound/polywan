@@ -423,15 +423,33 @@ pub fn reason_text(r: UnattachedReason) -> &'static str {
 pub async fn client(socket: &Path, unit: &str, fail_closed: bool, json: bool) -> bool {
     let body = serde_json::json!({"unit": unit, "fail_closed": fail_closed}).to_string();
     let start = Instant::now();
+    // With `json`, one object: the last response received, after the
+    // retries (A1).
+    let mut last: Option<crate::cli::Response> = None;
+    let print = |last: &Option<crate::cli::Response>| {
+        if json && let Some(r) = last {
+            r.print();
+        }
+    };
     let why = loop {
-        let r = crate::cli::post(socket, "/v1/attach", Some(body.clone()), REQUEST_TIMEOUT).await;
+        let r = crate::cli::call(
+            socket,
+            hyper::Method::POST,
+            "/v1/attach",
+            Some(body.clone()),
+            REQUEST_TIMEOUT,
+            false,
+        )
+        .await;
         let error = match r {
-            Ok((status, v)) => {
-                if json {
-                    crate::say!("{v}");
-                }
-                match read(status, &v) {
-                    Reading::Outcome(o) => return report(unit, &o, fail_closed),
+            Ok(r) => {
+                let reading = read(r.status, &r.value);
+                last = Some(r);
+                match reading {
+                    Reading::Outcome(o) => {
+                        print(&last);
+                        return report(unit, &o, fail_closed);
+                    }
                     Reading::Busy(m) if start.elapsed() < RETRY_FOR => {
                         tracing::debug!("busy: {m}");
                         tokio::time::sleep(RETRY_EVERY).await;
@@ -440,6 +458,7 @@ pub async fn client(socket: &Path, unit: &str, fail_closed: bool, json: bool) ->
                     // Still busy at the end: as an unreachable daemon.
                     Reading::Busy(m) => break format!("PolyWAN stayed busy for {} s ({m})", RETRY_FOR.as_secs()),
                     Reading::Uninterpretable(m) => {
+                        print(&last);
                         eprintln!(
                             "polywan attach: {unit} does not start: PolyWAN's answer cannot be read ({m}); check that the installed polywan binary is the running daemon's release"
                         );
@@ -474,6 +493,7 @@ pub async fn client(socket: &Path, unit: &str, fail_closed: bool, json: bool) ->
         }
         tokio::time::sleep(RETRY_EVERY).await;
     };
+    print(&last);
     if fail_closed {
         eprintln!(
             "polywan attach: {unit} does not start: start PolyWAN first (systemctl start polywan), then this service. Why: PolyWAN is unreachable ({why}), and --fail-closed lets the service start only in its group"

@@ -313,103 +313,83 @@ pub(crate) async fn post(
     Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
 }
 
-pub async fn status(socket: &Path, json: bool) -> Result<()> {
-    let s = get(socket, "/v1/status", api::DEADLINE).await?;
-    if json {
-        crate::say!("{s}");
-        return Ok(());
-    }
-    let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
-    let d = &s["daemon"];
-    let uptime = d["uptime_seconds"].as_u64().unwrap_or(0);
-    crate::say!(
-        "polywan {}, up {}h {:02}m, generation: desired {}, applied {}",
-        text(&d["version"]),
-        uptime / 3600,
-        uptime % 3600 / 60,
-        d["generation"]["desired"],
-        d["generation"]["applied"]
-    );
-    crate::say!("{}", text(&s["status"]["summary"]));
-    // FR-API-7: the reduced features right after the summary line.
-    for feature in s["features"]["reduced"].as_array().into_iter().flatten() {
-        let name = text(feature);
-        let f = &s["features"][&name];
-        let codes: Vec<String> = f["codes"].as_array().into_iter().flatten().map(text).collect();
-        crate::say!(
-            "reduced: {} ({}) since {}",
-            name.replace('_', " "),
-            codes.join(", "),
-            text(&f["since"])
-        );
-    }
-    for u in s["uplinks"].as_array().into_iter().flatten() {
-        let drained = if u["drained"].as_bool() == Some(true) {
-            ", drained"
-        } else {
-            ""
-        };
-        crate::say!(
-            "uplink {} (id {}, {}){drained}",
-            text(&u["name"]),
-            u["id"],
-            text(&u["interface"])
-        );
-        for p in s["paths"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["uplink"] == u["name"])
-        {
-            let family = text(&p["family"]);
-            let active = s["active_sets"][&family]
-                .as_array()
-                .is_some_and(|set| set.iter().any(|n| *n == u["name"]));
-            let mut line = format!(
-                "  {family}: {} ({}) since {}, {}, {}",
-                text(&p["state"]),
-                text(&p["reason"]),
-                text(&p["since"]),
-                if p["ready"].as_bool() == Some(true) {
-                    "ready"
-                } else {
-                    "not ready"
-                },
-                if active { "active" } else { "not active" }
-            );
-            if let Some(src) = p["source"].as_str() {
-                line += &format!(", source {src}");
-            }
-            if let Some(gw) = p["gateway"].as_str() {
-                line += &format!(" via {gw}");
-            }
-            let st = &p["statistics"];
-            if let Some(rtt) = st["rtt_seconds"].as_f64() {
-                line += &format!(", rtt {:.1} ms", rtt * 1000.0);
-            }
-            if let Some(j) = st["jitter_seconds"].as_f64() {
-                line += &format!(", jitter {:.1} ms", j * 1000.0);
-            }
-            if let Some(l) = st["loss"].as_f64() {
-                line += &format!(", loss {:.0}%", l * 100.0);
-            }
-            // FR-PROBE-4: role, cadence and the age of the last round.
-            let probing = &p["probing"];
-            if let Some(role) = probing["role"].as_str() {
-                line += &format!(", {}", role.replace('_', " "));
-            }
-            if let Some(cadence) = probing["cadence"].as_str() {
-                line += &format!(", {cadence} cadence");
-            }
-            let age = probing["last_round"]
-                .as_str()
-                .and_then(crate::events::parse_rfc3339)
-                .and_then(|t| std::time::SystemTime::now().duration_since(t).ok());
-            if let Some(age) = age {
-                line += &format!(", last round {} s ago", age.as_secs());
-            }
-            crate::say!("{line}");
+/// A response of the API as received (§9, FR-API-3).
+pub(crate) struct Response {
+    pub status: StatusCode,
+    body: hyper::body::Bytes,
+    /// The body parsed; `Null` when it is not JSON (an HTTP layer's answer
+    /// without a body, FR-API-4).
+    pub value: Value,
+}
+
+impl Response {
+    /// With `--json`, the body exactly as received, when it is JSON: every
+    /// body PolyWAN writes is a document of the schema (FR-API-5).
+    pub fn print(&self) {
+        if self.value.is_null() {
+            return;
         }
+        let text = String::from_utf8_lossy(&self.body);
+        crate::say!("{}", text.trim_end());
+    }
+
+    /// A refusal or a failure: `what`, the code (the HTTP status without
+    /// an error body) and the server's message.
+    fn refused(&self, what: &str) -> anyhow::Error {
+        match self.value["error"]["code"].as_str() {
+            Some(code) => anyhow::anyhow!("{what}: {code}: {}", error_text(&self.value)),
+            None => anyhow::anyhow!("{what}: {}", self.status),
+        }
+    }
+}
+
+/// One request of a command (§9): with `json`, the body received is
+/// printed as it is, whatever its status; without a response, nothing is
+/// printed.
+pub(crate) async fn call(
+    socket: &Path,
+    method: Method,
+    path: &str,
+    body: Option<String>,
+    timeout: Duration,
+    json: bool,
+) -> Result<Response, client::Error> {
+    let (status, body) = client::request(socket, method, path, body, timeout).await?;
+    let r = Response {
+        status,
+        value: serde_json::from_slice(&body).unwrap_or_default(),
+        body,
+    };
+    if json {
+        r.print();
+    }
+    Ok(r)
+}
+
+/// [`call`] with the socket named in a failure.
+async fn command(
+    socket: &Path,
+    method: Method,
+    path: &str,
+    body: Option<String>,
+    timeout: Duration,
+    json: bool,
+) -> Result<Response> {
+    call(socket, method, path, body, timeout, json)
+        .await
+        .with_context(|| socket.display().to_string())
+}
+
+/// `status` (§9, FR-API-6): the document as it is with `json`, the human
+/// form otherwise, with each finding's detail and the other sections when
+/// `details`.
+pub async fn status(socket: &Path, json: bool, details: bool) -> Result<()> {
+    let r = command(socket, Method::GET, "/v1/status", None, api::DEADLINE, json).await?;
+    if r.status != StatusCode::OK {
+        return Err(r.refused("status"));
+    }
+    if !json {
+        crate::status_text::print(&r.value, details, std::time::SystemTime::now());
     }
     Ok(())
 }
@@ -417,6 +397,17 @@ pub async fn status(socket: &Path, json: bool) -> Result<()> {
 fn print_event(e: &Value) {
     let text = |k: &str| e[k].as_str().unwrap_or("");
     crate::say!("{} #{} {} {}", text("time"), e["seq"], text("type"), text("message"));
+}
+
+/// A page of `GET /v1/events`, its events kept as the daemon wrote them.
+#[derive(serde::Deserialize)]
+struct Page {
+    instance: String,
+    #[serde(default)]
+    reset: bool,
+    #[serde(default)]
+    truncated: bool,
+    events: Vec<Box<serde_json::value::RawValue>>,
 }
 
 /// `events`: the history, then with `follow` each new event; with `json`,
@@ -445,22 +436,29 @@ pub async fn events(socket: &Path, follow: bool, json: bool) -> Result<()> {
             query.push(format!("wait={}", wait.as_secs()));
         }
         let path = format!("/v1/events?{}", query.join("&"));
-        let page = match get(socket, &path, api::DEADLINE + wait).await {
-            Ok(page) => page,
+        let r = match call(socket, Method::GET, &path, None, api::DEADLINE + wait, false).await {
+            Ok(r) => r,
             Err(e) if follow && unavailable(&e) => {
                 if !waiting {
-                    eprintln!("polywan: {e:#}; waiting for the daemon");
+                    eprintln!("polywan: {}: {e}; waiting for the daemon", socket.display());
                     waiting = true;
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(e).with_context(|| socket.display().to_string()),
         };
         waiting = false;
+        if r.status != StatusCode::OK {
+            if json {
+                r.print();
+            }
+            return Err(r.refused("events"));
+        }
+        let page: Page = serde_json::from_slice(&r.body).context("the response is not an events page")?;
         let notice = |notice: NoticeKind, text: &str| {
             if json {
-                let instance = page["instance"].as_str().unwrap_or_default().to_owned();
+                let instance = page.instance.clone();
                 crate::say!(
                     "{}",
                     String::from_utf8_lossy(&FollowNotice { notice, instance }.to_json())
@@ -469,27 +467,29 @@ pub async fn events(socket: &Path, follow: bool, json: bool) -> Result<()> {
                 crate::say!("({text})");
             }
         };
-        if instance.is_some() && page["reset"].as_bool() == Some(true) {
+        if instance.is_some() && page.reset {
             notice(
                 NoticeKind::Reset,
                 "the daemon restarted: events from the start of its history",
             );
         }
-        if page["truncated"].as_bool() == Some(true) {
+        if page.truncated {
             notice(NoticeKind::Truncated, "older events were evicted from the history");
         }
-        instance = page["instance"].as_str().map(str::to_owned);
-        let events = page["events"].as_array().cloned().unwrap_or_default();
-        for e in &events {
+        for raw in &page.events {
+            let e: Value = serde_json::from_str(raw.get()).unwrap_or_default();
             if json {
-                crate::say!("{e}");
+                crate::say!("{}", raw.get());
             } else {
-                print_event(e);
+                print_event(&e);
             }
             after = e["seq"].as_u64().or(after);
         }
-        // A full page may have more behind it.
-        if !follow && events.len() < crate::events::RING_EVENTS {
+        // A page holds at most 1000 events and 4 MiB (FR-API-2): without
+        // `follow`, the history ends at the first empty page.
+        let empty = page.events.is_empty();
+        instance = Some(page.instance);
+        if !follow && empty {
             return Ok(());
         }
     }
@@ -498,27 +498,23 @@ pub async fn events(socket: &Path, follow: bool, json: bool) -> Result<()> {
 /// Whether a request failed because no daemon answers on the socket (not
 /// listening, gone, or closed during the exchange) rather than because
 /// access was denied or the daemon refused it.
-fn unavailable(e: &anyhow::Error) -> bool {
+fn unavailable(e: &client::Error) -> bool {
     use std::io::ErrorKind;
-    match e.downcast_ref::<client::Error>() {
-        Some(client::Error::Connect(e)) => matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused),
-        Some(client::Error::Exchange(_)) => true,
-        None => false,
+    match e {
+        client::Error::Connect(e) => matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused),
+        client::Error::Exchange(_) => true,
     }
 }
 
 /// `drain` and `undrain` (FR-API-3): complete only once applied.
-pub async fn drain(socket: &Path, name: &str, drain: bool, force: bool) -> Result<()> {
-    if !crate::config::valid_uplink_name(name) {
-        bail!("{name:?} is not an uplink name");
-    }
+pub async fn drain(socket: &Path, name: &str, drain: bool, force: bool, json: bool) -> Result<()> {
     let action = if drain { "drain" } else { "undrain" };
     let body = (drain && force).then(|| r#"{"force": true}"#.to_owned());
-    let (status, v) = post(socket, &format!("/v1/uplinks/{name}/{action}"), body, api::DEADLINE)
-        .await
-        .with_context(|| socket.display().to_string())?;
-    if status != StatusCode::OK {
-        bail!("{action} {name}: {status}: {}", error_text(&v));
+    let path = format!("/v1/uplinks/{name}/{action}");
+    let r = command(socket, Method::POST, &path, body, api::DEADLINE, json).await?;
+    let v = &r.value;
+    if r.status != StatusCode::OK {
+        return Err(r.refused(&format!("{action} {name}")));
     }
     if v["result"] != "applied" {
         // FR-REC-5: recorded, not fully applied; PolyWAN keeps retrying.
@@ -527,6 +523,9 @@ pub async fn drain(socket: &Path, name: &str, drain: bool, force: bool) -> Resul
             v["result"].as_str().unwrap_or("unknown"),
             failed_steps(&v["failed_steps"])
         );
+    }
+    if json {
+        return Ok(());
     }
     crate::say!(
         "uplink {name} {}, applied in generation {}",
@@ -553,9 +552,6 @@ pub async fn drain(socket: &Path, name: &str, drain: bool, force: bool) -> Resul
 /// `portal-login` (FR-PORTAL-1, FR-PORTAL-2, FR-API-3): opens, extends or
 /// ends the window; complete once applied.
 pub async fn portal_login(socket: &Path, uplink: &str, length: Option<&str>, end: bool, json: bool) -> Result<()> {
-    if !crate::config::valid_uplink_name(uplink) {
-        bail!("{uplink:?} is not an uplink name");
-    }
     let (path, body) = if end {
         (format!("/v1/uplinks/{uplink}/portal-login/end"), None)
     } else {
@@ -564,19 +560,29 @@ pub async fn portal_login(socket: &Path, uplink: &str, length: Option<&str>, end
             length.map(|l| serde_json::json!({ "for": l }).to_string()),
         )
     };
-    let (status, v) = post(socket, &path, body, api::DEADLINE)
-        .await
-        .with_context(|| socket.display().to_string())?;
-    if status != StatusCode::OK {
+    let r = command(socket, Method::POST, &path, body, api::DEADLINE, json).await?;
+    let v = &r.value;
+    if r.status != StatusCode::OK {
+        return Err(r.refused(&format!("portal-login {uplink}")));
+    }
+    if !json {
+        print_portal_login(v, uplink, end);
+    }
+    // FR-REC-5: recorded, not fully applied; PolyWAN keeps retrying (the
+    // answer printed first).
+    if v["result"] != "applied" {
         bail!(
-            "portal-login {uplink}: {}: {}",
-            v["error"]["code"].as_str().unwrap_or(status.as_str()),
-            error_text(&v)
+            "portal-login {uplink}: {}: failed steps: {}",
+            v["result"].as_str().unwrap_or("unknown"),
+            failed_steps(&v["failed_steps"])
         );
     }
-    if json {
-        crate::say!("{v}");
-    } else if end {
+    Ok(())
+}
+
+/// The human form of a portal-login answer.
+fn print_portal_login(v: &Value, uplink: &str, end: bool) {
+    if end {
         if v["ended"].as_bool() == Some(true) {
             crate::say!("portal-login window on {uplink} ended");
         } else {
@@ -617,16 +623,17 @@ pub async fn portal_login(socket: &Path, uplink: &str, length: Option<&str>, end
             "open an ordinary http:// page in a browser to reach the login page; end the window with polywan portal-login {uplink} --end"
         );
     }
-    // FR-REC-5: recorded, not fully applied; PolyWAN keeps retrying (the
-    // JSON answer printed first).
-    if v["result"] != "applied" {
-        bail!(
-            "portal-login {uplink}: {}: failed steps: {}",
-            v["result"].as_str().unwrap_or("unknown"),
-            failed_steps(&v["failed_steps"])
-        );
-    }
-    Ok(())
+}
+
+/// FR-CFG-8's object of a reload whose outcome the client cannot know.
+fn print_unknown_reload() {
+    let unknown = ReloadAnswer {
+        result: ReloadResult::Unknown,
+        digest: None,
+        findings: Vec::new(),
+        generation: None,
+    };
+    crate::say!("{}", String::from_utf8_lossy(&unknown.to_json()));
 }
 
 /// `reload` (FR-API-3, FR-CFG-8, FR-CFG-9): the findings, or the applied
@@ -634,19 +641,13 @@ pub async fn portal_login(socket: &Path, uplink: &str, length: Option<&str>, end
 /// with `json`, FR-CFG-8's object.
 pub async fn reload(socket: &Path, if_digest: Option<&str>, json: bool) -> Result<()> {
     let body = if_digest.map(|d| serde_json::json!({ "if_digest": d }).to_string());
-    let (status, v) = match post(socket, "/v1/reload", body, api::DEADLINE).await {
-        Ok(answer) => answer,
+    let r = match call(socket, Method::POST, "/v1/reload", body, api::DEADLINE, false).await {
+        Ok(r) => r,
         // A reload that changes the control socket's path or access closes
         // this connection when it commits, before the answer (IMPL-10).
         Err(client::Error::Exchange(e)) => {
             if json {
-                let unknown = ReloadAnswer {
-                    result: ReloadResult::Unknown,
-                    digest: None,
-                    findings: Vec::new(),
-                    generation: None,
-                };
-                crate::say!("{}", String::from_utf8_lossy(&unknown.to_json()));
+                print_unknown_reload();
             }
             bail!(
                 "{}: no answer ({e}): the outcome of the reload is unknown; a change of the control socket's path or access closes the connection that requested it, and `polywan events` shows config_reloaded or reload_failed",
@@ -655,12 +656,25 @@ pub async fn reload(socket: &Path, if_digest: Option<&str>, json: bool) -> Resul
         }
         Err(e) => return Err(e).with_context(|| socket.display().to_string()),
     };
-    if status != StatusCode::OK && v.get("result").is_none() {
-        bail!("reload: {status}: {}", error_text(&v));
+    let v = &r.value;
+    // FR-CFG-8: `busy` may have been taken; the client cannot tell from
+    // the message, so the outcome is `unknown` (A2).
+    if r.status == StatusCode::SERVICE_UNAVAILABLE && v["error"]["code"] == "busy" {
+        if json {
+            print_unknown_reload();
+        }
+        bail!(
+            "reload: unknown: {}; `polywan events` shows config_reloaded or reload_failed",
+            error_text(v)
+        );
     }
     if json {
-        // FR-CFG-8: the daemon's object as it is.
-        crate::say!("{v}");
+        r.print();
+    }
+    if v.get("result").is_none() {
+        return Err(r.refused("reload"));
+    }
+    if json {
         if v["result"] != "applied" {
             bail!("reload: {}", v["result"].as_str().unwrap_or("unknown"));
         }
@@ -685,34 +699,19 @@ pub async fn reload(socket: &Path, if_digest: Option<&str>, json: bool) -> Resul
 }
 
 /// `reset-udp-flows` (FR-UDP-6): the counts per uplink, or a dry run's
-/// candidates; exits with 1 when flows could not be ended.
+/// candidates; exits with 1 when flows could not be ended or the reset
+/// stopped partway.
 pub async fn reset_udp_flows(socket: &Path, uplink: Option<&str>, dry_run: bool, json: bool) -> Result<()> {
-    if let Some(u) = uplink
-        && !crate::config::valid_uplink_name(u)
-    {
-        bail!("{u:?} is not an uplink name");
-    }
     let body = serde_json::json!({"uplink": uplink, "dry_run": dry_run}).to_string();
     // FR-API-4: the daemon may wait up to RESET_WAIT for the outcome.
-    let (status, v) = post(
-        socket,
-        "/v1/udp-flows/reset",
-        Some(body),
-        api::RESET_WAIT + api::DEADLINE,
-    )
-    .await
-    .with_context(|| socket.display().to_string())?;
-    if status != StatusCode::OK {
-        bail!(
-            "reset-udp-flows: {}: {}",
-            v["error"]["code"].as_str().unwrap_or(status.as_str()),
-            error_text(&v)
-        );
+    let wait = api::RESET_WAIT + api::DEADLINE;
+    let r = command(socket, Method::POST, "/v1/udp-flows/reset", Some(body), wait, json).await?;
+    let v = &r.value;
+    if r.status != StatusCode::OK {
+        return Err(r.refused("reset-udp-flows"));
     }
     let n = |c: &serde_json::Value, k: &str| c[k].as_u64().unwrap_or(0);
-    if json {
-        crate::say!("{v}");
-    } else {
+    if !json {
         for u in v["uplinks"].as_array().into_iter().flatten() {
             let (name, c) = (u["uplink"].as_str().unwrap_or("?"), &u["counts"]);
             if dry_run {
@@ -759,6 +758,10 @@ pub async fn reset_udp_flows(socket: &Path, uplink: Option<&str>, dry_run: bool,
             n(c, "refused")
         );
     }
+    // A5: the counts so far of a reset that could not complete.
+    if let Some(why) = v["stopped"].as_str() {
+        bail!("reset-udp-flows: stopped before it completed: {why}");
+    }
     if n(c, "failed") > 0 {
         bail!(
             "reset-udp-flows: {} flows could not be ended (see the daemon's log)",
@@ -779,31 +782,26 @@ pub async fn forget(
     config: &Path,
     lock: &Path,
 ) -> Result<()> {
-    let fail = |what: &str, text: &str| anyhow::anyhow!("forget {} {name}: {what}: {text}", kind.word());
+    let what = format!("forget {} {name}", kind.word());
     let body = serde_json::json!({"kind": kind, "name": name}).to_string();
-    let answer = match post(socket, "/v1/forget", Some(body), api::DEADLINE).await {
-        Ok((status, v)) => {
-            if status != StatusCode::OK {
-                return Err(fail(
-                    v["error"]["code"].as_str().unwrap_or(status.as_str()),
-                    error_text(&v),
-                ));
-            }
-            v
-        }
+    let answer = match call(socket, Method::POST, "/v1/forget", Some(body), api::DEADLINE, json).await {
+        Ok(r) if r.status != StatusCode::OK => return Err(r.refused(&what)),
+        Ok(r) => r.value,
         Err(client::Error::Connect(e))
             if matches!(
                 e.kind(),
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
             ) =>
         {
-            serde_json::to_value(forget_offline(config, kind, name, lock).await?)?
+            let answer = forget_offline(config, kind, name, lock).await?;
+            if json {
+                crate::say!("{}", String::from_utf8_lossy(&answer.to_json()));
+            }
+            serde_json::to_value(answer)?
         }
         Err(e) => return Err(anyhow::anyhow!("{}: {e} (not retried offline)", socket.display())),
     };
-    if json {
-        crate::say!("{answer}");
-    } else if answer["result"] == "released" {
+    if !json && answer["result"] == "released" {
         crate::say!(
             "{} {name:?} forgotten; number {} can be reused",
             kind.word(),
@@ -813,11 +811,20 @@ pub async fn forget(
             crate::say!("its conntrack label bit was cleared on {n} connections");
         }
     }
+    // FR-MARK-4: sockets still carrying a forgotten group's value keep it
+    // until they close.
+    if answer["sockets_left"] == true {
+        eprintln!(
+            "polywan forget: warning: sockets still carry group {name:?}'s number {}: they keep it until they close, and a group that takes the number next would claim their traffic; restart the programs that hold them",
+            answer["number"]
+        );
+    }
     if answer["result"] != "released" {
-        return Err(fail(
+        bail!(
+            "{what}: {}: {}",
             answer["result"].as_str().unwrap_or("unknown"),
-            answer["reason"].as_str().unwrap_or(""),
-        ));
+            answer["reason"].as_str().unwrap_or("")
+        );
     }
     Ok(())
 }
@@ -860,18 +867,33 @@ async fn forget_offline(
             }
         }
     }
+    // FR-MARK-4: a released group's sockets.
+    if let (crate::config::BindingKind::Group, crate::doc::ForgetResult::Released, Some(n)) = (
+        kind,
+        answer.result,
+        u8::try_from(answer.number).ok().and_then(crate::model::Number::new),
+    ) {
+        answer.sockets_left =
+            crate::sockets::carrying(cfg.routing.fwmark_mask, crate::model::FieldValue::group(n)).await;
+    }
     Ok(answer)
 }
 
-/// Prints a test's reports; an error if a channel did not succeed or none
-/// is configured (FR-MAIL-4).
-pub fn print_reports(reports: &[crate::notifytest::Report]) -> Result<()> {
+/// Prints a test's reports unless `quiet`; an error if a channel did not
+/// succeed or none is configured (FR-MAIL-4).
+pub fn print_reports(reports: &[crate::notifytest::Report], quiet: bool) -> Result<()> {
     use crate::notifytest::Outcome;
     if reports.is_empty() {
         bail!("no notification channel is configured");
     }
     let mut failed = 0;
     for r in reports {
+        if r.outcome != Outcome::Succeeded {
+            failed += 1;
+        }
+        if quiet {
+            continue;
+        }
         let name = match &r.program {
             Some(p) => format!("{} {p}", r.channel),
             None => r.channel.clone(),
@@ -901,9 +923,6 @@ pub fn print_reports(reports: &[crate::notifytest::Report]) -> Result<()> {
         if r.stderr_truncated {
             crate::say!("  stderr: [truncated]");
         }
-        if r.outcome != Outcome::Succeeded {
-            failed += 1;
-        }
     }
     if failed > 0 {
         bail!("{failed} of {} channels failed", reports.len());
@@ -917,16 +936,14 @@ pub fn print_reports(reports: &[crate::notifytest::Report]) -> Result<()> {
 const NOTIFY_TEST_WAIT: Duration = Duration::from_secs(3600);
 
 /// `notify-test` (FR-MAIL-4), through the control socket.
-pub async fn notify_test(socket: &Path) -> Result<()> {
-    let (status, v) = post(socket, "/v1/notify-test", None, NOTIFY_TEST_WAIT)
-        .await
-        .with_context(|| socket.display().to_string())?;
-    if status != StatusCode::OK {
-        bail!("notify-test: {status}: {}", error_text(&v));
+pub async fn notify_test(socket: &Path, json: bool) -> Result<()> {
+    let r = command(socket, Method::POST, "/v1/notify-test", None, NOTIFY_TEST_WAIT, json).await?;
+    if r.status != StatusCode::OK {
+        return Err(r.refused("notify-test"));
     }
     let reports: Vec<crate::notifytest::Report> =
-        serde_json::from_value(v["channels"].clone()).context("the response has no channel reports")?;
-    print_reports(&reports)
+        serde_json::from_value(r.value["channels"].clone()).context("the response has no channel reports")?;
+    print_reports(&reports, json)
 }
 
 /// `notify-test --offline` (FR-MAIL-4): as root, with trusted executables
@@ -955,25 +972,16 @@ pub async fn notify_test_offline(path: &Path, lock: &Path) -> Result<()> {
     let reports = crate::notifytest::run(&cfg.notify, &channels)
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    print_reports(&reports)
+    print_reports(&reports, false)
 }
 
 /// `polywan attach NAME --pid PID` (FR-GRP-3): one request, no retries.
 pub async fn attach_launcher(socket: &Path, name: &str, pid: u32, json: bool) -> Result<()> {
     use crate::groups::handshake::{Outcome, Reading, read};
     let body = serde_json::json!({"launcher": name, "pid": pid}).to_string();
-    let (status, v) = post(
-        socket,
-        "/v1/attach",
-        Some(body),
-        crate::groups::handshake::REQUEST_TIMEOUT,
-    )
-    .await
-    .with_context(|| socket.display().to_string())?;
-    if json {
-        crate::say!("{v}");
-    }
-    match read(status, &v) {
+    let timeout = crate::groups::handshake::REQUEST_TIMEOUT;
+    let r = command(socket, Method::POST, "/v1/attach", Some(body), timeout, json).await?;
+    match read(r.status, &r.value) {
         Reading::Outcome(Outcome::Attached) => Ok(()),
         Reading::Outcome(Outcome::AttachedUnrecorded) => {
             eprintln!(

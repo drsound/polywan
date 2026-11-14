@@ -113,19 +113,25 @@ fn main() -> ExitCode {
             Command::NotifyTest {
                 socket,
                 offline,
+                json,
                 config,
             } => {
                 if offline {
                     polywan::cli::notify_test_offline(&config, &cli.lock).await
                 } else {
-                    polywan::cli::notify_test(&socket).await
+                    polywan::cli::notify_test(&socket, json).await
                 }
             }
-            Command::Status { json, socket } => polywan::cli::status(&socket, json).await,
+            Command::Status { json, details, socket } => polywan::cli::status(&socket, json, details).await,
             Command::Interfaces { json, config } => polywan::interfaces::run(&config, json).await,
             Command::Applications { json, socket } => polywan::groups::applications::run(&socket, json).await,
-            Command::Drain { name, force, socket } => polywan::cli::drain(&socket, &name, true, force).await,
-            Command::Undrain { name, socket } => polywan::cli::drain(&socket, &name, false, false).await,
+            Command::Drain {
+                name,
+                force,
+                json,
+                socket,
+            } => polywan::cli::drain(&socket, &name, true, force, json).await,
+            Command::Undrain { name, json, socket } => polywan::cli::drain(&socket, &name, false, false, json).await,
             Command::PortalLogin {
                 uplink,
                 length,

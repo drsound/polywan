@@ -377,10 +377,11 @@ impl Ring {
             }
             // At least one event, whatever its size, so that a client
             // always advances.
-            if events.len() >= limit.min(RING_EVENTS) || (!events.is_empty() && bytes + json.len() > max_bytes) {
+            // Each event with its separator in the array.
+            if events.len() >= limit.min(RING_EVENTS) || (!events.is_empty() && bytes + json.len() + 1 > max_bytes) {
                 break;
             }
-            bytes += json.len();
+            bytes += json.len() + 1;
             events.push(json.clone());
         }
         EventsPage {

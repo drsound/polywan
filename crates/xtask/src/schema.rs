@@ -387,6 +387,16 @@ mod tests {
                 number: 3,
                 reason: None,
                 cleared: Some(12),
+                sockets_left: None,
+            }),
+            doc(&ForgetAnswer {
+                result: ForgetResult::Released,
+                kind: polywan::config::BindingKind::Group,
+                name: "launcher:browser".into(),
+                number: 2,
+                reason: None,
+                cleared: None,
+                sockets_left: Some(true),
             }),
             doc(&ForgetAnswer {
                 result: ForgetResult::Incomplete,
@@ -395,6 +405,7 @@ mod tests {
                 number: 3,
                 reason: Some("the label clear is pending".into()),
                 cleared: None,
+                sockets_left: None,
             }),
             doc(&ResetAnswer {
                 dry_run: true,
@@ -418,6 +429,26 @@ mod tests {
                     }]),
                     not_listed: Some(2),
                 }],
+                stopped: None,
+            }),
+            doc(&ResetAnswer {
+                dry_run: false,
+                counts: polywan::doc::event::ResetCounts {
+                    selected: 40,
+                    deleted: 25,
+                    ..Default::default()
+                },
+                uplinks: vec![UplinkResetAnswer {
+                    uplink: "fiber".into(),
+                    counts: polywan::doc::event::ResetCounts {
+                        selected: 40,
+                        deleted: 25,
+                        ..Default::default()
+                    },
+                    candidates: None,
+                    not_listed: None,
+                }],
+                stopped: Some("conntrack: No buffer space available (os error 105)".into()),
             }),
             doc(&LaunchAnswer {
                 result: LaunchResult::Unattached,

@@ -31,6 +31,7 @@ use crate::netlink::msg::{self, ObservedAddress, ObservedLink, ObservedRoute};
 
 /// One interface.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Interface {
     pub name: String,
     pub index: u32,
@@ -67,6 +68,7 @@ pub struct Interface {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct DefaultRoute {
     pub family: Family,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -76,6 +78,7 @@ pub struct DefaultRoute {
 
 /// The listing.
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Listing {
     pub interfaces: Vec<Interface>,
     /// Whether the configuration was read (the roles shown), or why not.
@@ -83,6 +86,7 @@ pub struct Listing {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case", tag = "state", content = "reason")]
 pub enum ConfigRead {
     Read,
@@ -321,7 +325,7 @@ pub async fn run(config: &Path, json: bool) -> Result<()> {
         config: state,
     };
     if json {
-        crate::say!("{}", serde_json::to_string(&l)?);
+        crate::say!("{}", String::from_utf8_lossy(&crate::doc::Document::to_json(&l)));
     } else {
         crate::cli::write_stdout(format_args!("{}", text(&l)), false);
     }

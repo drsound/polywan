@@ -96,9 +96,13 @@ pub enum Command {
     RemoveOffload,
     /// Show the daemon's status (through the status socket by default).
     Status {
-        /// Print the raw JSON of GET /v1/status.
+        /// Print the status document of GET /v1/status as it is.
         #[arg(long)]
         json: bool,
+        /// Add each finding's detail and the other sections (bindings,
+        /// offload, UDP recovery, incidents).
+        #[arg(long, conflicts_with = "json")]
+        details: bool,
         /// The API socket to use: the status socket by default, the control
         /// socket when the status socket is disabled.
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_STATUS_SOCKET)]
@@ -122,11 +126,14 @@ pub enum Command {
     /// control socket).
     Drain {
         /// The uplink's name.
-        #[arg(value_name = "NAME")]
+        #[arg(value_name = "NAME", value_parser = uplink_name)]
         name: String,
         /// Drain even the last candidate of a family.
         #[arg(long)]
         force: bool,
+        /// Print the answer as one JSON object.
+        #[arg(long)]
+        json: bool,
         /// The control socket.
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_API_SOCKET)]
         socket: PathBuf,
@@ -136,7 +143,7 @@ pub enum Command {
     /// the control socket).
     PortalLogin {
         /// The uplink's name.
-        #[arg(value_name = "UPLINK")]
+        #[arg(value_name = "UPLINK", value_parser = uplink_name)]
         uplink: String,
         /// How long the window lasts, from 10s to 30m (default 5m); a
         /// window already open on the uplink is extended, never shortened.
@@ -155,8 +162,11 @@ pub enum Command {
     /// Undrain an uplink.
     Undrain {
         /// The uplink's name.
-        #[arg(value_name = "NAME")]
+        #[arg(value_name = "NAME", value_parser = uplink_name)]
         name: String,
+        /// Print the answer as one JSON object.
+        #[arg(long)]
+        json: bool,
         /// The control socket.
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_API_SOCKET)]
         socket: PathBuf,
@@ -168,7 +178,7 @@ pub enum Command {
         socket: PathBuf,
         /// Reload only if the file's SHA-256 digest is still HEX (the
         /// digest that check-config printed for the file this program wrote).
-        #[arg(long, value_name = "HEX")]
+        #[arg(long, value_name = "HEX", value_parser = digest)]
         if_digest: Option<String>,
         /// Print the result as one JSON object.
         #[arg(long)]
@@ -183,6 +193,9 @@ pub enum Command {
         /// Test locally while the daemon is stopped (holds the instance lock).
         #[arg(long)]
         offline: bool,
+        /// Print the answer as one JSON object.
+        #[arg(long, conflicts_with = "offline")]
+        json: bool,
         /// The configuration file (with --offline).
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH, requires = "offline")]
         config: PathBuf,
@@ -193,7 +206,7 @@ pub enum Command {
     ResetUdpFlows {
         /// Only this uplink's flows; without it, every uplink's, and those
         /// of removed uplinks not forgotten yet.
-        #[arg(value_name = "UPLINK")]
+        #[arg(value_name = "UPLINK", value_parser = uplink_name)]
         uplink: Option<String>,
         /// List the flows that would be reset, change nothing.
         #[arg(long)]
@@ -295,4 +308,22 @@ fn binding_kind() -> impl clap::builder::TypedValueParser<Value = config::Bindin
     use clap::builder::TypedValueParser;
     clap::builder::PossibleValuesParser::new(config::BindingKind::ALL.map(config::BindingKind::word))
         .map(|w| config::BindingKind::from_word(&w).expect("one of the listed words"))
+}
+
+/// An uplink's name, checked before any request: a usage error (exit 2).
+fn uplink_name(s: &str) -> Result<String, String> {
+    if config::valid_uplink_name(s) {
+        Ok(s.to_owned())
+    } else {
+        Err("not an uplink name (1 to 32 lowercase letters, digits, '_' or '-')".to_owned())
+    }
+}
+
+/// `--if-digest`: a SHA-256 digest, 64 hexadecimal digits (FR-CFG-9).
+fn digest(s: &str) -> Result<String, String> {
+    if s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()) {
+        Ok(s.to_ascii_lowercase())
+    } else {
+        Err("not a SHA-256 digest (64 hexadecimal digits)".to_owned())
+    }
 }
