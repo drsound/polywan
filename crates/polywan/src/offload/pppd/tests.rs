@@ -369,7 +369,7 @@ fn processes_are_found_through_pid_and_link_files() {
     assert_eq!((start, argv.len(), uid), (12_340, 3, 0));
     assert_eq!(pppd_process(&paths, 42), Process::Other);
     assert_eq!(pppd_process(&paths, 43), Process::Other, "a name with parentheses");
-    assert_eq!(pppd_process(&paths, 45), Process::Other, "no process");
+    assert_eq!(pppd_process(&paths, 45), Process::Gone, "no process: a stale file");
     assert_eq!(pppd_process(&paths, 46), Process::Foreign);
     std::fs::remove_dir_all(&root).unwrap();
 }

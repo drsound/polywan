@@ -688,14 +688,21 @@ enum Process {
     /// A process of another network namespace, whose PPP device of the
     /// same name is another device: no candidate (Codex PK11B-T96).
     Foreign,
-    /// Another program, a process that ended, or one that cannot be read.
+    /// No such process: a file left by a pppd that ended without removing
+    /// it (killed), no candidate, since a PPP device ends with the pppd
+    /// that created it (package 17b: two such files naming ppp0 left every
+    /// later ppp0 unidentified).
+    Gone,
+    /// Another program, or a process that cannot be read.
     Other,
 }
 
 /// What the process `pid` is ([`Process`]).
 fn pppd_process(paths: &Paths, pid: u32) -> Process {
-    let Ok(dir) = File::open(paths.proc.join(pid.to_string())) else {
-        return Process::Other;
+    let dir = match File::open(paths.proc.join(pid.to_string())) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Process::Gone,
+        Err(_) => return Process::Other,
     };
     // Each network namespace has its own `/proc/…/net` entries, so the
     // inode of `net/dev` tells the namespace apart; `ns/net` would need
@@ -799,7 +806,8 @@ fn user_options(uid: u32) -> Option<Source> {
 /// written; its options as pppd read them, no file changed since it
 /// started, naming this device (its `ifname`, `unit` or `linkname` when
 /// set). Every candidate process of PolyWAN's network namespace must
-/// agree; one of another namespace is not a candidate.
+/// agree; one of another namespace, or one that no longer exists, is not a
+/// candidate.
 pub fn read(paths: &Paths, name: &str, ether: &dyn Fn(&str) -> bool, clock: &Clock) -> Finding {
     let tty = |w: &str| {
         use std::os::unix::fs::FileTypeExt as _;
@@ -823,7 +831,7 @@ pub fn read(paths: &Paths, name: &str, ether: &dyn Fn(&str) -> bool, clock: &Clo
                 Process::Pppd(start, argv, uid) => {
                     identified(&env, name, (start, &argv, &|| user_options(uid)), written, link, clock)
                 }
-                Process::Foreign => return None,
+                Process::Foreign | Process::Gone => return None,
                 Process::Other => Finding::Unknown,
             };
             Some((f, weak))
