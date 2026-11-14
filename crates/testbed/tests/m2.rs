@@ -304,7 +304,17 @@ fn fr_disc_5_lifetime_refreshed_without_a_notification() -> Result<()> {
     // 3 s, are not.
     drop_ra_default_routes(&t, "wana")?;
     let stop = AtomicBool::new(false);
+    // The refresher stops however the case ends: a panic below would
+    // otherwise leave the scope waiting for it for ever (the gate of
+    // 2026-11-14 hung 3.5 h on min on this case).
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
     std::thread::scope(|s| -> Result<()> {
+        let _stop = Stop(&stop);
         let refresher = s.spawn(|| -> Result<()> {
             let mut last: Option<Instant> = None;
             while !stop.load(Ordering::Relaxed) {
@@ -318,7 +328,11 @@ fn fr_disc_5_lifetime_refreshed_without_a_notification() -> Result<()> {
         });
         let watched = (|| -> Result<()> {
             wait_members(&t, Family::V6, &["wana", "wanb"], Duration::from_secs(10))?;
-            assert!(ra_expiry(&t, "wana")?.is_some_and(|s| s <= 6));
+            let expiry = ra_expiry(&t, "wana")?;
+            anyhow::ensure!(
+                expiry.is_some_and(|s| s <= 6),
+                "A's default route not the refreshed one: expires in {expiry:?} s"
+            );
             let cursor = f.latest_event()?;
             // 15 s cross four expiries of 6 s.
             let start = Instant::now();

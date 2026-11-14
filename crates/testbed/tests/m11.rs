@@ -1234,18 +1234,30 @@ fn test_user() -> Result<(u32, u32)> {
 }
 
 /// The cases sharing the test user's manager run one at a time: a case's
-/// stop of the manager would end the other's scopes.
+/// stop of the manager would end the other's scopes. In this process by
+/// the mutex, across processes (the suite runs the fwmark masks in
+/// parallel) by a file lock on the host.
 static USER_MANAGER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The test user's manager, started for the case and stopped after it,
-/// held by one case at a time.
-struct UserManager(u32, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+/// held by one case at a time, of every process on the host.
+struct UserManager(
+    u32,
+    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+    #[allow(dead_code)] fs::File,
+);
 
 impl UserManager {
     fn start(uid: u32) -> Result<UserManager> {
         let guard = USER_MANAGER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(format!("/run/polywan-testbed-user-{uid}.lock"))?;
+        lock.lock()?;
         testbed::netns::host("systemctl", ["start", &format!("user@{uid}.service")])?;
-        Ok(UserManager(uid, guard))
+        Ok(UserManager(uid, guard, lock))
     }
 }
 
