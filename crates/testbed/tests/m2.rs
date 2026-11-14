@@ -600,20 +600,20 @@ fn as49_nexthop_objects_and_groups() -> Result<()> {
     t.wait_for("no IPv6 path ready", Duration::from_secs(3), || {
         Ok(path_route(&t, Family::V6, 1001)?.is_empty() && path_route(&t, Family::V6, 1002)?.is_empty())
     })?;
-    f.wait_log(
-        &t,
-        "use a nexthop group, which PolyWAN does not use",
-        2,
-        Duration::from_secs(2),
-    )?;
-    assert_eq!(
-        f.log()
-            .matches("use a nexthop group, which PolyWAN does not use")
-            .count(),
-        2,
-        "{}",
-        f.log()
-    );
+    // One finding per path, logged with its lifecycle event (FR-API-7).
+    let group = "default routes use a nexthop group: the path is not ready";
+    f.wait_log(&t, group, 2, Duration::from_secs(2))?;
+    assert_eq!(f.log().matches(group).count(), 2, "{}", f.log());
+    let s = f.status()?;
+    for path in ["a/ipv6", "b/ipv6"] {
+        assert!(
+            s["findings"]["entries"].as_array().into_iter().flatten().any(|x| x["code"]
+                == ::polywan::doc::Code::GatewayNexthopGroup.as_str()
+                && x["object"]["name"] == path),
+            "{path}: {:#}",
+            s["findings"]
+        );
+    }
     assert_eq!(balancing_members(&t, Family::V4)?, ["wana", "wanb"], "IPv4 unaffected");
     Ok(())
 }
@@ -647,25 +647,27 @@ fn fr_sys_3_router_advertisement_warnings() -> Result<()> {
     // Read before the delay has passed since the start, the log cannot
     // hold the warning yet.
     if started.elapsed() < delay {
-        assert!(
-            !log.contains("no IPv6 default route discovered"),
-            "not before {delay:?}"
-        );
+        assert!(!log.contains("ipv6_gateway_missing detected"), "not before {delay:?}");
     }
+    // The finding, logged with its lifecycle event (FR-API-7).
     f.wait_log(
         &t,
-        "no IPv6 default route discovered on wanb",
+        "ipv6_gateway_missing detected: uplink b has no IPv6 default route on wanb",
         1,
         delay + Duration::from_secs(10),
     )?;
     assert!(started.elapsed() >= delay, "not before {delay:?}: {}", f.log());
+    let s = f.status()?;
+    let detail = finding(&s, ::polywan::doc::Code::Ipv6GatewayMissing)
+        .and_then(|x| x["detail"].as_str())
+        .unwrap_or_default()
+        .to_owned();
     assert!(
-        f.log().contains("accept_ra = 0: the kernel does not process"),
-        "{}",
-        f.log()
+        detail.contains("accept_ra = 0: the kernel does not process"),
+        "{detail}"
     );
     assert_eq!(
-        f.log().matches("no IPv6 default route discovered").count(),
+        f.log().matches("ipv6_gateway_missing detected").count(),
         1,
         "once, and not for A: {}",
         f.log()

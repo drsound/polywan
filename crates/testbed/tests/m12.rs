@@ -999,8 +999,12 @@ fn as92_startup_and_check_config_codes() -> Result<()> {
         .args(["-u", "systemd-network"])
         .output()?;
     anyhow::ensure!(account.status.success(), "the account systemd-network is needed");
+    // A copy of the shell under networkd's name (the kernel names a
+    // process after its file, cut to 15 bytes), kept running by a command
+    // after `sleep` so that it does not replace itself; not `sleep` itself,
+    // a multi-call binary on Ubuntu (uutils) that dispatches by its name.
     let program = t.exec_dir()?.join("systemd-networkd");
-    std::fs::copy("/bin/sleep", &program)?;
+    std::fs::copy("/bin/sh", &program)?;
     let mut networkd = r.spawn(
         "setpriv",
         [
@@ -1008,12 +1012,15 @@ fn as92_startup_and_check_config_codes() -> Result<()> {
             "--regid=systemd-network",
             "--clear-groups",
             &program.display().to_string(),
-            "300",
+            "-c",
+            "sleep 300; :",
         ],
         &t.dir().join("networkd.log"),
     )?;
+    // The process of this run (the host may run networkd too).
+    let comm = format!("/proc/{}/comm", networkd.id());
     t.wait_for("the networkd process", Duration::from_secs(5), || {
-        Ok(r.sh("pgrep -x systemd-network").is_ok())
+        Ok(std::fs::read_to_string(&comm).is_ok_and(|c| c.trim() == "systemd-network"))
     })?;
     let (ok, answer) = checked(&f)?;
     assert!(!ok, "{answer:#}");
