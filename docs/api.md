@@ -618,6 +618,10 @@ Query parameters, all optional:
       "old": "up",
       "new": "down",
       "reason": "probe_failed",
+      "link": {
+        "old": { "ready": true, "carrier": true, "ifindex": 4 },
+        "new": { "ready": true, "carrier": true, "ifindex": 4 }
+      },
       "message": "uplink fwa5g ipv6: up -> down (probe_failed)"
     }
   ]
@@ -656,7 +660,7 @@ Event fields: `seq` (increasing within a run), `instance`, `time` (RFC 3339, UTC
 | `udp_flows_reset` | uplink, or daemon without UPLINK | `counts` (`selected`, `deleted`, `ended`, `refused`, `excluded`, `failed`) | a reset ended (not a dry run) |
 | `outage_started` | daemon | `start` | no path of any uplink is `up` any more, or none is at startup (an [outage](email.md#outages)) |
 | `outage_ended` | daemon | `start`, `end`, `duration_seconds`, `paths` (each `uplink` and `family`: the paths whose passed probes ended it) | a line is `up` again and passed its probes |
-| `detection_changed` | the object | `old`, `new` (`active`, `ended`), `code`, `related`, `changes` | a detection of other software's rules, routes, marks or sockets appeared or ended (damped, below) |
+| `detection_changed` | the object | `old`, `new` (each `{"state": "active" or "ended", "severity": ...}`; an ended detection keeps its severity; `old` absent at the first appearance), `code`, `related`, `changes` | a detection of other software's rules, routes, marks or sockets appeared or ended (damped, below) |
 | `offload_changed` | offload | `old`, `new` (the `state`, `active`, `suspended`, `inactive` or `removal_failed`, with its `reasons`: each `code` and, when it concerns one, its `interface`; or the inactive state's `reason`), `changes` | [flow offload](how-it-works.md#flow-offload) changed state or reasons (damped, below) |
 
 `detection_changed` and `offload_changed` follow conditions that other programs can switch on and off many times a second (a firewall manager reloading its rules, a route coming and going), so they are **damped**: the first change of an object is reported at once; the changes that follow within 10 seconds of the object's last event are collected and reported together when those 10 seconds have passed, as one event whose `old` is the state reported before, `new` the current state and `changes` the number of changes it sums up. An object is offload as a whole, or one finding (its code and the object it concerns). So there is at most one event per object every 10 seconds, the current state is reported within 10 seconds, and a condition that went away and came back within that time is still reported (`old` equal to `new`, `changes` 2 or more). The log, the event history, email and hooks all receive the same damped events; `polywan status` always shows the current state at once. Neither type is in email's default selection.

@@ -149,7 +149,6 @@ impl Portal {
             }
         };
         let end = wall(self.next_deadline().unwrap_or(end_ms), now_ms);
-        tracing::info!(uplink, %end, previous = ?previous, "portal-login window {verb}");
         Ok(NewEvent::new(
             EventBody::PortalLoginStarted {
                 reason: Some(reason),
@@ -164,11 +163,10 @@ impl Portal {
     /// Ends the window, if one is open, with `reason`: its event.
     pub fn end(&mut self, reason: PortalEndReason) -> Option<NewEvent> {
         let w = self.open.take()?;
-        tracing::info!(uplink = %w.uplink, reason = reason.as_str(), "portal-login window ended");
         Some(
             NewEvent::new(
                 EventBody::PortalLoginEnded { reason: Some(reason) },
-                format!("portal-login window on {} ended ({})", w.uplink, reason.as_str()),
+                format!("portal-login window ended on {} ({})", w.uplink, reason.as_str()),
             )
             .uplink(&w.uplink),
         )

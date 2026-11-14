@@ -15,6 +15,7 @@ use serde::Serialize;
 
 use crate::config::Resolved;
 use crate::detect::Detection;
+use crate::doc::event::VpnDefaultChange;
 use crate::doc::{Code, Object, ObjectKind, VpnDefaultState};
 use crate::events::{EventBody, FindingChange, NewEvent};
 use crate::identify::Identification;
@@ -575,6 +576,10 @@ impl Tracker {
                     EventBody::VpnDefaultChanged {
                         old: old.map(|o| o.published.state),
                         new: Some(o.published.state),
+                        vpn_default: VpnDefaultChange {
+                            old: old.map(|o| o.published.clone()),
+                            new: Some(o.published.clone()),
+                        },
                     },
                     event_message(f, &o.published),
                 )
@@ -604,6 +609,10 @@ impl Tracker {
                         EventBody::VpnDefaultChanged {
                             old: Some(old.published.state),
                             new: None,
+                            vpn_default: VpnDefaultChange {
+                                old: Some(old.published.clone()),
+                                new: None,
+                            },
                         },
                         format!("{} VPN default: no longer managed", f.title()),
                     )

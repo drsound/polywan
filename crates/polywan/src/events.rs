@@ -208,6 +208,22 @@ impl Bus {
     }
 
     pub fn emit(&mut self, new: NewEvent) -> Arc<Event> {
+        // FR-EV-1: the object kinds of its type (an empty list: any); the
+        // test builds stop at a mismatch.
+        let kinds = new.body.event_type().objects();
+        if !kinds.is_empty() && !kinds.contains(&new.object.kind) {
+            tracing::error!(
+                "internal: a {} event names a {} object",
+                new.body.type_str(),
+                new.object.kind.as_str()
+            );
+            debug_assert!(
+                false,
+                "{} with a {} object",
+                new.body.type_str(),
+                new.object.kind.as_str()
+            );
+        }
         self.seq += 1;
         let event = Arc::new(Event {
             seq: self.seq,
@@ -488,6 +504,8 @@ mod tests {
                     old: HealthState::Up,
                     new: HealthState::Down,
                     reason: TransitionReason::CarrierLost,
+                    link: crate::doc::event::LinkChange::default(),
+                    failure: None,
                 },
                 "uplink a ipv4: up -> down (carrier_lost)",
             )
@@ -509,7 +527,13 @@ mod tests {
         assert!(json.get("test").is_none());
         // The notifier's queue holds one event: the second is dropped and
         // counted, routing never waits.
-        bus.emit(NewEvent::new(EventBody::daemon_stopping(), "stopping"));
+        bus.emit(NewEvent::new(
+            EventBody::DaemonStopping {
+                signal: "TERM".into(),
+                on_shutdown: crate::doc::OnShutdown::Keep,
+            },
+            "stopping",
+        ));
         assert_eq!(bus.dropped(), [("email", 1)]);
         assert_eq!(rx.try_recv().unwrap().seq, 1);
         assert_eq!(*bus.subscribe().borrow(), 2);
@@ -520,7 +544,13 @@ mod tests {
         let mut bus = Bus::new("abc".into());
         let mut rx = bus.add_notifier("email", 10, 400);
         bus.select("email", Some(vec!["daemon_started".into()]));
-        bus.emit(NewEvent::new(EventBody::config_reloaded(), "not selected"));
+        bus.emit(NewEvent::new(
+            EventBody::ReloadFailed {
+                digest: None,
+                codes: Vec::new(),
+            },
+            "not selected",
+        ));
         bus.emit(NewEvent::new(EventBody::daemon_started(), "x".repeat(100)));
         // Selected, but beyond the 400 bytes with the first one: dropped.
         bus.emit(NewEvent::new(EventBody::daemon_started(), "x".repeat(200)));
@@ -531,7 +561,13 @@ mod tests {
         bus.emit(NewEvent::new(EventBody::daemon_started(), "x".repeat(200)));
         assert_eq!(rx.try_recv().unwrap().seq, 4);
         bus.select("email", None);
-        bus.emit(NewEvent::new(EventBody::config_reloaded(), "every type"));
+        bus.emit(NewEvent::new(
+            EventBody::ReloadFailed {
+                digest: None,
+                codes: Vec::new(),
+            },
+            "every type",
+        ));
         assert_eq!(rx.try_recv().unwrap().seq, 5);
     }
 

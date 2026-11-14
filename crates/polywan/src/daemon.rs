@@ -22,7 +22,7 @@ use crate::config::{self, Diagnostic, FirewallMode, OnShutdown, Resolved};
 use crate::detect;
 use crate::discover::{self, Discovered};
 use crate::doc::answer::{DrainAnswer, FailedStep, ForgetAnswer, ReloadAnswer, StrategyWithoutCandidates};
-use crate::doc::event::ResetCounts;
+use crate::doc::event::{AddressesChange, LinkChange, LinkState, ReloadChanges, ReloadStep, ResetCounts, RouteFailure};
 use crate::doc::finding::logged;
 use crate::doc::{
     Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Feature, Finding, ForgetResult, HealthState, Object,
@@ -129,6 +129,21 @@ struct PathRuntime {
     hold_returned: bool,
     /// The diagnostic batch of the current `down` episode (FR-PROBE-6).
     batch: crate::batch::Batch,
+    /// The link state last reported (`path_link_changed`, FR-DISC-5).
+    link: Option<LinkState>,
+    /// The values last observed, which address and gateway events compare
+    /// (E8): kept while the path is not ready.
+    observed: Observed,
+}
+
+/// A path's observed source and gateway (`None` until first observed on a
+/// ready path; the gateway's inner `None` is device-only) and its local
+/// addresses.
+#[derive(Clone, Debug, Default)]
+struct Observed {
+    source: Option<std::net::IpAddr>,
+    gateway: Option<Option<std::net::IpAddr>>,
+    locals: Option<BTreeSet<std::net::IpAddr>>,
 }
 
 impl PathRuntime {
@@ -155,6 +170,8 @@ impl PathRuntime {
             hold_reread: None,
             hold_returned: false,
             batch: crate::batch::Batch::default(),
+            link: None,
+            observed: Observed::default(),
             machine,
         }
     }
@@ -324,12 +341,23 @@ enum Removed {
     /// A route of a table.
     Route(Family, u32),
     Table,
-    Setting,
+    /// A sysctl, by its key.
+    Setting(String),
 }
 
 impl Removed {
     fn rule(r: &crate::netlink::msg::ObservedRule) -> Removed {
         Removed::Rule(r.family, r.priority, r.shape.clone())
+    }
+
+    /// The artifact `artifact_repaired` names (E7).
+    fn artifact(&self) -> String {
+        match self {
+            Removed::Rule(family, priority, _) => format!("{family} rule at priority {priority}"),
+            Removed::Route(family, table) => format!("{family} routes of table {table}"),
+            Removed::Table => format!("nftables table inet {}", nft::TABLE),
+            Removed::Setting(key) => sysctl::dotted(key),
+        }
     }
 }
 
@@ -521,6 +549,26 @@ impl Pending {
             }
         }
     }
+}
+
+/// A committed reload until its application completes (`config_reloaded`,
+/// FR-EV-1; design note 17 E1): for every reload, SIGHUP's included, with
+/// the reload's answer's rule (FR-API-3): `applied` once the applied
+/// generation includes it and the groups task confirmed the registered
+/// services' handshakes, `partial` at its first failed step. A reload
+/// committed meanwhile ends the wait: its application includes the earlier
+/// one's.
+struct ReloadApplication {
+    old: String,
+    new: String,
+    added: ReloadChanges,
+    removed: ReloadChanges,
+    handed_back: Vec<Family>,
+    /// The generation that includes it, set by the pass after the commit.
+    target: Option<u64>,
+    /// The groups task's check of the handshakes, awaited by its sequence.
+    handshakes: Option<u64>,
+    steps: Vec<ReloadStep>,
 }
 
 /// How long a command waits for its application before it answers that
@@ -734,12 +782,13 @@ impl NftFindings {
 }
 
 /// Replaces `old` with `new`, each lasting finding keeping its first time;
-/// logs the findings that appear and those that clear, except those whose
-/// lifecycle is `detection_changed`: [`crate::incident`] derives that
-/// event at publication and its log line logs them (FR-EV-4). Returns
-/// whether anything changed.
+/// logs the findings that appear and those that clear, except those with a
+/// lifecycle event, whose log line logs them (E9): [`crate::incident`]
+/// derives `detection_changed` at publication, the state events
+/// (`overlay_changed`, `vpn_default_changed`, `offload_changed`) carry
+/// their codes. Returns whether anything changed.
 fn replace_findings(old: &mut Vec<Finding>, new: Vec<Finding>) -> bool {
-    replace_logging(old, new, |f| !crate::incident::detection(f.code()))
+    replace_logging(old, new, |f| f.code().meta().lifecycle.is_none())
 }
 
 /// [`replace_findings`] logging the findings `log` selects: a damped
@@ -760,14 +809,29 @@ fn replace_logging(old: &mut Vec<Finding>, new: Vec<Finding>, log: impl Fn(&Find
     true
 }
 
-/// The log line of an emitted damped event (FR-EV-4): the log sees the
-/// events the ring and the notifiers see.
-fn log_damped(e: &NewEvent) {
-    let Some((old, new, changes)) = crate::damp::states(&e.body) else {
-        return;
-    };
+/// The log line of an emitted event (FR-EV-3, E9): one per event, the
+/// damped ones as damped (FR-EV-4), so that the log sees the events the
+/// ring and the notifiers see. `apply_failed` keeps its line where it fails,
+/// which also carries the error the event leaves out (FR-API-2).
+fn log_event(e: &NewEvent) {
+    use crate::doc::EventType as T;
     let kind = e.body.type_str();
     let object = e.object.label();
+    let Some((old, new, changes)) = crate::damp::states(&e.body) else {
+        let code = e.code.map(|c| c.as_str()).unwrap_or_default();
+        match e.body.event_type() {
+            T::ApplyFailed => {}
+            T::StatusDegraded
+            | T::ReloadFailed
+            | T::GroupAttachmentFailed
+            | T::LaunchNotFollowed
+            | T::OutageStarted => {
+                warn!(%object, code, "{kind}: {}", e.message)
+            }
+            _ => info!(%object, code, "{kind}: {}", e.message),
+        }
+        return;
+    };
     let code = e.code.map(|c| c.as_str()).unwrap_or_default();
     let raised =
         e.code.is_some() && new.as_ref().and_then(|v| v.get("state")).and_then(|v| v.as_str()) == Some("active");
@@ -990,9 +1054,9 @@ struct Daemon {
     status: watch::Sender<Arc<Status>>,
     status_dirty: bool,
     started: std::time::SystemTime,
-    /// Kinds of artifacts a third party removed, reported as repaired once
-    /// a pass leaves nothing to do (FR-COEX-3).
-    repairs: BTreeSet<RepairedKind>,
+    /// Artifacts a third party removed, by kind and name, each reported as
+    /// repaired once a pass leaves nothing to do (FR-COEX-3, E7).
+    repairs: BTreeSet<(RepairedKind, String)>,
     /// The totals of FR-MET-2, shared with the metrics' scrape.
     totals: Arc<Mutex<crate::metrics::Totals>>,
     /// The API listener manager; none in a dry run.
@@ -1110,7 +1174,7 @@ struct Daemon {
     /// Every selection's outcome per family (§4.4, FR-SEL-5).
     selected: BTreeMap<(Number, Family), select::Selected>,
     drained: BTreeSet<UplinkId>,
-    route_failed: BTreeMap<PathKey, String>,
+    route_failed: BTreeMap<PathKey, (String, RouteFailure)>,
     /// Offload's runtime (design note 11 D5 to D7): off, inactive and
     /// suspended are its states.
     offload: crate::offload::Runtime,
@@ -1242,6 +1306,8 @@ struct Daemon {
     conditions: Vec<Finding>,
     /// The last reload since the start (FR-API-6 `daemon`).
     last_reload: Option<status::LastReload>,
+    /// The committed reload whose application is awaited.
+    reload_applying: Option<ReloadApplication>,
     /// How the previous run ended, as `daemon_started` reports it.
     previous_run: status::PreviousRunStatus,
     /// The start, for the uptime.
@@ -1352,45 +1418,102 @@ fn state_name(s: health::State) -> &'static str {
     HealthState::from(s).as_str()
 }
 
-/// `path_state_changed` (FR-EV-1, FR-HEALTH-4).
-fn path_event(uplink: &str, family: Family, t: health::Transition) -> NewEvent {
+/// `path_state_changed` (FR-EV-1, FR-HEALTH-4), with the path's link state
+/// before and after and the failed route installation behind a
+/// `route_install_failed` readiness.
+fn path_event(
+    uplink: &str,
+    family: Family,
+    t: health::Transition,
+    link: LinkChange,
+    failure: Option<RouteFailure>,
+) -> NewEvent {
     let (from, to) = (state_name(t.from), state_name(t.to));
     NewEvent::new(
         EventBody::PathStateChanged {
             old: t.from.into(),
             new: t.to.into(),
             reason: t.reason.into(),
+            link,
+            failure,
         },
         format!("uplink {uplink} {family}: {from} -> {to} ({})", t.reason),
     )
     .path(uplink, family)
 }
 
-/// `path_address_changed` (the source) or `path_gateway_changed`.
-fn change_event(
-    gateway: bool,
+/// A link state as a log and message phrase.
+fn link_text(l: &LinkState) -> String {
+    let ready = match l.reason {
+        _ if l.ready => "ready".to_owned(),
+        Some(r) => format!("not ready ({})", r.as_str()),
+        None => "not ready".to_owned(),
+    };
+    let carrier = match l.carrier {
+        Some(true) => "carrier",
+        Some(false) => "no carrier",
+        None => "no device",
+    };
+    match l.ifindex {
+        Some(i) => format!("{ready}, {carrier}, ifindex {i}"),
+        None => format!("{ready}, {carrier}"),
+    }
+}
+
+/// `path_link_changed` (FR-EV-1, FR-DISC-5): without a health transition.
+fn link_event(uplink: &str, family: Family, old: LinkState, new: LinkState, failure: Option<RouteFailure>) -> NewEvent {
+    let message = format!("uplink {uplink} {family}: {} -> {}", link_text(&old), link_text(&new));
+    NewEvent::new(EventBody::PathLinkChanged { old, new, failure }, message).path(uplink, family)
+}
+
+/// `path_address_changed`: the source and the local addresses (E8: the
+/// source last observed on a ready path).
+fn address_event(
+    uplink: &str,
+    family: Family,
+    old: (Option<std::net::IpAddr>, &BTreeSet<std::net::IpAddr>),
+    new: (Option<std::net::IpAddr>, &BTreeSet<std::net::IpAddr>),
+) -> NewEvent {
+    let text = |a: Option<std::net::IpAddr>| a.map_or_else(|| "none".to_owned(), |a| a.to_string());
+    let list = |s: &BTreeSet<std::net::IpAddr>| s.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let mut message = format!("uplink {uplink} {family}: source {} -> {}", text(old.0), text(new.0));
+    if old.1 != new.1 {
+        message += &format!(
+            ", local addresses [{}] -> [{}]",
+            list(old.1).join(", "),
+            list(new.1).join(", ")
+        );
+    }
+    NewEvent::new(
+        EventBody::PathAddressChanged {
+            old: old.0.map(|a| a.to_string()),
+            new: new.0.map(|a| a.to_string()),
+            local_addresses: AddressesChange {
+                old: list(old.1),
+                new: list(new.1),
+            },
+        },
+        message,
+    )
+    .path(uplink, family)
+}
+
+/// `path_gateway_changed` (`null` for device-only).
+fn gateway_event(
     uplink: &str,
     family: Family,
     old: Option<std::net::IpAddr>,
     new: Option<std::net::IpAddr>,
 ) -> NewEvent {
-    let text = |a: Option<std::net::IpAddr>| a.map_or_else(|| "none".to_owned(), |a| a.to_string());
+    let text = |a: Option<std::net::IpAddr>| a.map_or_else(|| "device-only".to_owned(), |a| a.to_string());
     let value = |a: Option<std::net::IpAddr>| a.map(|a| a.to_string());
-    let (body, what) = if gateway {
-        let (old, new, reason) = (value(old), value(new), None);
-        (EventBody::PathGatewayChanged { old, new, reason }, "gateway")
-    } else {
-        (
-            EventBody::PathAddressChanged {
-                old: value(old),
-                new: value(new),
-            },
-            "source",
-        )
-    };
     NewEvent::new(
-        body,
-        format!("uplink {uplink} {family}: {what} {} -> {}", text(old), text(new)),
+        EventBody::PathGatewayChanged {
+            old: value(old),
+            new: value(new),
+            reason: None,
+        },
+        format!("uplink {uplink} {family}: gateway {} -> {}", text(old), text(new)),
     )
     .path(uplink, family)
 }
@@ -1571,27 +1694,34 @@ fn step_kind(kind: FailureKind) -> StepKind {
         FailureKind::Rule => StepKind::Rule,
         FailureKind::Nftables => StepKind::Nftables,
         FailureKind::Sysctl => StepKind::Sysctl,
+        FailureKind::Systemd => StepKind::Systemd,
     }
 }
 
 /// `apply_failed` (FR-REC-5): the operation, its kind, the errno and the
-/// extended acknowledgement, nothing else of the diagnostic.
+/// extended acknowledgement or, `null`, the statement that the kernel gave
+/// none (PLAT-1), nothing else of the diagnostic; an operation event
+/// naming the code `apply_failed` (FR-EV-1).
 fn failure_event(op: &str, kind: FailureKind, errno: Option<i32>, extack: Option<&str>) -> NewEvent {
     let mut message = format!("{op} failed");
     if let Some(e) = errno {
         message += &format!(" (errno {e})");
     }
-    if let Some(x) = extack {
-        message += &format!(": {x}");
+    match extack {
+        Some(x) => message += &format!(": {x}"),
+        None if kind != FailureKind::Systemd => message += "; the kernel gave no extended acknowledgement",
+        None => {}
     }
     let body = EventBody::ApplyFailed {
         kind: step_kind(kind),
-        operation: Some(op.to_owned()),
+        operation: op.to_owned(),
         errno,
         extack: extack.map(str::to_owned),
     };
     // The step's object: the artifact of its kind (FR-EV-1).
-    NewEvent::new(body, message).object(Object::new(ObjectKind::Artifact, kind.as_str()))
+    NewEvent::new(body, message)
+        .object(Object::new(ObjectKind::Artifact, kind.as_str()))
+        .code(Code::ApplyFailed, Vec::new())
 }
 
 /// `run`: startup (FR-REC-1, FR-REC-8, IMPL-6) and the event loop.
@@ -2113,6 +2243,7 @@ pub async fn run(opts: Options) -> Result<()> {
         status_since: events::rfc3339(std::time::SystemTime::now()),
         conditions: Vec::new(),
         last_reload: None,
+        reload_applying: None,
         previous_run: status::PreviousRunStatus::default(),
         started_at: std::time::Instant::now(),
         ownership: BTreeMap::new(),
@@ -4274,7 +4405,7 @@ impl Daemon {
     }
 
     fn count_removal(&mut self, kind: RepairedKind, removed: Removed) {
-        self.repairs.insert(kind);
+        self.repairs.insert((kind, removed.artifact()));
         self.removals_seen += 1;
         let o = self.ownership.entry(kind).or_default();
         let now = Instant::now();
@@ -5477,7 +5608,7 @@ impl Daemon {
                 // target generation.
                 self.dirty |= p.note_cause();
                 if let Some(t) = t {
-                    self.transitioned(r.path, t);
+                    self.transitioned(r.path, t, None);
                     self.dirty = true;
                     self.write_checkpoint();
                 }
@@ -6163,11 +6294,12 @@ impl Daemon {
                 }
             }
             let message = format!("UDP flows reset: {c}");
-            info!(
-                uplink = r.uplink.as_deref().unwrap_or("every uplink"),
-                error = result.error.as_deref().unwrap_or(""),
-                "{message}"
-            );
+            if let Some(e) = &result.error {
+                warn!(
+                    uplink = r.uplink.as_deref().unwrap_or("every uplink"),
+                    "the UDP flow reset stopped: {e}"
+                );
+            }
             let event = NewEvent::new(
                 EventBody::UdpFlowsReset {
                     counts: Some(c.clone()),
@@ -6674,7 +6806,6 @@ impl Daemon {
             self.drained.remove(&uplink);
             (EventBody::UplinkUndrained {}, "undrained")
         };
-        info!(uplink = %name, "{}", body.type_str());
         self.pending_events
             .push(NewEvent::new(body, format!("uplink {name} {verb}")).uplink(&name));
         // FR-PORTAL-2: a drain ends the uplink's window.
@@ -6947,9 +7078,66 @@ impl Daemon {
         let _ = reply.send(answer);
     }
 
+    /// E1: the committed reload's application completed (the applied
+    /// generation includes it, the handshakes are confirmed).
+    fn check_reload_applied(&mut self) {
+        if self
+            .reload_applying
+            .as_ref()
+            .is_some_and(|r| r.handshakes.is_none() && r.target.is_some_and(|t| self.applied_generation >= t))
+        {
+            self.reload_applied();
+        }
+    }
+
+    /// Emits `config_reloaded` for the reload awaiting its application:
+    /// `partial` with its failed steps, which `last_reload` then shows
+    /// (FR-EV-1, FR-API-6).
+    fn reload_applied(&mut self) {
+        let Some(r) = self.reload_applying.take() else {
+            return;
+        };
+        let (reason, message) = if r.steps.is_empty() {
+            (
+                crate::doc::ReloadOutcome::Applied,
+                "the configuration was reloaded and applied".to_owned(),
+            )
+        } else {
+            if let Some(l) = &mut self.last_reload
+                && l.digest.as_deref() == Some(r.new.as_str())
+            {
+                l.result = ReloadResult::Partial;
+                self.status_dirty = true;
+            }
+            let n = r.steps.len();
+            (
+                crate::doc::ReloadOutcome::Partial,
+                format!(
+                    "the configuration was reloaded; {n} step{} failed, which PolyWAN retries: see polywan status",
+                    if n == 1 { "" } else { "s" }
+                ),
+            )
+        };
+        self.pending_events.push(NewEvent::new(
+            EventBody::ConfigReloaded {
+                old: r.old,
+                new: r.new,
+                reason,
+                failed_steps: r.steps,
+                added: r.added,
+                removed: r.removed,
+                handed_back: r.handed_back,
+            },
+            message,
+        ));
+    }
+
     /// A health transition of a path: its since, the log line, the event and
     /// its total (FR-MET-2).
-    fn transitioned(&mut self, key: PathKey, t: health::Transition) {
+    /// `link`: the link state before and after with the failed route
+    /// installation, when the transition comes from a readiness change;
+    /// otherwise the state last reported, unchanged.
+    fn transitioned(&mut self, key: PathKey, t: health::Transition, link: Option<(LinkChange, Option<RouteFailure>)>) {
         let mut in_use = false;
         if let Some(p) = self.paths.get_mut(&key) {
             p.since_ms = now_ms();
@@ -6970,13 +7158,17 @@ impl Daemon {
         if in_use && t.to == health::State::Down {
             self.probe_standby(key.family);
         }
-        info!(uplink = key.uplink.get(), family = %key.family, from = ?t.from, to = ?t.to, reason = %t.reason, "path state changed");
         crate::metrics::Totals::count(
             &mut self.totals().transitions,
             (key.uplink, key.family, HealthState::from(t.to)),
         );
         if let Some(u) = self.cfg.uplink(key.uplink) {
-            self.pending_events.push(path_event(&u.name, key.family, t));
+            let (link, failure) = link.unwrap_or_else(|| {
+                let l = self.paths.get(&key).and_then(|p| p.link.clone()).unwrap_or_default();
+                (LinkChange { old: l.clone(), new: l }, None)
+            });
+            self.pending_events
+                .push(path_event(&u.name, key.family, t, link, failure));
             // FR-MAIL-3: a line back by a passed round accelerates email's
             // retries; FR-MAIL-5: a path back after an outage's end.
             if t.to == health::State::Up {
@@ -7130,7 +7322,7 @@ impl Daemon {
         emitted.extend(self.damper.due(now));
         if !emitted.is_empty() {
             for e in emitted {
-                log_damped(&e);
+                log_event(&e);
                 self.bus.emit(e);
             }
             let dropped = self.bus.dropped();
@@ -7158,13 +7350,11 @@ impl Daemon {
             if degraded {
                 let reasons = reasons(&findings);
                 let words: Vec<String> = reasons.iter().map(|c| c.as_str().to_owned()).collect();
-                warn!(reasons = %words.join(", "), "status_degraded");
                 self.pending_events.push(NewEvent::new(
                     EventBody::StatusDegraded { new: words.clone() },
                     format!("status degraded ({})", words.join(", ")),
                 ));
             } else {
-                info!("status_recovered");
                 self.pending_events.push(NewEvent::new(
                     EventBody::StatusRecovered { new: Vec::new() },
                     "status ok".to_owned(),
@@ -7578,6 +7768,33 @@ impl Daemon {
         let since = events::rfc3339(std::time::SystemTime::now());
         let found = report::findings(&p.snapshot, &since);
         self.status_dirty |= replace_findings(&mut self.group_findings, found);
+        // FR-GRP-2, FR-REC-5: a failed `Manager.Reload()` is a failed step
+        // of kind `systemd`: logged, counted, an `apply_failed` event.
+        for f in p.confirmed.iter().flat_map(|(_, failed)| failed) {
+            if let crate::groups::effective::Failed::ManagerReload(e) = f {
+                let count = crate::metrics::Totals::count(&mut self.totals().apply_failures, FailureKind::Systemd);
+                error!(
+                    kind = "systemd",
+                    failures = count,
+                    "apply_failed: Manager.Reload() failed: {e}"
+                );
+                self.pending_events
+                    .push(failure_event("Manager.Reload()", FailureKind::Systemd, None, None));
+            }
+        }
+        if let Some((seq, failed)) = &p.confirmed
+            && let Some(r) = &mut self.reload_applying
+            && r.handshakes == Some(*seq)
+        {
+            r.handshakes = None;
+            r.steps
+                .extend(failed.iter().filter_map(report::failed_step).map(|f| ReloadStep {
+                    code: f.code(),
+                    object: f.object().clone(),
+                    operation: f.summary().to_owned(),
+                    errno: None,
+                }));
+        }
         if let Some((seq, failed)) = &p.confirmed
             && let Some(Active::Applying {
                 answer:
@@ -8280,7 +8497,7 @@ impl Daemon {
                 self.route_failed.remove(&key);
             }
             let mut d = raw.clone();
-            if let Some(e) = self.route_failed.get(&key)
+            if let Some((e, _)) = self.route_failed.get(&key)
                 && d.ready.is_ok()
             {
                 debug!("path {key:?} not ready: route installation failed ({e})");
@@ -8370,19 +8587,32 @@ impl Daemon {
             }
             if !unchanged {
                 info!(uplink = key.uplink.get(), family = %key.family, ready = ?raw.ready.as_ref().map(|r| (r.source, r.gateway, r.ifindex)), "path discovery changed");
-                // FR-EV-1: address and gateway changes of an observed path.
-                if let (Some(prev), Some(u)) = (p.discovered.as_ref(), self.cfg.uplink(key.uplink)) {
-                    let was = prev.ready.as_ref().ok();
-                    let now = raw.ready.as_ref().ok();
-                    let (old, new) = (was.map(|r| r.source), now.map(|r| r.source));
-                    if old != new {
-                        self.pending_events
-                            .push(change_event(false, &u.name, key.family, old, new));
+                // FR-EV-1, E8: address and gateway changes of the observed
+                // values, the source and gateway of a ready path kept while
+                // it is not ready; nothing at the first observation.
+                if let Some(u) = self.cfg.uplink(key.uplink) {
+                    let was = p.observed.clone();
+                    if let Ok(r) = &raw.ready {
+                        p.observed.source = Some(r.source);
+                        p.observed.gateway = Some(r.gateway);
                     }
-                    let (old, new) = (was.and_then(|r| r.gateway), now.and_then(|r| r.gateway));
-                    if old != new && !edges.contains_key(&key) {
-                        self.pending_events
-                            .push(change_event(true, &u.name, key.family, old, new));
+                    p.observed.locals = Some(raw.local_addresses.clone());
+                    let now = &p.observed;
+                    if let (Some(old_locals), Some(new_locals)) = (&was.locals, &now.locals)
+                        && (was.source.is_some() && was.source != now.source || old_locals != new_locals)
+                    {
+                        self.pending_events.push(address_event(
+                            &u.name,
+                            key.family,
+                            (was.source, old_locals),
+                            (now.source, new_locals),
+                        ));
+                    }
+                    if let (Some(old), Some(new)) = (was.gateway, now.gateway)
+                        && old != new
+                        && !edges.contains_key(&key)
+                    {
+                        self.pending_events.push(gateway_event(&u.name, key.family, old, new));
                     }
                 }
             }
@@ -8422,6 +8652,19 @@ impl Daemon {
                 Some(crate::hold::Decision::Held) | None => p.machine.set_ready(d.ready.is_ok(), reason),
             };
             let _ = p.note_cause();
+            // FR-DISC-5: the link state, reported with the health
+            // transition it comes with or by `path_link_changed`.
+            let ready = p.machine.is_ready();
+            let link = LinkState {
+                ready,
+                reason: (!ready).then(|| p.machine.reason().readiness()).flatten(),
+                carrier: raw.ifindex.and_then(|i| self.system.links.get(&i)).map(|l| l.lower_up),
+                ifindex: raw.ifindex,
+            };
+            let failure = (link.reason == Some(crate::doc::ReadinessReason::RouteInstallFailed))
+                .then(|| self.route_failed.get(&key).map(|(_, f)| f.clone()))
+                .flatten();
+            let old_link = p.link.replace(link.clone());
             p.discovered = Some(raw);
             input.paths.insert(
                 key,
@@ -8432,8 +8675,21 @@ impl Daemon {
                     drained: self.drained.contains(&key.uplink),
                 },
             );
-            if let Some(t) = transition {
-                self.transitioned(key, t);
+            match (transition, old_link) {
+                (Some(t), old) => {
+                    let link = LinkChange {
+                        old: old.unwrap_or_else(|| link.clone()),
+                        new: link,
+                    };
+                    self.transitioned(key, t, Some((link, failure)));
+                }
+                (None, Some(old)) if old != link => {
+                    if let Some(u) = self.cfg.uplink(key.uplink) {
+                        self.pending_events
+                            .push(link_event(&u.name, key.family, old, link, failure));
+                    }
+                }
+                _ => {}
             }
         }
         self.prune_paths(|k| input.paths.contains_key(k));
@@ -8475,7 +8731,6 @@ impl Daemon {
             let previous = self.active.get(&family).cloned().unwrap_or_default();
             let set = select::active_set(&candidates, self.cfg.routing.all_down_policy, &previous);
             if set != previous {
-                info!(family = %family, old = ?previous, new = ?set, "active set changed");
                 let (old, new) = (self.cfg.uplink_names(&previous), self.cfg.uplink_names(&set));
                 let message = format!("{family} active set: [{}] -> [{}]", old.join(", "), new.join(", "));
                 self.pending_events
@@ -8855,7 +9110,6 @@ impl Daemon {
             n.members.join(", "),
             n.message
         );
-        info!(selection = %key, family = %family, old = ?o.members, new = ?n.members, "selection changed");
         self.pending_events.push(
             NewEvent::new(
                 EventBody::SelectionChanged {
@@ -8865,8 +9119,10 @@ impl Daemon {
                 },
                 message,
             )
-            .object(Object::new(ObjectKind::Selection, &key))
-            .family(family),
+            .object(Object {
+                family: Some(family),
+                ..Object::new(ObjectKind::Selection, &key)
+            }),
         );
     }
 
@@ -9512,7 +9768,7 @@ impl Daemon {
                 // of kind `sysctl`, counted as a third party's (FR-COEX-4).
                 for key in repaired {
                     warn!("{} was changed by a third party: set again", sysctl::dotted(&key));
-                    self.count_removal(RepairedKind::Sysctl, Removed::Setting);
+                    self.count_removal(RepairedKind::Sysctl, Removed::Setting(key.to_string()));
                 }
                 self.sysctls_pending.remove(&scope);
                 self.sysctls_applied.insert(scope.clone(), job);
@@ -10970,16 +11226,19 @@ impl Daemon {
         }
         // FR-COEX-3: a repair is reported once it completed, not while
         // FR-COEX-4 holds it (PK7-F12).
-        let (done, held): (BTreeSet<RepairedKind>, BTreeSet<RepairedKind>) = std::mem::take(&mut self.repairs)
+        let (done, held): (BTreeSet<_>, BTreeSet<_>) = std::mem::take(&mut self.repairs)
             .into_iter()
-            .partition(|k| !self.held(*k));
+            .partition(|(k, _)| !self.held(*k));
         self.repairs = held;
-        for kind in done {
+        for (kind, artifact) in done {
             crate::metrics::Totals::count(&mut self.totals().repairs, kind);
             self.pending_events.push(
                 NewEvent::new(
-                    EventBody::ArtifactRepaired { kind, artifact: None },
-                    format!("PolyWAN's {} removed by a third party restored", kind.as_str()),
+                    EventBody::ArtifactRepaired {
+                        kind,
+                        artifact: artifact.clone(),
+                    },
+                    format!("PolyWAN's {artifact}, removed or changed by a third party, restored"),
                 )
                 .object(Object::new(ObjectKind::Artifact, kind.as_str())),
             );
@@ -11460,6 +11719,16 @@ impl Daemon {
         self.pending_events
             .push(failure_event(&f.op, f.kind, f.errno, f.extack.as_deref()));
         self.apply_failed(&f.op);
+        // E1: a reload not yet applied is partial, as its answer.
+        if let Some(r) = &mut self.reload_applying {
+            r.steps.push(ReloadStep {
+                code: Code::ApplyFailed,
+                object: Object::new(ObjectKind::Artifact, f.kind.as_str()),
+                operation: f.op.clone(),
+                errno: f.errno,
+            });
+            self.reload_applied();
+        }
         // FR-REC-5: a command not yet applied reports the failed step.
         if let Some(Active::Applying { answer, reply, .. }) =
             self.command.take_if(|c| matches!(c, Active::Applying { .. }))
@@ -11484,7 +11753,12 @@ impl Daemon {
                 .find(|k| k.family == family && self.layout.path_table(k.uplink) == table)
             {
                 // FR-DISC-7: the path is not ready until discovery changes.
-                self.route_failed.insert(*key, f.error.clone());
+                let failure = RouteFailure {
+                    operation: f.op.clone(),
+                    errno: f.errno,
+                    extack: f.extack.clone(),
+                };
+                self.route_failed.insert(*key, (f.error.clone(), failure));
             }
         }
         // The backoff grows while the same attempt keeps failing.
@@ -12031,7 +12305,7 @@ impl Daemon {
 
     fn reload_failed(&mut self, digest: Option<String>, errors: Vec<Diagnostic>) {
         for e in &errors {
-            error!("reload_failed: {} {e}", e.code.as_str());
+            error!("reload rejected: {} {e}", e.code.as_str());
         }
         self.last_reload = Some(status::LastReload {
             at: events::rfc3339(std::time::SystemTime::now()),
@@ -12052,15 +12326,22 @@ impl Daemon {
                 .collect();
             let answer = ReloadAnswer {
                 result: ReloadResult::Rejected,
-                digest,
+                digest: digest.clone(),
                 findings,
                 generation: None,
             };
             let _ = reply.send(Answer::json(StatusCode::CONFLICT, &answer));
         }
-        // Diagnostics stay in the log (FR-API-2, IMPL-11).
+        // Diagnostics stay in the log (FR-API-2, IMPL-11): the event names
+        // the codes only.
+        let mut codes: Vec<Code> = Vec::new();
+        for e in &errors {
+            if !codes.contains(&e.code) {
+                codes.push(e.code);
+            }
+        }
         self.pending_events.push(NewEvent::new(
-            EventBody::reload_failed(),
+            EventBody::ReloadFailed { digest, codes },
             "the configuration was not reloaded; the running configuration is kept",
         ));
         self.end_reload();
@@ -12219,6 +12500,22 @@ impl Daemon {
         self.file_differs_since = None;
         self.file_findings.clear();
         let new = Arc::unwrap_or_clone(config);
+        // E1: an earlier reload still awaited is included in this one's
+        // application.
+        self.reload_applied();
+        self.reload_applying = Some(ReloadApplication {
+            old: self.cfg.digest.clone(),
+            new: new.digest.clone(),
+            added: ReloadChanges::between(&self.cfg.config, &new.config),
+            removed: ReloadChanges::between(&new.config, &self.cfg.config),
+            handed_back: Family::ALL
+                .into_iter()
+                .filter(|f| self.cfg.manages(*f) && !new.manages(*f))
+                .collect(),
+            target: None,
+            handshakes,
+            steps: Vec::new(),
+        });
         self.drained = drained;
         // FR-FW-7 counts by a downlink's index in the configuration.
         if new.downlinks != self.cfg.downlinks {
@@ -12335,8 +12632,8 @@ impl Daemon {
         self.sysctls_flight.clear();
         self.bus.select("email", Some(email_selection(&self.cfg)));
         self.notify_config.send_replace(Arc::new(self.cfg.notify.clone()));
-        info!("config_reloaded");
-        // Package 17b: `partial` once the application completes (E1).
+        info!("the reloaded configuration is committed; PolyWAN applies it");
+        // `partial` once the application completes with a failed step (E1).
         self.last_reload = Some(status::LastReload {
             at: events::rfc3339(std::time::SystemTime::now()),
             result: ReloadResult::Applied,
@@ -12347,10 +12644,6 @@ impl Daemon {
         // failure is attributed to its table (Fable PK11A-F40, Codex
         // PK11A-R50).
         self.offload.restart_sequence();
-        self.pending_events.push(NewEvent::new(
-            EventBody::config_reloaded(),
-            "the configuration was reloaded",
-        ));
         // Committed: the API's reload completes when applied.
         if !self.reload_again
             && let Some(Active::Reloading { reply, received, .. }) =
@@ -12523,7 +12816,7 @@ impl Daemon {
         // The scanner's first verdict before offload's objects are installed
         // (design note 11 D8), after the table's installation if in flight.
         self.inspect_nft(false);
-        loop {
+        let signal = loop {
             // FR-PORTAL-2: a window at its end ends before the pass.
             self.check_portal();
             // FR-PROBE-4: due rounds start before the pass, and again after
@@ -12551,13 +12844,20 @@ impl Daemon {
                 self.step();
                 self.schedule_recovery(self.planned);
                 self.status_dirty = true;
-                // The generation that includes the command's change (FR-API-3).
+                // The generation that includes the command's change (FR-API-3)
+                // and the committed reload's (E1).
                 if self.planned
                     && let Some(Active::Applying {
                         target: target @ None, ..
                     }) = &mut self.command
                 {
                     *target = Some(self.desired_generation);
+                }
+                if self.planned
+                    && let Some(r) = &mut self.reload_applying
+                    && r.target.is_none()
+                {
+                    r.target = Some(self.desired_generation);
                 }
             }
             // After the pass that a completed retirement yielded to: the
@@ -12566,6 +12866,7 @@ impl Daemon {
                 self.dispatch_retirement();
             }
             self.check_command();
+            self.check_reload_applied();
             self.check_external_lapse();
             self.dispatch_clear();
             self.dispatch_wireguard();
@@ -12717,10 +13018,27 @@ impl Daemon {
                 }
                 _ = sleep_until(checkpoint_due) => self.write_checkpoint(),
                 _ = hup.recv() => self.start_reload(),
-                _ = term.recv() => break,
-                _ = int.recv() => break,
+                _ = term.recv() => break "TERM",
+                _ = int.recv() => break "INT",
             }
-        }
+        };
+        // FR-EV-1: `daemon_stopping` when the stop begins, before the
+        // windows' ends that the stop causes.
+        let on_shutdown = match self.cfg.routing.on_shutdown {
+            OnShutdown::Keep => crate::doc::OnShutdown::Keep,
+            OnShutdown::Cleanup => crate::doc::OnShutdown::Cleanup,
+        };
+        self.pending_events.push(NewEvent::new(
+            EventBody::DaemonStopping {
+                signal: signal.to_owned(),
+                on_shutdown,
+            },
+            format!(
+                "polywan is stopping (SIG{signal}), on_shutdown = {}",
+                on_shutdown.as_str()
+            ),
+        ));
+        self.flush_events();
         // IMPL-12: `STOPPING=1` first: from now on `TimeoutStopSec=` bounds
         // the stop, and no keep-alive follows (the heartbeat ends).
         if let Some(n) = self.notifier.as_ref() {
@@ -12761,9 +13079,6 @@ impl Daemon {
         let closed = self.windows.stop();
         self.pending_events.extend(closed);
         self.pending_events.extend(self.portal.end(PortalEndReason::Stopped));
-        info!("daemon_stopping");
-        self.pending_events
-            .push(NewEvent::new(EventBody::daemon_stopping(), "polywan is stopping"));
         self.flush_events();
         // The batch holding `daemon_stopping` and the email still waiting
         // get their last attempt (bounded by mail::SHUTDOWN).

@@ -398,14 +398,9 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             "Failed operations of the reconciler, by kind.",
             by(
                 "kind",
-                [
-                    FailureKind::Route,
-                    FailureKind::Rule,
-                    FailureKind::Nftables,
-                    FailureKind::Sysctl,
-                ]
-                .into_iter()
-                .map(|k| (k.as_str(), c.apply_failures.get(&k).copied().unwrap_or(0))),
+                FailureKind::ALL
+                    .into_iter()
+                    .map(|k| (k.as_str(), c.apply_failures.get(&k).copied().unwrap_or(0))),
             ),
         );
         family(
@@ -783,15 +778,7 @@ mod tests {
         check("polywan_path_transitions_total", "to", &states);
         let repaired: Vec<&str> = RepairedKind::ALL.iter().map(|k| k.as_str()).collect();
         check("polywan_artifact_repairs_total", "kind", &repaired);
-        let failed: Vec<&str> = [
-            FailureKind::Route,
-            FailureKind::Rule,
-            FailureKind::Nftables,
-            FailureKind::Sysctl,
-        ]
-        .iter()
-        .map(|k| k.as_str())
-        .collect();
+        let failed: Vec<&str> = FailureKind::ALL.iter().map(|k| k.as_str()).collect();
         check("polywan_apply_failures_total", "kind", &failed);
         let causes: Vec<&str> = crate::offload::retire::Cause::ALL.iter().map(|c| c.as_str()).collect();
         check("polywan_offload_retirements_total", "cause", &causes);

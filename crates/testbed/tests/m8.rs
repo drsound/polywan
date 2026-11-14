@@ -974,7 +974,7 @@ fn detection_states(f: &Polywan, code: Code, object: &str, after: u64) -> Result
     Ok(f.events_json(after)?
         .into_iter()
         .filter(|e| e["type"] == "detection_changed" && e["code"] == code.as_str() && e["object"]["name"] == object)
-        .filter_map(|e| e["new"].as_str().map(str::to_owned))
+        .filter_map(|e| e["new"]["state"].as_str().map(str::to_owned))
         .collect())
 }
 
@@ -1063,7 +1063,7 @@ fn as41_a_downlink_prefix_at_runtime(fam: Family) -> Result<()> {
         .filter(|e| e["type"] == "detection_changed" && e["code"] == code.as_str())
         .collect();
     assert_eq!(
-        (&damped[0]["changes"], &damped[1]["old"], &damped[1]["changes"]),
+        (&damped[0]["changes"], &damped[1]["old"]["state"], &damped[1]["changes"]),
         (
             &serde_json::json!(1),
             &serde_json::json!("active"),
@@ -1165,7 +1165,7 @@ fn as41_a_probe_target_becomes_local(fam: Family) -> Result<()> {
         .filter(|e| e["object"]["name"] == a.as_str())
         .collect();
     assert_eq!(
-        (&damped[0]["changes"], &damped[1]["old"], &damped[1]["changes"]),
+        (&damped[0]["changes"], &damped[1]["old"]["state"], &damped[1]["changes"]),
         (
             &serde_json::json!(1),
             &serde_json::json!("active"),
@@ -2249,7 +2249,7 @@ fn as87_detection_changed_is_damped(fam: Family) -> Result<()> {
         Duration::from_secs(40),
     )?;
     let last = ring.last().context("an event")?;
-    assert_eq!(last["new"], "ended", "{ring:#?}");
+    assert_eq!(last["new"]["state"], "ended", "{ring:#?}");
     let late = event_time(last)?
         .duration_since(std::time::SystemTime::now() - ended.elapsed())
         .unwrap_or_default();
@@ -2302,7 +2302,7 @@ fn as87_detection_changed_is_damped(fam: Family) -> Result<()> {
     let first = detection_events(&f, code, cursor)?;
     assert_eq!(first.len(), 1, "{first:#?}");
     assert_eq!(
-        (&first[0]["new"], &first[0]["changes"]),
+        (&first[0]["new"]["state"], &first[0]["changes"]),
         (&serde_json::json!("active"), &serde_json::json!(1)),
         "{first:#?}"
     );
@@ -2321,7 +2321,7 @@ fn as87_detection_changed_is_damped(fam: Family) -> Result<()> {
     })?;
     let back = detection_events(&f, code, seq)?;
     assert_eq!(
-        (&back[0]["old"], &back[0]["new"], &back[0]["changes"]),
+        (&back[0]["old"]["state"], &back[0]["new"]["state"], &back[0]["changes"]),
         (
             &serde_json::json!("active"),
             &serde_json::json!("active"),
@@ -2339,11 +2339,13 @@ fn as87_detection_changed_is_damped(fam: Family) -> Result<()> {
     t.router().sh(&del)?;
     let seq = back[0]["seq"].as_u64().unwrap_or(0);
     t.wait_for("its ended", Duration::from_secs(12), || {
-        Ok(detection_events(&f, code, seq)?.iter().any(|e| e["new"] == "ended"))
+        Ok(detection_events(&f, code, seq)?
+            .iter()
+            .any(|e| e["new"]["state"] == "ended"))
     })?;
     let ended = detection_events(&f, code, seq)?;
     assert_eq!(
-        (&ended[0]["old"], &ended[0]["changes"]),
+        (&ended[0]["old"]["state"], &ended[0]["changes"]),
         (&serde_json::json!("active"), &serde_json::json!(1)),
         "{ended:#?}"
     );
@@ -2372,7 +2374,7 @@ fn as87_detection_changed_is_damped(fam: Family) -> Result<()> {
         Duration::from_secs(30),
     )?;
     assert_eq!(
-        mailed.last().map(|e| &e["new"]),
+        mailed.last().map(|e| &e["new"]["state"]),
         Some(&serde_json::json!("ended")),
         "{mailed:#?}"
     );

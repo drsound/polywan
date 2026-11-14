@@ -1313,7 +1313,9 @@ fn as93_hooks_get_the_object_and_the_code() -> Result<()> {
         Some(code.as_str()),
         "{found:#?}"
     );
-    assert_eq!(found.env.get("POLYWAN_NEW").map(String::as_str), Some("active"));
+    let new: serde_json::Value = serde_json::from_str(found.env.get("POLYWAN_NEW").context("POLYWAN_NEW")?)?;
+    assert_eq!(new, found.event["new"], "POLYWAN_NEW is the JSON of `new`");
+    assert_eq!(new["state"], "active", "{found:#?}");
     Ok(())
 }
 

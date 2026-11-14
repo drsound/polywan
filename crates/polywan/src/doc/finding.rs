@@ -332,6 +332,14 @@ impl CheckFinding {
     pub fn severity(&self) -> CheckSeverity {
         self.severity
     }
+
+    pub fn object(&self) -> &Object {
+        &self.object
+    }
+
+    pub fn summary(&self) -> &str {
+        self.summary.as_str()
+    }
 }
 
 #[cfg(test)]

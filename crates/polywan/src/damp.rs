@@ -293,7 +293,13 @@ mod tests {
         let code = detection(true).code(Code::ForeignRouteInRange, Vec::new());
         assert!(d.admit(code, t0).is_some());
         assert!(d.admit(offload("active"), t0).is_some());
-        let plain = NewEvent::new(EventBody::daemon_stopping(), "stopping");
+        let plain = NewEvent::new(
+            EventBody::DaemonStopping {
+                signal: "TERM".into(),
+                on_shutdown: crate::doc::OnShutdown::Keep,
+            },
+            "stopping",
+        );
         assert!(d.admit(plain.clone(), t0).is_some());
         assert!(d.admit(plain, t0).is_some());
         assert!(d.admit(detection(false), t0).is_none());

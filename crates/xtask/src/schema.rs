@@ -301,6 +301,8 @@ mod tests {
                 old: HealthState::Up,
                 new: HealthState::Down,
                 reason: TransitionReason::ProbeFailed,
+                link: Default::default(),
+                failure: None,
             },
             object: Object::path("fiber", polywan::model::Family::V4),
             message: Bounded::new("uplink fiber ipv4: up -> down (probe_failed)"),

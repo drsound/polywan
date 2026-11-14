@@ -745,15 +745,26 @@ pub enum FailureKind {
     Rule,
     Nftables,
     Sysctl,
+    /// A failed `Manager.Reload()` of a reload's handshake check (FR-GRP-2).
+    Systemd,
 }
 
 impl FailureKind {
+    pub const ALL: [FailureKind; 5] = [
+        FailureKind::Route,
+        FailureKind::Rule,
+        FailureKind::Nftables,
+        FailureKind::Sysctl,
+        FailureKind::Systemd,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             FailureKind::Route => "route",
             FailureKind::Rule => "rule",
             FailureKind::Nftables => "nftables",
             FailureKind::Sysctl => "sysctl",
+            FailureKind::Systemd => "systemd",
         }
     }
 }

@@ -65,13 +65,45 @@ impl NotifyTestEvent {
     }
 }
 
-/// A path's readiness, with the reason when it is not ready (FR-HEALTH-4).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// A path's link state (`path_link_changed`, and `path_state_changed`'s
+/// `link`): whether it is ready, with the reason when it is not
+/// (FR-HEALTH-4); its device's carrier and ifindex, `null` without a
+/// device (FR-DISC-5).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct Readiness {
+pub struct LinkState {
     pub ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<ReadinessReason>,
+    pub carrier: Option<bool>,
+    pub ifindex: Option<u32>,
+}
+
+/// A path's link state before and after a health transition.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LinkChange {
+    pub old: LinkState,
+    pub new: LinkState,
+}
+
+/// The failed route installation that makes a path not ready
+/// (`route_install_failed`, FR-DISC-7): the operation, the errno and the
+/// extended acknowledgement, `null` when the kernel gave none (PLAT-1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RouteFailure {
+    pub operation: String,
+    pub errno: Option<i32>,
+    pub extack: Option<String>,
+}
+
+/// A path's local addresses before and after (`path_address_changed`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct AddressesChange {
+    pub old: Vec<String>,
+    pub new: Vec<String>,
 }
 
 /// `detection_changed`'s `old` and `new` (FR-EV-1), as
@@ -182,6 +214,58 @@ impl std::fmt::Display for ResetCounts {
     }
 }
 
+/// A failed step of a reload's application (`config_reloaded` with
+/// `partial`): the code of its finding in the reload's answer
+/// (`apply_failed`, `handshake_mismatch`), the object, the operation and
+/// the errno when the kernel gave one (FR-API-3, FR-CFG-7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReloadStep {
+    pub code: Code,
+    pub object: Object,
+    pub operation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub errno: Option<i32>,
+}
+
+/// The configured objects a reload added or removed (`config_reloaded`),
+/// by their configured names, each list in the configuration's order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReloadChanges {
+    pub uplinks: Vec<String>,
+    pub overlays: Vec<String>,
+    pub selections: Vec<String>,
+    pub groups: Vec<String>,
+}
+
+impl ReloadChanges {
+    /// What `new` adds to `old` (swap them for what it removes).
+    pub fn between(old: &crate::config::Config, new: &crate::config::Config) -> ReloadChanges {
+        fn added(old: Vec<String>, new: Vec<String>) -> Vec<String> {
+            new.into_iter().filter(|n| !old.contains(n)).collect()
+        }
+        let uplinks = |c: &crate::config::Config| c.uplinks.iter().map(|u| u.name.clone()).collect();
+        let overlays = |c: &crate::config::Config| c.overlays.iter().map(|o| o.interface.clone()).collect();
+        let selections = |c: &crate::config::Config| c.selections().iter().map(ToString::to_string).collect();
+        let groups = |c: &crate::config::Config| c.groups().iter().map(ToString::to_string).collect();
+        ReloadChanges {
+            uplinks: added(uplinks(old), uplinks(new)),
+            overlays: added(overlays(old), overlays(new)),
+            selections: added(selections(old), selections(new)),
+            groups: added(groups(old), groups(new)),
+        }
+    }
+}
+
+/// A family's VPN default sections before and after (`vpn_default_changed`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct VpnDefaultChange {
+    pub old: Option<crate::vpn::Published>,
+    pub new: Option<crate::vpn::Published>,
+}
+
 /// A path that ended an outage (`outage_ended`, FR-MAIL-5).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -206,41 +290,55 @@ pub enum EventBody {
         #[serde(skip_serializing_if = "Option::is_none")]
         digest: Option<String>,
     },
+    /// `signal`: the name of the signal that stopped the daemon (`TERM`,
+    /// `INT`).
     DaemonStopping {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        signal: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        on_shutdown: Option<OnShutdown>,
+        signal: String,
+        on_shutdown: OnShutdown,
     },
+    /// Emitted once the reload's application completes, as its answer
+    /// (FR-API-3): `old` and `new` the digests; `failed_steps` with
+    /// `partial`.
     ConfigReloaded {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        old: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        new: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        reason: Option<ReloadOutcome>,
+        old: String,
+        new: String,
+        reason: ReloadOutcome,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        failed_steps: Vec<ReloadStep>,
+        added: ReloadChanges,
+        removed: ReloadChanges,
+        /// The families handed back to the operating system (FR-REC-9).
+        handed_back: Vec<crate::model::Family>,
     },
+    /// `digest`: the candidate's, when one was captured; `codes`: those
+    /// of the findings that rejected it (FR-API-8).
     ReloadFailed {
         #[serde(skip_serializing_if = "Option::is_none")]
         digest: Option<String>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
         codes: Vec<super::Code>,
     },
+    /// `link`: the path's link state before and after; `failure` with a
+    /// `route_install_failed` readiness reason.
     PathStateChanged {
         old: HealthState,
         new: HealthState,
         reason: TransitionReason,
+        link: LinkChange,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        failure: Option<RouteFailure>,
     },
+    /// `failure` with a `route_install_failed` readiness reason.
     PathLinkChanged {
+        old: LinkState,
+        new: LinkState,
         #[serde(skip_serializing_if = "Option::is_none")]
-        old: Option<Readiness>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        new: Option<Readiness>,
+        failure: Option<RouteFailure>,
     },
-    /// Old and new sources (`null` for none).
+    /// Old and new sources (`null` for none), and the local addresses.
     PathAddressChanged {
         old: Option<String>,
         new: Option<String>,
+        local_addresses: AddressesChange,
     },
     /// Old and new gateways (`null` for device-only).
     PathGatewayChanged {
@@ -258,18 +356,19 @@ pub enum EventBody {
         force: Option<bool>,
     },
     UplinkUndrained {},
+    /// `artifact`: the artifact repaired (a rule by family and priority,
+    /// a table's routes, the nftables table, a sysctl by its key).
     ArtifactRepaired {
         kind: RepairedKind,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        artifact: Option<String>,
+        artifact: String,
     },
+    /// `extack`: `null` when the kernel gave none (PLAT-1); always `null`
+    /// for `systemd`.
     ApplyFailed {
         kind: StepKind,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        operation: Option<String>,
+        operation: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         errno: Option<i32>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         extack: Option<String>,
     },
     /// `new`: the degradation reasons at the transition.
@@ -293,11 +392,16 @@ pub enum EventBody {
         #[serde(skip_serializing_if = "Option::is_none")]
         new: Option<Value>,
     },
+    /// `old`, `new`: the state words; `vpn_default`: the family's
+    /// `vpn_default` sections of FR-API-6 before and after (the interface
+    /// and the prefixes copied while `in_use`, the findings' codes while
+    /// `not_used`), `null` while the family is not managed.
     VpnDefaultChanged {
         #[serde(skip_serializing_if = "Option::is_none")]
         old: Option<VpnDefaultState>,
         #[serde(skip_serializing_if = "Option::is_none")]
         new: Option<VpnDefaultState>,
+        vpn_default: VpnDefaultChange,
     },
     /// `old` absent before the finding's first appearance.
     DetectionChanged {
@@ -409,28 +513,6 @@ impl EventBody {
         }
     }
 
-    pub fn daemon_stopping() -> EventBody {
-        EventBody::DaemonStopping {
-            signal: None,
-            on_shutdown: None,
-        }
-    }
-
-    pub fn config_reloaded() -> EventBody {
-        EventBody::ConfigReloaded {
-            old: None,
-            new: None,
-            reason: None,
-        }
-    }
-
-    pub fn reload_failed() -> EventBody {
-        EventBody::ReloadFailed {
-            digest: None,
-            codes: Vec::new(),
-        }
-    }
-
     /// The event's type.
     pub fn event_type(&self) -> EventType {
         use EventBody as B;
@@ -500,6 +582,8 @@ mod tests {
                 old: HealthState::Up,
                 new: HealthState::Down,
                 reason: TransitionReason::QualityDegraded,
+                link: LinkChange::default(),
+                failure: None,
             },
         ];
         for b in bodies {
@@ -510,9 +594,48 @@ mod tests {
             old: HealthState::Up,
             new: HealthState::Down,
             reason: TransitionReason::ProbeFailed,
+            link: LinkChange::default(),
+            failure: None,
         };
         let f = b.fields();
         assert_eq!(f.get("reason"), Some(&Value::from("probe_failed")));
         assert_eq!(f.get("missing"), None);
+    }
+
+    /// A reload's added and removed objects, by their configured names.
+    #[test]
+    fn reload_changes_by_name() {
+        let base = "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n";
+        let old = crate::config::parse(&format!(
+            "{base}[[uplink]]\nname = \"b\"\ninterface = \"wanb\"\npriority = 2\n[uplink.ipv4]\n\
+             [[strategy]]\nname = \"s\"\ntiers = [[\"a\"], [\"b\"]]\n\
+             [[policy]]\nname = \"p\"\nsource = \"192.168.1.0/24\"\nstrategy = \"s\"\n"
+        ))
+        .unwrap();
+        let new = crate::config::parse(&format!(
+            "{base}[[overlay]]\ninterface = \"wg0\"\n\
+             [[policy]]\nname = \"r\"\nscope = \"local\"\nunit = \"unbound.service\"\nuplink = \"a\"\n"
+        ))
+        .unwrap();
+        let added = ReloadChanges::between(&old, &new);
+        assert_eq!(
+            added,
+            ReloadChanges {
+                uplinks: vec![],
+                overlays: vec!["wg0".into()],
+                selections: vec!["uplink:a".into()],
+                groups: vec!["unit:unbound.service".into()],
+            }
+        );
+        let removed = ReloadChanges::between(&new, &old);
+        assert_eq!(
+            removed,
+            ReloadChanges {
+                uplinks: vec!["b".into()],
+                overlays: vec![],
+                selections: vec!["s".into()],
+                groups: vec![],
+            }
+        );
     }
 }

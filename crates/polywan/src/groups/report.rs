@@ -561,6 +561,7 @@ pub fn event(f: &Failure) -> NewEvent {
         message,
     )
     .object(Object::group(&f.key.to_string()))
+    .code(Code::GroupAttachmentFailed, Vec::new())
 }
 
 /// The `launch_not_followed` events of the scopes `new` reports as not

@@ -1,5 +1,27 @@
 {
   "$defs": {
+    "AddressesChange": {
+      "description": "A path's local addresses before and after (`path_address_changed`).",
+      "properties": {
+        "new": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "old": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "old",
+        "new"
+      ],
+      "type": "object"
+    },
     "AttachedCgroup": {
       "properties": {
         "cgroup": {
@@ -554,6 +576,29 @@
       ],
       "type": "object"
     },
+    "DetectionState": {
+      "description": "`detection_changed`'s `old` and `new` (FR-EV-1), as\n[`crate::incident`] builds them: whether the finding (or its incident)\nis active, and its severity, which an ended one keeps.",
+      "properties": {
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "state": {
+          "$ref": "#/$defs/DetectionWord"
+        }
+      },
+      "required": [
+        "state",
+        "severity"
+      ],
+      "type": "object"
+    },
+    "DetectionWord": {
+      "enum": [
+        "active",
+        "ended"
+      ],
+      "type": "string"
+    },
     "DeviceStatus": {
       "description": "A matched device.",
       "properties": {
@@ -824,22 +869,13 @@
           "type": "object"
         },
         {
+          "description": "`signal`: the name of the signal that stopped the daemon (`TERM`,\n`INT`).",
           "properties": {
             "on_shutdown": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/OnShutdown"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/OnShutdown"
             },
             "signal": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "type": {
               "const": "daemon_stopping",
@@ -847,33 +883,42 @@
             }
           },
           "required": [
-            "type"
+            "type",
+            "signal",
+            "on_shutdown"
           ],
           "type": "object"
         },
         {
+          "description": "Emitted once the reload's application completes, as its answer\n(FR-API-3): `old` and `new` the digests; `failed_steps` with\n`partial`.",
           "properties": {
+            "added": {
+              "$ref": "#/$defs/ReloadChanges"
+            },
+            "failed_steps": {
+              "items": {
+                "$ref": "#/$defs/ReloadStep"
+              },
+              "type": "array"
+            },
+            "handed_back": {
+              "description": "The families handed back to the operating system (FR-REC-9).",
+              "items": {
+                "$ref": "#/$defs/Family"
+              },
+              "type": "array"
+            },
             "new": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "old": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "reason": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ReloadOutcome"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/ReloadOutcome"
+            },
+            "removed": {
+              "$ref": "#/$defs/ReloadChanges"
             },
             "type": {
               "const": "config_reloaded",
@@ -881,11 +926,18 @@
             }
           },
           "required": [
-            "type"
+            "type",
+            "old",
+            "new",
+            "reason",
+            "added",
+            "removed",
+            "handed_back"
           ],
           "type": "object"
         },
         {
+          "description": "`digest`: the candidate's, when one was captured; `codes`: those\nof the findings that rejected it (FR-API-8).",
           "properties": {
             "codes": {
               "items": {
@@ -905,12 +957,27 @@
             }
           },
           "required": [
-            "type"
+            "type",
+            "codes"
           ],
           "type": "object"
         },
         {
+          "description": "`link`: the path's link state before and after; `failure` with a\n`route_install_failed` readiness reason.",
           "properties": {
+            "failure": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RouteFailure"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "link": {
+              "$ref": "#/$defs/LinkChange"
+            },
             "new": {
               "$ref": "#/$defs/HealthState"
             },
@@ -929,31 +996,29 @@
             "type",
             "old",
             "new",
-            "reason"
+            "reason",
+            "link"
           ],
           "type": "object"
         },
         {
+          "description": "`failure` with a `route_install_failed` readiness reason.",
           "properties": {
-            "new": {
+            "failure": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/Readiness"
+                  "$ref": "#/$defs/RouteFailure"
                 },
                 {
                   "type": "null"
                 }
               ]
             },
+            "new": {
+              "$ref": "#/$defs/LinkState"
+            },
             "old": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Readiness"
-                },
-                {
-                  "type": "null"
-                }
-              ]
+              "$ref": "#/$defs/LinkState"
             },
             "type": {
               "const": "path_link_changed",
@@ -961,13 +1026,18 @@
             }
           },
           "required": [
-            "type"
+            "type",
+            "old",
+            "new"
           ],
           "type": "object"
         },
         {
-          "description": "Old and new sources (`null` for none).",
+          "description": "Old and new sources (`null` for none), and the local addresses.",
           "properties": {
+            "local_addresses": {
+              "$ref": "#/$defs/AddressesChange"
+            },
             "new": {
               "type": [
                 "string",
@@ -988,7 +1058,8 @@
           "required": [
             "type",
             "old",
-            "new"
+            "new",
+            "local_addresses"
           ],
           "type": "object"
         },
@@ -1086,12 +1157,10 @@
           "type": "object"
         },
         {
+          "description": "`artifact`: the artifact repaired (a rule by family and priority,\na table's routes, the nftables table, a sysctl by its key).",
           "properties": {
             "artifact": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "kind": {
               "$ref": "#/$defs/RepairedKind"
@@ -1103,11 +1172,13 @@
           },
           "required": [
             "type",
-            "kind"
+            "kind",
+            "artifact"
           ],
           "type": "object"
         },
         {
+          "description": "`extack`: `null` when the kernel gave none (PLAT-1); always `null`\nfor `systemd`.",
           "properties": {
             "errno": {
               "format": "int32",
@@ -1126,10 +1197,7 @@
               "$ref": "#/$defs/StepKind"
             },
             "operation": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "type": {
               "const": "apply_failed",
@@ -1138,7 +1206,9 @@
           },
           "required": [
             "type",
-            "kind"
+            "kind",
+            "operation",
+            "extack"
           ],
           "type": "object"
         },
@@ -1220,6 +1290,7 @@
           "type": "object"
         },
         {
+          "description": "`old`, `new`: the state words; `vpn_default`: the family's\n`vpn_default` sections of FR-API-6 before and after (the interface\nand the prefixes copied while `in_use`, the findings' codes while\n`not_used`), `null` while the family is not managed.",
           "properties": {
             "new": {
               "anyOf": [
@@ -1244,14 +1315,19 @@
             "type": {
               "const": "vpn_default_changed",
               "type": "string"
+            },
+            "vpn_default": {
+              "$ref": "#/$defs/VpnDefaultChange"
             }
           },
           "required": [
-            "type"
+            "type",
+            "vpn_default"
           ],
           "type": "object"
         },
         {
+          "description": "`old` absent before the finding's first appearance.",
           "properties": {
             "changes": {
               "format": "uint32",
@@ -1261,8 +1337,26 @@
                 "null"
               ]
             },
-            "new": true,
-            "old": true,
+            "new": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DetectionState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "old": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DetectionState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "type": {
               "const": "detection_changed",
               "type": "string"
@@ -1283,8 +1377,26 @@
                 "null"
               ]
             },
-            "new": true,
-            "old": true,
+            "new": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OffloadState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "old": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OffloadState"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "type": {
               "const": "offload_changed",
               "type": "string"
@@ -4065,6 +4177,60 @@
       ],
       "type": "string"
     },
+    "LinkChange": {
+      "description": "A path's link state before and after a health transition.",
+      "properties": {
+        "new": {
+          "$ref": "#/$defs/LinkState"
+        },
+        "old": {
+          "$ref": "#/$defs/LinkState"
+        }
+      },
+      "required": [
+        "old",
+        "new"
+      ],
+      "type": "object"
+    },
+    "LinkState": {
+      "description": "A path's link state (`path_link_changed`, and `path_state_changed`'s\n`link`): whether it is ready, with the reason when it is not\n(FR-HEALTH-4); its device's carrier and ifindex, `null` without a\ndevice (FR-DISC-5).",
+      "properties": {
+        "carrier": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ifindex": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadinessReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "ready",
+        "carrier",
+        "ifindex"
+      ],
+      "type": "object"
+    },
     "LocalFamilyStatus": {
       "properties": {
         "allowed": {
@@ -4352,6 +4518,24 @@
       ],
       "type": "object"
     },
+    "OffloadReason2": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "interface": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "interface"
+      ],
+      "type": "object"
+    },
     "OffloadReasonList64": {
       "description": "A list whose length depends on the running system (FR-API-6): at most\n`N` entries, in the order given (the producer puts degraded findings\nfirst), and the number of entries left out.",
       "properties": {
@@ -4406,6 +4590,47 @@
       },
       "required": [
         "by_cause"
+      ],
+      "type": "object"
+    },
+    "OffloadState": {
+      "description": "`offload_changed`'s `old` and `new` (FR-EV-1), as\n[`crate::offload::state`] builds them: the state, with the reason of\n`inactive` or the codes of its reasons and the interfaces they concern.",
+      "properties": {
+        "reason": {
+          "enum": [
+            "off",
+            "external_mode",
+            "host_mode",
+            "kernel"
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reasons": {
+          "items": {
+            "$ref": "#/$defs/OffloadReason2"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "state": {
+          "enum": [
+            "active",
+            "suspended",
+            "inactive",
+            "removal_failed"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "reason",
+        "reasons"
       ],
       "type": "object"
     },
@@ -5116,28 +5341,6 @@
       ],
       "type": "string"
     },
-    "Readiness": {
-      "description": "A path's readiness, with the reason when it is not ready (FR-HEALTH-4).",
-      "properties": {
-        "ready": {
-          "type": "boolean"
-        },
-        "reason": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ReadinessReason"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "required": [
-        "ready"
-      ],
-      "type": "object"
-    },
     "ReadinessReason": {
       "description": "Values of `ReadinessReason` (SPEC.md).",
       "enum": [
@@ -5244,6 +5447,42 @@
       ],
       "type": "object"
     },
+    "ReloadChanges": {
+      "description": "The configured objects a reload added or removed (`config_reloaded`),\nby their configured names, each list in the configuration's order.",
+      "properties": {
+        "groups": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "overlays": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "selections": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "uplinks": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "uplinks",
+        "overlays",
+        "selections",
+        "groups"
+      ],
+      "type": "object"
+    },
     "ReloadOutcome": {
       "description": "Values of `ReloadOutcome` (SPEC.md).",
       "enum": [
@@ -5261,6 +5500,33 @@
         "unknown"
       ],
       "type": "string"
+    },
+    "ReloadStep": {
+      "description": "A failed step of a reload's application (`config_reloaded` with\n`partial`): the code of its finding in the reload's answer\n(`apply_failed`, `handshake_mismatch`), the object, the operation and\nthe errno when the kernel gave one (FR-API-3, FR-CFG-7).",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "errno": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "object": {
+          "$ref": "#/$defs/Object"
+        },
+        "operation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "object",
+        "operation"
+      ],
+      "type": "object"
     },
     "RepairedKind": {
       "description": "Values of `RepairedKind` (SPEC.md).",
@@ -5423,6 +5689,33 @@
         "standby",
         "fast",
         "immediate"
+      ],
+      "type": "object"
+    },
+    "RouteFailure": {
+      "description": "The failed route installation that makes a path not ready\n(`route_install_failed`, FR-DISC-7): the operation, the errno and the\nextended acknowledgement, `null` when the kernel gave none (PLAT-1).",
+      "properties": {
+        "errno": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "extack": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation",
+        "errno",
+        "extack"
       ],
       "type": "object"
     },
@@ -6087,6 +6380,36 @@
         "identity",
         "configured",
         "drained"
+      ],
+      "type": "object"
+    },
+    "VpnDefaultChange": {
+      "description": "A family's VPN default sections before and after (`vpn_default_changed`).",
+      "properties": {
+        "new": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Published"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "old": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Published"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "old",
+        "new"
       ],
       "type": "object"
     },

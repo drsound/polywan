@@ -19,6 +19,8 @@ fn event(message: &str) -> Event {
             old: crate::doc::HealthState::Up,
             new: crate::doc::HealthState::Down,
             reason: crate::doc::TransitionReason::ProbeFailed,
+            link: crate::doc::event::LinkChange::default(),
+            failure: None,
         },
         object: crate::doc::Object::path("a", crate::model::Family::V4),
         message: message.into(),

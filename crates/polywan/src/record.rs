@@ -726,7 +726,6 @@ impl Tracker {
                         } else {
                             undeclared_text(k)
                         };
-                        tracing::info!("kill_switch_blocked: {text}");
                         events.push(
                             NewEvent::new(
                                 EventBody::KillSwitchBlocked {
