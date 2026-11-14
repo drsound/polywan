@@ -44,7 +44,10 @@ fn wait_derivation(
     timeout: Duration,
 ) -> Result<Duration> {
     f.wait_status(t, &format!("wg0 {derivation} {reason:?}"), timeout, |s| {
-        overlay(s)["derivation"] == derivation && reason.is_none_or(|r| overlay(s)["reason"] == r)
+        // `not_derived` waited for is the reported one, with its finding.
+        overlay(s)["derivation"] == derivation
+            && reason.is_none_or(|r| overlay(s)["reason"] == r)
+            && (derivation != "not_derived" || overlay(s)["finding"] == "overlay_not_derived")
     })
     .with_context(|| format!("status: {}\nlog:\n{}", f.status().unwrap_or_default(), f.log()))
 }

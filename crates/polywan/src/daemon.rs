@@ -7134,7 +7134,9 @@ impl Daemon {
         self.read_mail_status();
         self.read_hook_user();
         self.check_outage();
-        if std::mem::take(&mut self.status_dirty) {
+        // A step with events changed what the status shows (an outage's
+        // start, for one), whether or not its producer marked it.
+        if std::mem::take(&mut self.status_dirty) || !self.pending_events.is_empty() {
             self.publish_status();
         }
         let now = Instant::now();

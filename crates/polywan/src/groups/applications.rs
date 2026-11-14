@@ -157,7 +157,7 @@ pub fn correlate(l: &mut Listing, status: &serde_json::Value) {
     let mut by_cgroup: BTreeMap<String, String> = BTreeMap::new();
     for g in status["groups"]["groups"].as_array().into_iter().flatten() {
         let Some(key) = g["key"].as_str() else { continue };
-        for a in g["attached"].as_array().into_iter().flatten() {
+        for a in g["attached"]["entries"].as_array().into_iter().flatten() {
             if let Some(c) = a["cgroup"].as_str() {
                 by_cgroup.insert(c.to_owned(), shown(key));
             }
@@ -328,7 +328,7 @@ mod tests {
         correlate(
             &mut l,
             &serde_json::json!({"groups": {"groups": [
-                {"key": "application:org.gnome.Nautilus", "attached": [{"cgroup": nautilus}]}
+                {"key": "application:org.gnome.Nautilus", "attached": {"entries": [{"cgroup": nautilus}], "omitted": 0}}
             ]}}),
         );
         let t = text(&l);

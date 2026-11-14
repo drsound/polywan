@@ -770,6 +770,8 @@ fn as89_effective_handshakes_are_checked() -> Result<()> {
         .flatten()
         .filter(|x| x["code"] == "handshake_mismatch")
         .filter_map(|x| x["object"]["name"].as_str())
+        // A service's name carries its manager (FR-API-7).
+        .filter_map(|n| n.strip_prefix("system/"))
         .collect();
     assert!(
         warned.contains(&plain.as_str()) && warned.contains(&minus.as_str()),
@@ -790,6 +792,8 @@ fn as89_effective_handshakes_are_checked() -> Result<()> {
         .flatten()
         .filter(|x| x["code"] == "handshake_mismatch")
         .filter_map(|x| x["object"]["name"].as_str())
+        // A service's name carries its manager (FR-API-7).
+        .filter_map(|n| n.strip_prefix("system/"))
         .collect();
     // Only the service the reload changed: plain's mismatch, which it did
     // not cause, stays in the status.
