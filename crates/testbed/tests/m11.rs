@@ -154,7 +154,7 @@ fn attached(s: &serde_json::Value, key: &str) -> Vec<String> {
 }
 
 fn has_finding(s: &serde_json::Value, code: &str) -> bool {
-    s["findings"]
+    s["findings"]["entries"]
         .as_array()
         .is_some_and(|a| a.iter().any(|f| f["code"] == code))
 }
@@ -443,7 +443,7 @@ fn as88_a_slice_move_makes_a_runtime_conflict() -> Result<()> {
     })
     .with_context(|| log_tail(f))?;
     let s = f.status()?;
-    let conflict = s["findings"]
+    let conflict = s["findings"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -498,8 +498,8 @@ fn as88_a_slice_holding_polywan_is_never_attached() -> Result<()> {
     })
     .with_context(|| log_tail(f))?;
     let s = f.status()?;
-    assert_eq!(s["status"], "degraded", "{}", s["findings"]);
-    let finding = s["findings"]
+    assert_eq!(s["status"]["state"], "degraded", "{}", s["findings"]["entries"]);
+    let finding = s["findings"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -758,8 +758,8 @@ fn as89_effective_handshakes_are_checked() -> Result<()> {
         "{}",
         s["groups"]
     );
-    assert!(has_finding(&s, "handshake_mismatch"), "{}", s["findings"]);
-    assert_eq!(s["status"], "degraded", "{}", s["findings"]);
+    assert!(has_finding(&s, "handshake_mismatch"), "{}", s["findings"]["entries"]);
+    assert_eq!(s["status"]["state"], "degraded", "{}", s["findings"]["entries"]);
     // Online check-config reports them too, against the candidate.
     let out = f.cli_config(&["check-config", "--json"])?;
     let check: serde_json::Value =

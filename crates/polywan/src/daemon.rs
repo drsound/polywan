@@ -25,8 +25,9 @@ use crate::doc::answer::{DrainAnswer, FailedStep, ForgetAnswer, ReloadAnswer, St
 use crate::doc::event::ResetCounts;
 use crate::doc::finding::logged;
 use crate::doc::{
-    Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Finding, ForgetResult, HealthState, Object, ObjectKind,
-    PortalEndReason, ReloadResult, RepairedKind, SelectionReason, Severity, StartKind, StepKind, WriteResult,
+    Channel, CheckFinding, CheckSeverity, Code, ErrorCode, Feature, Finding, ForgetResult, HealthState, Object,
+    ObjectKind, PortalEndReason, ReloadResult, RepairedKind, SelectionReason, Severity, StartKind, StepKind,
+    WriteResult,
 };
 use crate::events::{self, Bus, EventBody, NewEvent};
 use crate::external;
@@ -1218,7 +1219,22 @@ struct Daemon {
     /// FR-REC-5: the backoff of each failed operation (by [`op_key`]) and
     /// of the global sysctls, the nftables application and the handback.
     backoffs: BTreeMap<String, Retry>,
-    degraded: BTreeSet<&'static str>,
+    /// The degraded findings' history and the overall status's
+    /// transitions (FR-API-7), observed at each publication.
+    incidents: status::IncidentLog,
+    /// Since when the overall status is in its state (RFC 3339, UTC).
+    status_since: String,
+    /// The findings of the degradation reasons the State task detects
+    /// itself (`apply_failed`, `policy_transition`, `ownership_conflict`,
+    /// `external_ruleset_missing`, `kill_switch_compromised`,
+    /// `foreign_flowtable`), by code and object.
+    conditions: Vec<Finding>,
+    /// The last reload since the start (FR-API-6 `daemon`).
+    last_reload: Option<status::LastReload>,
+    /// How the previous run ended, as `daemon_started` reports it.
+    previous_run: status::PreviousRunStatus,
+    /// The start, for the uptime.
+    started_at: std::time::Instant,
     ownership: BTreeMap<RepairedKind, Ownership>,
     /// Artifacts removed by a third party while immediate repairs of their
     /// kind are suspended (FR-COEX-4): re-created only by a full
@@ -2080,7 +2096,12 @@ pub async fn run(opts: Options) -> Result<()> {
         nft_missing: false,
         nft_adopted: None,
         backoffs: BTreeMap::new(),
-        degraded: BTreeSet::new(),
+        incidents: status::IncidentLog::default(),
+        status_since: events::rfc3339(std::time::SystemTime::now()),
+        conditions: Vec::new(),
+        last_reload: None,
+        previous_run: status::PreviousRunStatus::default(),
+        started_at: std::time::Instant::now(),
         ownership: BTreeMap::new(),
         held_rules: Vec::new(),
         held_routes: Vec::new(),
@@ -2219,7 +2240,6 @@ pub async fn run(opts: Options) -> Result<()> {
         status: d.status.subscribe(),
         ring: d.bus.ring(),
         latest: d.bus.subscribe(),
-        started: std::time::Instant::now(),
         orders,
         tester: Arc::new(crate::notifytest::Tester::new(
             d.notify_config.subscribe(),
@@ -2282,6 +2302,10 @@ pub async fn run(opts: Options) -> Result<()> {
         reconcile::Phase::Repairing => StartKind::Repaired,
     };
     let (reason, detail) = previous_end;
+    d.previous_run = status::PreviousRunStatus {
+        reason,
+        detail: detail.clone(),
+    };
     d.started_event = Some(NewEvent::new(
         EventBody::DaemonStarted {
             reason: Some(reason),
@@ -3201,6 +3225,17 @@ fn detection_events(old: &[Finding], new: &[Finding]) -> Vec<NewEvent> {
         .collect()
 }
 
+/// The overall status's reasons (FR-API-7): the codes of the active
+/// degraded findings, each once.
+fn reasons(findings: &[Finding]) -> Vec<Code> {
+    let codes: BTreeSet<Code> = findings
+        .iter()
+        .filter(|f| f.severity() == Severity::Degraded)
+        .map(Finding::code)
+        .collect();
+    codes.into_iter().collect()
+}
+
 /// [`replace_findings`] with the `detection_changed` events of what
 /// appeared or cleared; returns whether anything changed.
 fn replace_detected(slot: &mut Vec<Finding>, new: Vec<Finding>, events: &mut Vec<NewEvent>) -> bool {
@@ -3427,21 +3462,30 @@ impl Daemon {
         if self.cfg.firewall.mode == FirewallMode::External {
             match listing {
                 Ok(Some(l)) => {
-                    self.recover("external_ruleset_missing");
+                    self.condition(Code::ExternalRulesetMissing, Object::daemon(), None);
                     self.compare_external(&l);
                 }
                 Ok(None) => {
                     self.forget_external();
                     // Only the missing table is reported (FR-REC-8).
                     self.status_dirty |= replace_findings(&mut self.nft_findings.external, Vec::new());
-                    self.recover("external_ruleset_mismatch");
-                    if !self.degraded.contains("external_ruleset_missing") {
-                        self.degrade("external_ruleset_missing");
+                    if !self.condition_active(Code::ExternalRulesetMissing) {
                         warn!(
                             "external firewall mode: table inet {} is missing; load `export-nft` output",
                             nft::TABLE
                         );
                     }
+                    self.condition(
+                        Code::ExternalRulesetMissing,
+                        Object::daemon(),
+                        Some((
+                            format!("external firewall mode: table inet {} is not loaded", nft::TABLE),
+                            format!(
+                                "Load the ruleset PolyWAN derives: polywan export-nft > /etc/nftables.d/polywan.nft, then load it with nft -f (or include it in your firewall's configuration). Why: in external firewall mode the administrator loads table inet {}; until it is present, marking, NAT and the kill switch's filter are missing, so PolyWAN's guarantees do not hold.",
+                                nft::TABLE
+                            ),
+                        )),
+                    );
                 }
                 Err(e) => {
                     self.forget_external();
@@ -3493,33 +3537,41 @@ impl Daemon {
         }
     }
 
-    /// Adds a degradation reason; `status_degraded` on the overall
-    /// transition (FR-EV-1, FR-API-2).
-    fn degrade(&mut self, reason: &'static str) {
-        let was_ok = self.degraded.is_empty();
-        if self.degraded.insert(reason) && was_ok {
-            warn!(reason, "status_degraded");
-            self.pending_events.push(NewEvent::new(
-                EventBody::StatusDegraded {
-                    new: vec![reason.to_owned()],
-                },
-                format!("status degraded ({reason})"),
-            ));
-        }
-        self.status_dirty = true;
+    /// Raises (`texts`: summary and detail) or ends (`None`) the State
+    /// task's own degraded finding of `code` about `object`; its lifecycle
+    /// event and the status follow (the overall status is derived from the
+    /// findings at publication, FR-API-7).
+    fn condition(&mut self, code: Code, object: Object, texts: Option<(String, String)>) {
+        let found = texts.and_then(|(summary, detail)| {
+            logged(Finding::new(
+                code,
+                Severity::Degraded,
+                object.clone(),
+                summary,
+                detail,
+                events::rfc3339(std::time::SystemTime::now()),
+            ))
+        });
+        self.conditions_of(code, found.into_iter().collect(), Some(&object));
     }
 
-    /// Clears a degradation reason; `status_recovered` only when no other
-    /// reason remains.
-    fn recover(&mut self, reason: &'static str) {
-        if self.degraded.remove(reason) && self.degraded.is_empty() {
-            info!(reason, "status_recovered");
-            self.pending_events.push(NewEvent::new(
-                EventBody::StatusRecovered { new: Vec::new() },
-                format!("status ok ({reason} cleared)"),
-            ));
-        }
-        self.status_dirty = true;
+    /// Replaces the State task's own findings of `code`: those about
+    /// `only` when given, all of the code otherwise.
+    fn conditions_of(&mut self, code: Code, found: Vec<Finding>, only: Option<&Object>) {
+        let mut new: Vec<Finding> = self
+            .conditions
+            .iter()
+            .filter(|f| f.code() != code || only.is_some_and(|o| f.object() != o))
+            .cloned()
+            .chain(found)
+            .collect();
+        new.sort_by(|a, b| (a.code(), a.object()).cmp(&(b.code(), b.object())));
+        self.status_dirty |= replace_detected(&mut self.conditions, new, &mut self.pending_events);
+    }
+
+    /// Whether a finding of `code` of the State task's own is active.
+    fn condition_active(&self, code: Code) -> bool {
+        self.conditions.iter().any(|f| f.code() == code)
     }
 
     /// The devices below the configured interfaces on the observed system,
@@ -3556,16 +3608,44 @@ impl Daemon {
                     BTreeMap::new()
                 };
                 let found = checks::flowtables(r, &self.cfg, &self.identification, &below);
+                let since = events::rfc3339(std::time::SystemTime::now());
+                let mut matched: Vec<Finding> = Vec::new();
+                for d in found
+                    .items
+                    .iter()
+                    .filter(|d| d.code == Code::ForeignFlowtable && d.is_error())
+                {
+                    if matched.iter().any(|f| *f.object() == d.object) {
+                        continue;
+                    }
+                    matched.extend(logged(Finding::new(
+                        Code::ForeignFlowtable,
+                        Severity::Degraded,
+                        d.object.clone(),
+                        d.summary.clone().unwrap_or_else(|| d.to_string()),
+                        d.message.clone(),
+                        since.clone(),
+                    )));
+                }
                 if !found.has_errors() {
                     if full {
-                        self.recover("foreign_flowtable");
+                        self.conditions_of(Code::ForeignFlowtable, Vec::new(), None);
                         self.offload_reason(Code::ForeignFlowtable, false);
                     }
                 } else {
                     for e in found.errors() {
                         error!("{e}");
                     }
-                    self.degrade("foreign_flowtable");
+                    // Only a full inspection's clears a flowtable's finding
+                    // (FR-CT-2).
+                    if full {
+                        self.conditions_of(Code::ForeignFlowtable, matched, None);
+                    } else {
+                        for f in matched {
+                            let object = f.object().clone();
+                            self.conditions_of(Code::ForeignFlowtable, vec![f], Some(&object));
+                        }
+                    }
                     // FR-OFL-7: suspended while the reason holds.
                     self.offload_reason(Code::ForeignFlowtable, true);
                 }
@@ -3638,7 +3718,6 @@ impl Daemon {
         let found = external::compare(&self.cfg, &snapshot, &self.nft_table, &l.structure, transports);
         let since = events::rfc3339(std::time::SystemTime::now());
         let findings: Vec<Finding> = if found.is_empty() {
-            self.recover("external_ruleset_mismatch");
             self.external_lapsed = None;
             self.external_matched = Some((
                 self.nft_table.clone(),
@@ -3649,7 +3728,6 @@ impl Daemon {
             Vec::new()
         } else {
             self.forget_external();
-            self.degrade("external_ruleset_mismatch");
             logged(Finding::new(
                 Code::ExternalRulesetMismatch,
                 Severity::Degraded,
@@ -4132,11 +4210,6 @@ impl Daemon {
                 since.clone(),
             )));
         }
-        if families.is_empty() {
-            self.recover("kill_switch_unmanaged_family");
-        } else {
-            self.degrade("kill_switch_unmanaged_family");
-        }
         // IMPL-5: no bootstrap window for 10 minutes without the record.
         if let Some((until, why)) = self.windows.record_missing(now) {
             let path = self.state_dir.file(state::WINDOW);
@@ -4188,28 +4261,16 @@ impl Daemon {
 
     /// `ownership_conflict` raised or cleared for `kind` (FR-COEX-4).
     fn conflict_changed(&mut self, kind: RepairedKind, active: bool) {
-        let state = |on: bool| serde_json::Value::from(if on { "active" } else { "ended" });
-        self.pending_events.push(
-            NewEvent::new(
-                EventBody::DetectionChanged {
-                    old: Some(state(!active)),
-                    new: Some(state(active)),
-                    changes: None,
-                },
+        let kind = kind.as_str();
+        let texts = active.then(|| {
+            (
+                format!("a third party keeps removing PolyWAN's {kind}: immediate repairs are suspended"),
                 format!(
-                    "ownership conflict over PolyWAN's {} {}",
-                    kind.as_str(),
-                    if active { "detected" } else { "ended" }
+                    "Find and stop the program that removes PolyWAN's {kind}: the log shows each repair (journalctl -u polywan). PolyWAN repairs it at each full reconciliation meanwhile. Why: it was removed more than 3 times in 5 minutes, so PolyWAN stopped repairing it at once rather than fight over it; until it stays in place, routing may not follow the configuration."
                 ),
             )
-            .object(Object::new(ObjectKind::Artifact, kind.as_str()))
-            .code(Code::OwnershipConflict, Vec::new()),
-        );
-        if active {
-            self.degrade("ownership_conflict");
-        } else if self.ownership.values().all(|o| !o.conflict) {
-            self.recover("ownership_conflict");
-        }
+        });
+        self.condition(Code::OwnershipConflict, Object::new(ObjectKind::Artifact, kind), texts);
     }
 
     fn immediate_repairs(&self, kind: RepairedKind) -> bool {
@@ -6968,12 +7029,16 @@ impl Daemon {
         self.status_dirty |= replace_detected(&mut self.hook_findings, found, &mut self.pending_events);
     }
 
-    /// Emits the events of the step in order, damped (FR-EV-4), then
-    /// publishes the status.
+    /// Publishes the status, then emits the events of the step in order,
+    /// damped (FR-EV-4): a finding is in the status no later than its
+    /// lifecycle event is released (FR-API-7).
     fn flush_events(&mut self) {
         self.read_mail_status();
         self.read_hook_user();
         self.check_outage();
+        if std::mem::take(&mut self.status_dirty) {
+            self.publish_status();
+        }
         let now = Instant::now();
         let mut emitted: Vec<NewEvent> = std::mem::take(&mut self.pending_events)
             .into_iter()
@@ -6985,19 +7050,84 @@ impl Daemon {
                 log_damped(&e);
                 self.bus.emit(e);
             }
-            self.totals().events_dropped = self.bus.dropped();
-            self.status_dirty = true;
+            let dropped = self.bus.dropped();
+            if dropped != self.totals().events_dropped {
+                self.totals().events_dropped = dropped;
+                self.status_dirty = true;
+            }
         }
         // FR-MAIL-5: the outage decisions reach the email notifier after
         // the step's events are queued (Codex PK13B-C20).
         self.outages.publish();
         if std::mem::take(&mut self.status_dirty) {
-            let s = Arc::new(self.snapshot());
-            if self.notifier.is_some() {
-                self.status_line = s.summary();
-            }
-            self.status.send_replace(s);
+            self.publish_status();
         }
+    }
+
+    /// Publishes the status snapshot: the overall status, its reasons, the
+    /// features and the incidents derived from every active finding
+    /// (FR-API-6, FR-API-7), with `status_degraded` or `status_recovered`
+    /// queued on the overall transition (FR-EV-1).
+    fn publish_status(&mut self) {
+        let wall = std::time::SystemTime::now();
+        let now = events::rfc3339(wall);
+        let offload = self.offload_published();
+        let mut findings = self.findings(&offload.findings);
+        status::order(&mut findings);
+        if let Some(degraded) = self.incidents.observe(&findings, &now) {
+            self.status_since = now;
+            if degraded {
+                let reasons = reasons(&findings);
+                let words: Vec<String> = reasons.iter().map(|c| c.as_str().to_owned()).collect();
+                warn!(reasons = %words.join(", "), "status_degraded");
+                self.pending_events.push(NewEvent::new(
+                    EventBody::StatusDegraded { new: words.clone() },
+                    format!("status degraded ({})", words.join(", ")),
+                ));
+            } else {
+                info!("status_recovered");
+                self.pending_events.push(NewEvent::new(
+                    EventBody::StatusRecovered { new: Vec::new() },
+                    "status ok".to_owned(),
+                ));
+            }
+        }
+        let s = Arc::new(self.snapshot(findings, offload));
+        self.status_line = s.status.summary.as_str().to_owned();
+        self.status.send_replace(s);
+    }
+
+    /// Offload's published section and findings.
+    fn offload_published(&self) -> crate::offload::status::Published {
+        let applied = self.nft_applied.as_ref().and_then(|(t, _)| t.flowtable.as_ref());
+        crate::offload::status::published(&self.offload, &self.cfg, applied, &events::rfc3339(self.started))
+    }
+
+    /// Every active runtime finding, offload's (`offload`) included.
+    fn findings(&self, offload: &[Finding]) -> Vec<Finding> {
+        self.config_findings
+            .iter()
+            .chain(&self.file_findings)
+            .chain(self.nft_findings.all())
+            .chain(&self.conditions)
+            .chain(&self.overlays.findings)
+            .chain(&self.route_findings)
+            .chain(&self.socket_findings)
+            .chain(&self.connect_findings)
+            .chain(&self.manager_findings)
+            .chain(&self.group_findings)
+            .chain(&self.endpoint_findings)
+            .chain(&self.tailscale_findings)
+            .chain(&self.mail_findings)
+            .chain(&self.hook_findings)
+            .chain(&self.unlabelled)
+            .chain(&self.undeclared)
+            .chain(&self.identity_findings)
+            .chain(&self.gateway_findings)
+            .chain(&self.bindings.1)
+            .chain(offload)
+            .cloned()
+            .collect()
     }
 
     /// IMPL-10: `READY=1` once the listeners are open and the initial
@@ -7053,32 +7183,67 @@ impl Daemon {
         }
     }
 
-    /// The status of FR-API-2.
-    fn snapshot(&self) -> Status {
+    /// The status of FR-API-6 with every active finding (`findings`, in
+    /// FR-API-6's order) and offload's section.
+    fn snapshot(&self, findings: Vec<Finding>, offload: crate::offload::status::Published) -> Status {
         let wall = std::time::SystemTime::now();
         let boot_now = now_ms();
         let since = |ms: u64| events::rfc3339(wall - Duration::from_millis(boot_now.saturating_sub(ms)));
         // Every managed family, also before its set first changes, and none
         // that a reload stopped managing.
-        let mut active = BTreeMap::new();
+        let mut active_sets = BTreeMap::new();
         for family in Family::ALL.into_iter().filter(|f| self.cfg.manages(*f)) {
             let set = self.active.get(&family).into_iter().flatten();
-            active.insert(family.key(), self.cfg.uplink_names(set));
+            active_sets.insert(family.key(), self.cfg.uplink_names(set));
         }
-        let applied = self.nft_applied.as_ref().and_then(|(t, _)| t.flowtable.as_ref());
-        let offload =
-            crate::offload::status::published(&self.offload, &self.cfg, applied, &events::rfc3339(self.started));
+        let kill_switch = self.kill_switch_status();
+        let udp_recovery = self.recovery_status();
+        let features = status::features(&findings, |feature| match feature {
+            Feature::Offload => offload.section.state == "inactive",
+            Feature::UdpRecovery => udp_recovery.state == "inactive",
+            Feature::KillSwitch => kill_switch.state == "off",
+            Feature::Overlays => self.cfg.overlays.is_empty(),
+            Feature::Groups => self.cfg.config.groups().is_empty(),
+            Feature::Notifications => self.cfg.notify.email.is_none() && self.cfg.notify.hooks.is_empty(),
+        });
+        let reasons = reasons(&findings);
+        let state = if reasons.is_empty() {
+            status::StatusState::Ok
+        } else {
+            status::StatusState::Degraded
+        };
+        let summary = status::summary_line(state, &findings, &active_sets);
         Status {
-            version: env!("CARGO_PKG_VERSION"),
-            instance: self.bus.instance().to_owned(),
-            started: events::rfc3339(self.started),
-            config_digest: self.cfg.digest.clone(),
-            generation: status::Generations {
-                desired: self.desired_generation,
-                applied: self.applied_generation,
+            daemon: status::DaemonSection {
+                version: env!("CARGO_PKG_VERSION"),
+                instance: self.bus.instance().to_owned(),
+                started: events::rfc3339(self.started),
+                uptime_seconds: status::Uptime(Some(self.started_at)),
+                previous_run: self.previous_run.clone(),
+                config_digest: self.cfg.digest.clone(),
+                generation: status::Generations {
+                    desired: self.desired_generation,
+                    applied: self.applied_generation,
+                },
+                last_reload: self.last_reload.clone(),
+                mode: if self.cfg.config.host_mode() {
+                    status::Mode::Host
+                } else {
+                    status::Mode::Router
+                },
+                firewall: self.cfg.firewall.mode,
             },
-            status: if self.degraded.is_empty() { "ok" } else { "degraded" },
-            reasons: self.degraded.iter().copied().collect(),
+            status: status::OverallStatus {
+                state,
+                reasons,
+                since: self.status_since.clone(),
+                summary,
+            },
+            features,
+            findings: status::FindingsSection {
+                active: findings.into_iter().collect(),
+                incidents: self.incidents.published(),
+            },
             uplinks: self
                 .cfg
                 .uplinks
@@ -7169,35 +7334,12 @@ impl Daemon {
                     })
                 })
                 .collect(),
-            active,
-            findings: self
-                .config_findings
-                .iter()
-                .chain(&self.file_findings)
-                .chain(self.nft_findings.all())
-                .chain(&self.overlays.findings)
-                .chain(&self.route_findings)
-                .chain(&self.socket_findings)
-                .chain(&self.connect_findings)
-                .chain(&self.manager_findings)
-                .chain(&self.group_findings)
-                .chain(&self.endpoint_findings)
-                .chain(&self.tailscale_findings)
-                .chain(&self.mail_findings)
-                .chain(&self.hook_findings)
-                .chain(&self.unlabelled)
-                .chain(&self.undeclared)
-                .chain(&self.identity_findings)
-                .chain(&self.gateway_findings)
-                .chain(&self.bindings.1)
-                .chain(&offload.findings)
-                .cloned()
-                .collect(),
+            active_sets,
             bindings: self.bindings.0.clone(),
             overlays: self.overlay_status(),
             vpn_default: self.vpn.published().map(|(f, p)| (f.key(), p.clone())).collect(),
-            kill_switch: self.kill_switch_status(),
-            udp_recovery: self.recovery_status(),
+            kill_switch,
+            udp_recovery,
             offload: offload.section,
             portal_login: self.portal_status(),
             notifications: self.notifications_status(),
@@ -7297,17 +7439,6 @@ impl Daemon {
         let since = events::rfc3339(std::time::SystemTime::now());
         let found = report::findings(&p.snapshot, &since);
         self.status_dirty |= replace_detected(&mut self.group_findings, found, &mut self.pending_events);
-        for code in report::DEGRADING {
-            let on = self
-                .group_findings
-                .iter()
-                .any(|f| f.code() == code && f.severity() == Severity::Degraded);
-            if on {
-                self.degrade(code.as_str());
-            } else if self.degraded.contains(code.as_str()) {
-                self.recover(code.as_str());
-            }
-        }
         if let Some((seq, failed)) = &p.confirmed
             && let Some(Active::Applying {
                 answer:
@@ -8255,23 +8386,9 @@ impl Daemon {
         found.extend(self.vpn.detections().cloned());
         found.extend(self.offload_routing());
         found.extend(self.discovery_detections());
-        let Some(old) = refresh(&mut self.route_findings, &found, &mut self.pending_events) else {
-            return;
-        };
-        let degraded = |v: &[Finding]| -> BTreeSet<Code> {
-            v.iter()
-                .filter(|f| f.severity() == Severity::Degraded)
-                .map(Finding::code)
-                .collect()
-        };
-        let (was, is) = (degraded(&old), degraded(&self.route_findings));
-        for c in is.difference(&was) {
-            self.degrade(c.as_str());
+        if refresh(&mut self.route_findings, &found, &mut self.pending_events).is_some() {
+            self.status_dirty = true;
         }
-        for c in was.difference(&is) {
-            self.recover(c.as_str());
-        }
-        self.status_dirty = true;
     }
 
     /// Discovery's detections over the view, at every pass (design note 12
@@ -9234,8 +9351,8 @@ impl Daemon {
                     None,
                     None,
                 ));
+                self.apply_failed(&format!("set sysctls of {i}"));
                 self.sysctls_failed.insert(i.clone(), e);
-                self.degrade("apply_failed");
                 let r = Retry::after(self.sysctl_retries.get(&i));
                 self.sysctl_retries.insert(i, r);
             }
@@ -9897,11 +10014,6 @@ impl Daemon {
         }
         if changed {
             self.status_dirty = true;
-            if self.overlays.findings.is_empty() {
-                self.recover("overlay_not_derived");
-            } else {
-                self.degrade("overlay_not_derived");
-            }
         }
     }
 
@@ -10499,7 +10611,7 @@ impl Daemon {
         rt.removal_owed = false;
         rt.left_at_start = false;
         if std::mem::take(&mut rt.removal_failed) {
-            self.recover("offload_removal_failed");
+            self.status_dirty = true;
         }
     }
 
@@ -10546,7 +10658,7 @@ impl Daemon {
             (Ok(()), _) => format!("flowtable {} is still in table inet {}", nft::FLOWTABLE, nft::TABLE),
         };
         error!("offload removal failed: guarantees unavailable: {error}");
-        self.degrade("offload_removal_failed");
+        self.status_dirty = true;
         self.failed(
             Failure::new("remove the offload objects", FailureKind::Nftables, error),
             OFFLOAD_REMOVAL_ATTEMPT.to_owned(),
@@ -10666,11 +10778,11 @@ impl Daemon {
             }
         }
         if !self.transition_guarded() {
-            self.recover("policy_transition");
+            self.condition(Code::PolicyTransition, Object::daemon(), None);
         }
         // FR-KS-8: repaired (the kill switch's artifacts are never held).
         if !self.nft_missing {
-            self.recover("kill_switch_compromised");
+            self.condition(Code::KillSwitchCompromised, Object::daemon(), None);
         }
         // FR-COEX-3: a repair is reported once it completed, not while
         // FR-COEX-4 holds it (PK7-F12).
@@ -10728,7 +10840,7 @@ impl Daemon {
                 Op::DeleteRule(o) if self.layout.kind(o.priority) == Some(RuleKind::TransitionGuard) => {
                     info!(family = %o.family, "transition guard removed: local policy rules are consistent");
                     if !self.transition_guarded() {
-                        self.recover("policy_transition");
+                        self.condition(Code::PolicyTransition, Object::daemon(), None);
                     }
                 }
                 _ => {}
@@ -10795,7 +10907,14 @@ impl Daemon {
         // FR-REC-3: a failure keeps the guard until the rules are
         // consistent again, with reason `policy_transition`.
         if failed && self.transition_guarded() {
-            self.degrade("policy_transition");
+            self.condition(
+                Code::PolicyTransition,
+                Object::daemon(),
+                Some((
+                    "local policy rules are incomplete after a failed step: the transition guard rejects the host's own traffic that falls through them".to_owned(),
+                    "Check the failed rule operation in the log (journalctl -u polywan) and correct its cause; PolyWAN retries it and removes the guard once the local policy rules are consistent. Why: while local policy rules are being replaced, an unreachable rule after them keeps the host's own connections from being routed by an incomplete set; a failed step keeps it in place.".to_owned(),
+                )),
+            );
         }
     }
 
@@ -11129,10 +11248,24 @@ impl Daemon {
     }
 
     fn applied(&mut self) {
-        if self.sysctls_failed.is_empty() && self.backoffs.is_empty() && self.degraded.contains("apply_failed") {
+        if self.sysctls_failed.is_empty() && self.backoffs.is_empty() && self.condition_active(Code::ApplyFailed) {
             info!("desired state fully applied");
-            self.recover("apply_failed");
+            self.condition(Code::ApplyFailed, Object::daemon(), None);
         }
+    }
+
+    /// The `apply_failed` finding, naming the last failed step (FR-REC-5).
+    fn apply_failed(&mut self, operation: &str) {
+        self.condition(
+            Code::ApplyFailed,
+            Object::daemon(),
+            Some((
+                format!("PolyWAN could not apply part of its configuration: {operation} failed"),
+                format!(
+                    "Check the failed step and its error in the log (journalctl -u polywan) and correct its cause; PolyWAN retries it with a backoff of 1 s to 60 s, and the status recovers once every step is applied. Why: a reconciliation step failed (the last: {operation}), so part of what the configuration asks for does not hold until it succeeds."
+                ),
+            )),
+        );
     }
 
     /// FR-REC-5: report, count, retry with exponential backoff (1 s to 60 s).
@@ -11142,7 +11275,7 @@ impl Daemon {
         error!(operation = %f.op, kind = f.kind.as_str(), errno = ?f.errno, extack = ?f.extack, failures = count, "apply_failed: {}", f.error);
         self.pending_events
             .push(failure_event(&f.op, f.kind, f.errno, f.extack.as_deref()));
-        self.degrade("apply_failed");
+        self.apply_failed(&f.op);
         // FR-REC-5: a command not yet applied reports the failed step.
         if let Some(Active::Applying { answer, reply, .. }) =
             self.command.take_if(|c| matches!(c, Active::Applying { .. }))
@@ -11238,7 +11371,14 @@ impl Daemon {
     /// switch depends on; the reason holds until the repair completes.
     fn kill_switch_compromised(&mut self) {
         warn!("an artifact the kill switch depends on was removed or altered by a third party: repairing it");
-        self.degrade("kill_switch_compromised");
+        self.condition(
+            Code::KillSwitchCompromised,
+            Object::daemon(),
+            Some((
+                "an artifact the kill switch depends on was removed or altered by a third party: repairing it".to_owned(),
+                "Find and stop the program that changes PolyWAN's nftables table or rules: the log shows each repair (journalctl -u polywan). Why: until the repair completes, the kill switch may not stop traffic that should leave only through an overlay.".to_owned(),
+            )),
+        );
     }
 
     /// A transaction on nftables (design note 7 D10): another process's
@@ -11709,6 +11849,12 @@ impl Daemon {
         for e in &errors {
             error!("reload_failed: {} {e}", e.code.as_str());
         }
+        self.last_reload = Some(status::LastReload {
+            at: events::rfc3339(std::time::SystemTime::now()),
+            result: ReloadResult::Rejected,
+            digest: digest.clone(),
+        });
+        self.status_dirty = true;
         // A reload requested through the control socket gets the
         // findings (FR-API-3, FR-CFG-8, IMPL-11), unless another reload
         // follows.
@@ -12006,6 +12152,12 @@ impl Daemon {
         self.bus.select("email", Some(email_selection(&self.cfg)));
         self.notify_config.send_replace(Arc::new(self.cfg.notify.clone()));
         info!("config_reloaded");
+        // Package 17b: `partial` once the application completes (E1).
+        self.last_reload = Some(status::LastReload {
+            at: events::rfc3339(std::time::SystemTime::now()),
+            result: ReloadResult::Applied,
+            digest: Some(self.cfg.digest.clone()),
+        });
         self.offload_reload = true;
         // A new configuration restarts FR-OFL-9's sequence: no earlier
         // failure is attributed to its table (Fable PK11A-F40, Codex

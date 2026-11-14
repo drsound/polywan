@@ -263,14 +263,43 @@ Status and event requests are served from snapshots and never wait for the routi
 
 ```json polywan:StatusDocument
 {
-  "version": "2.0.0",
-  "instance": "6f1d0c2b9a8e4f3d2c1b0a9f8e7d6c5b",
-  "started": "2026-10-06T06:58:39.871Z",
-  "uptime_seconds": 11520,
-  "config_digest": "9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab",
-  "generation": { "desired": 14, "applied": 14 },
-  "status": "ok",
-  "reasons": [],
+  "daemon": {
+    "version": "2.1.0",
+    "instance": "6f1d0c2b9a8e4f3d2c1b0a9f8e7d6c5b",
+    "started": "2026-10-06T06:58:39.871Z",
+    "uptime_seconds": 11520,
+    "previous_run": { "reason": "clean", "detail": null },
+    "config_digest": "9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab",
+    "generation": { "desired": 14, "applied": 14 },
+    "last_reload": {
+      "at": "2026-10-06T08:12:40.215Z",
+      "result": "applied",
+      "digest": "9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab"
+    },
+    "mode": "router",
+    "firewall": "managed"
+  },
+  "status": {
+    "state": "ok",
+    "reasons": [],
+    "since": "2026-10-06T06:58:41.002Z",
+    "summary": "status ok; active ipv4: fiber; active ipv6: none"
+  },
+  "features": {
+    "offload": { "state": "full", "codes": [], "since": null },
+    "udp_recovery": { "state": "full", "codes": [], "since": null },
+    "kill_switch": { "state": "full", "codes": [], "since": null },
+    "overlays": { "state": "full", "codes": [], "since": null },
+    "groups": { "state": "full", "codes": [], "since": null },
+    "notifications": { "state": "full", "codes": [], "since": null },
+    "reduced": [],
+    "counts": {}
+  },
+  "findings": {
+    "entries": [],
+    "omitted": 0,
+    "incidents": { "entries": [], "omitted": 0, "appearances": {} }
+  },
   "uplinks": [
     {
       "name": "fiber", "id": 1, "interface": "wan0",
@@ -320,7 +349,7 @@ Status and event requests are served from snapshots and never wait for the routi
       }
     }
   ],
-  "active": { "ipv4": ["fiber"], "ipv6": [] },
+  "active_sets": { "ipv4": ["fiber"], "ipv6": [] },
   "bindings": {
     "kinds": [
       {
@@ -398,15 +427,19 @@ Status and event requests are served from snapshots and never wait for the routi
         }
       }
     ],
-    "bootstrap": [{ "overlay": "wg0", "state": "closed" }]
+    "bootstrap": [{ "overlay": "wg0", "state": "closed" }],
+    "portal_login": null,
+    "tailscale": null
   },
   "udp_recovery": {
     "state": "active",
+    "reason": null,
     "note": "UDP recovery is a best-effort reselection based on each flow's original classification: flows are judged by the policy and lines they were classified with, not by the current configuration.",
     "refused": []
   },
   "offload": {
     "state": "active",
+    "reason": null,
     "reasons": [],
     "retirements": {
       "by_cause": { "startup": 1, "foreign_routing": 6, "neighbour": 2 },
@@ -469,8 +502,7 @@ Status and event requests are served from snapshots and never wait for the routi
     "launches_not_followed": [],
     "launches_not_followable": [],
     "unmatched_scopes": []
-  },
-  "findings": []
+  }
 }
 ```
 

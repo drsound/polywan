@@ -980,7 +980,7 @@ fn detection_states(f: &Polywan, code: Code, object: &str, after: u64) -> Result
 
 /// Whether the status shows a finding of `code` for `object`.
 fn shown(s: &serde_json::Value, code: Code, object: &str) -> bool {
-    s["findings"].as_array().is_some_and(|v| {
+    s["findings"]["entries"].as_array().is_some_and(|v| {
         v.iter()
             .any(|x| x["code"] == code.as_str() && x["object"]["name"] == object)
     })
@@ -1092,7 +1092,7 @@ fn as41_a_downlink_prefix_at_runtime(fam: Family) -> Result<()> {
     assert!(
         detection_states(&f, code, "lan", cursor)?.is_empty() && !shown(&f.status()?, code, "lan"),
         "{fam}: lan appearing with its prefix raised the warning: events {events:?}; findings {}; log since the link came up:\n{}",
-        f.status()?["findings"],
+        f.status()?["findings"]["entries"],
         f.log().get(up..).unwrap_or_default()
     );
     // Appearing without it (noprefixroute), then the address as before.
@@ -1179,7 +1179,7 @@ fn as41_a_probe_target_becomes_local(fam: Family) -> Result<()> {
 /// Whether the status shows a finding of `code` for uplink `name` naming
 /// `family` (FR-ROUTE-11's objects).
 fn of_family(s: &serde_json::Value, code: Code, name: &str, family: Family) -> bool {
-    s["findings"].as_array().is_some_and(|v| {
+    s["findings"]["entries"].as_array().is_some_and(|v| {
         v.iter().any(|x| {
             x["code"] == code.as_str() && x["object"]["name"] == name && x["object"]["family"] == family.to_string()
         })
@@ -2027,7 +2027,7 @@ fn as98_ping_unanswered(fam: Family) -> Result<()> {
     f.wait_status(&t, "ping_unanswered for a", Duration::from_secs(35), shown)
         .with_context(|| {
             let s = f.status().unwrap_or_default();
-            let codes: Vec<&serde_json::Value> = s["findings"]
+            let codes: Vec<&serde_json::Value> = s["findings"]["entries"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -2203,8 +2203,13 @@ fn as87_detection_changed_is_damped(fam: Family) -> Result<()> {
     f.wait_status(&t, "the foreign rule reported", Duration::from_secs(3), |s| {
         shown_at_all(s, code)
     })
-    .with_context(|| format!("{:#}", f.status().map(|s| s["findings"].clone()).unwrap_or_default()))?;
-    expect_code(&f.status()?["findings"], code);
+    .with_context(|| {
+        format!(
+            "{:#}",
+            f.status().map(|s| s["findings"]["entries"].clone()).unwrap_or_default()
+        )
+    })?;
+    expect_code(&f.status()?["findings"]["entries"], code);
     t.router().sh(&del)?;
     f.wait_status(&t, "the foreign rule gone", Duration::from_secs(3), |s| {
         !shown_at_all(s, code)

@@ -798,7 +798,9 @@ fn as33_flowtable_inspection_and_external_mode() -> Result<()> {
     f.wait_log(&t, "status_degraded", 1, Duration::from_secs(15))?;
     assert!(f.log().contains("flowtable inet ftm f"), "{}", f.log());
     assert!(
-        f.status()?["reasons"].to_string().contains("foreign_flowtable"),
+        f.status()?["status"]["reasons"]
+            .to_string()
+            .contains("foreign_flowtable"),
         "the reason is foreign_flowtable (FR-CT-2)"
     );
     std::fs::write(&flag, "")?;
@@ -2579,7 +2581,7 @@ fn as23_external_firewall_mode(fam: Family) -> Result<()> {
     // FR-FW-2: a policy added by a reload after the export leaves the
     // loaded table out of date until it is exported and loaded again.
     let stale = |f: &polywan::Polywan| -> Result<Option<serde_json::Value>> {
-        Ok(f.status()?["findings"]
+        Ok(f.status()?["findings"]["entries"]
             .as_array()
             .into_iter()
             .flatten()
@@ -2615,7 +2617,7 @@ fn as23_external_firewall_mode(fam: Family) -> Result<()> {
     t.wait_for("the loaded table up to date", Duration::from_secs(13), || {
         Ok(stale(&f)?.is_none())
     })?;
-    assert_eq!(f.status()?["status"], "ok");
+    assert_eq!(f.status()?["status"]["state"], "ok");
     Ok(())
 }
 

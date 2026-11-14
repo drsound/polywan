@@ -398,7 +398,7 @@ fn as98_forwarding_blocked_by_another_firewall(fam: Family) -> Result<()> {
         Family::V6 => "ipv6",
     };
     let finding = |status: &serde_json::Value| {
-        status["findings"]
+        status["findings"]["entries"]
             .as_array()
             .into_iter()
             .flatten()
@@ -810,9 +810,12 @@ fn api_status_and_events_through_the_sockets() -> Result<()> {
     assert_eq!(mode(&f.control_socket())?, (0o660, 0, 0));
     assert_eq!(mode(&f.lock)?.0, 0o600);
     let s = f.status()?;
-    assert_eq!(s["status"], "ok", "{s}");
-    assert_eq!(s["active"]["ipv4"], serde_json::json!(["a", "b"]), "{s}");
-    assert_eq!(s["generation"]["desired"], s["generation"]["applied"], "{s}");
+    assert_eq!(s["status"]["state"], "ok", "{s}");
+    assert_eq!(s["active_sets"]["ipv4"], serde_json::json!(["a", "b"]), "{s}");
+    assert_eq!(
+        s["daemon"]["generation"]["desired"], s["daemon"]["generation"]["applied"],
+        "{s}"
+    );
     let paths = s["paths"].as_array().cloned().unwrap_or_default();
     assert!(
         paths
@@ -918,7 +921,7 @@ fn api_socket_lifecycle() -> Result<()> {
     assert!(status.exists() && control.exists());
     f.start(&t)?;
     f.wait_installed(&t)?;
-    assert_eq!(f.status()?["status"], "ok");
+    assert_eq!(f.status()?["status"]["state"], "ok");
     let api = |extra: &str| {
         let mut c = polywan::ipv4(&ab());
         c += &format!("\n[api]\nsocket = \"{}\"\ngroup = \"root\"\n{extra}", control.display());
@@ -1379,7 +1382,7 @@ fn api_reload_answers_once_its_generation_is_applied() -> Result<()> {
     f.set_env("POLYWAN_TEST_SLOW_WRITES", &writes.display().to_string());
     f.start(&t)?;
     f.wait_settled(&t)?;
-    let before = f.status()?["generation"]["applied"].as_u64().unwrap_or(0);
+    let before = f.status()?["daemon"]["generation"]["applied"].as_u64().unwrap_or(0);
     // Each persistence job of the reload (the sysctls of each line and the
     // global ones at least) takes 300 ms: an answer before the application
     // shows. Not more: under the gate's load the application's nft runs
@@ -1388,7 +1391,7 @@ fn api_reload_answers_once_its_generation_is_applied() -> Result<()> {
     // injection, then an offload retirement's nft runs of 1.7 s and 0.6 s).
     std::fs::write(&writes, "300")?;
     f.reload_with(&polywan::dual(&ab()))?;
-    let applied = f.status()?["generation"]["applied"].as_u64().unwrap_or(0);
+    let applied = f.status()?["daemon"]["generation"]["applied"].as_u64().unwrap_or(0);
     let forwarding = t.router().output("sysctl", ["-n", "net.ipv6.conf.all.forwarding"])?;
     std::fs::remove_file(&writes)?;
     assert!(
@@ -1452,14 +1455,14 @@ fn api_reload_and_forget() -> Result<()> {
     let f = t.start_polywan(&polywan::ipv4(&ab()))?;
     f.wait_installed(&t)?;
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
-    let before = f.status()?["generation"]["applied"].as_u64().unwrap_or(0);
+    let before = f.status()?["daemon"]["generation"]["applied"].as_u64().unwrap_or(0);
     let out = f.reload_with(&polywan::ipv4(&[
         polywan::UplinkSpec::new(Uplink::A).weight(3),
         polywan::UplinkSpec::new(Uplink::B),
     ]))?;
     let text = polywan::output_text(&out);
     assert!(text.contains("configuration reloaded"), "{text}");
-    assert!(f.status()?["generation"]["applied"].as_u64().unwrap_or(0) > before);
+    assert!(f.status()?["daemon"]["generation"]["applied"].as_u64().unwrap_or(0) > before);
     // Validation errors go to the client, not to the public event.
     f.write_config(&format!("bogus_key = 1\n{}", polywan::ipv4(&ab())))?;
     let out = f.reload_cli()?;
@@ -2426,7 +2429,7 @@ fn as51_floods_and_slow_clients() -> Result<()> {
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
     // Long polls fill the status socket until an event.
     let s = f.status()?;
-    let instance = s["instance"].as_str().context("instance")?.to_owned();
+    let instance = s["daemon"]["instance"].as_str().context("instance")?.to_owned();
     let latest = f.latest_event()?;
     let head = format!("GET /v1/events?instance={instance}&after={latest}&wait=30 HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n");
     let polls = t.agent_child(&["hold", &status, "--count", "16", "--head", &head, "--seconds", "40"])?;
@@ -2612,7 +2615,7 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
     f.write_config(&appended)?;
     f.reload()?;
     f.wait_status(&t, "apply_failed", Duration::from_secs(15), |s| {
-        s["reasons"].to_string().contains("apply_failed")
+        s["status"]["reasons"].to_string().contains("apply_failed")
     })?;
     let r = local(1001)?;
     assert!(
@@ -2632,7 +2635,7 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
     f.write_config(&before)?;
     f.reload()?;
     f.wait_status(&t, "policy_transition", Duration::from_secs(15), |s| {
-        s["reasons"].to_string().contains("policy_transition")
+        s["status"]["reasons"].to_string().contains("policy_transition")
     })?;
     assert!(
         polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1468:")),
@@ -2658,7 +2661,9 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
         "u1 on A again"
     );
     t.wait_for("the reason to clear", Duration::from_secs(5), || {
-        Ok(!f.status()?["reasons"].to_string().contains("policy_transition"))
+        Ok(!f.status()?["status"]["reasons"]
+            .to_string()
+            .contains("policy_transition"))
     })?;
 
     // A crash in the middle of a rewrite, after the guard and before the
@@ -3026,7 +3031,7 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
     );
     let mut f = ks_core_start(&t, &config, &families)?;
     let forks = |s: &serde_json::Value| {
-        s["findings"]
+        s["findings"]["entries"]
             .as_array()
             .into_iter()
             .flatten()
@@ -3039,7 +3044,7 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
     assert!(!f.log().contains(other), "own changes read as another's:\n{}", f.log());
     let s = f.status()?;
     for reason in ["kill_switch_compromised", "ownership_conflict"] {
-        assert!(!s["reasons"].to_string().contains(reason), "{reason}: {s}");
+        assert!(!s["status"]["reasons"].to_string().contains(reason), "{reason}: {s}");
     }
     ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::NftPathForks);
     // A third party's deletion is still another's, and repaired.
@@ -3377,7 +3382,9 @@ fn ks_core_artifacts_are_repaired_during_a_conflict() -> Result<()> {
         f.log()
     );
     t.wait_for("kill_switch_compromised cleared", Duration::from_secs(15), || {
-        Ok(!f.status()?["reasons"].to_string().contains("kill_switch_compromised"))
+        Ok(!f.status()?["status"]["reasons"]
+            .to_string()
+            .contains("kill_switch_compromised"))
     })?;
     // The trial, 5 s after the last removal, restores the held rules.
     t.wait_for("the trial repair", Duration::from_secs(20), || {
@@ -3409,7 +3416,7 @@ fn as98_a_conntrack_zone_on_a_downlink_with_offload_off() -> Result<()> {
         "nft add table inet t && nft add chain inet t p '{ type filter hook prerouting priority -300; }' && nft add rule inet t p iifname lan ct zone set 1",
     )?;
     let finding = |s: &serde_json::Value| {
-        s["findings"]
+        s["findings"]["entries"]
             .as_array()
             .into_iter()
             .flatten()
@@ -3431,13 +3438,13 @@ fn as98_a_conntrack_zone_on_a_downlink_with_offload_off() -> Result<()> {
         "{x:#}"
     );
     assert!(
-        !s["findings"]
+        !s["findings"]["entries"]
             .as_array()
             .into_iter()
             .flatten()
             .any(|x| x["code"] == Code::OffloadConntrackZone.as_str()),
         "{:#}",
-        s["findings"]
+        s["findings"]["entries"]
     );
     let out = f.cli_config(&["check-config"])?;
     let text = polywan::output_text(&out);

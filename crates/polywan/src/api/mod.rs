@@ -154,7 +154,6 @@ pub struct Shared {
     pub status: watch::Receiver<Arc<Status>>,
     pub ring: Arc<Mutex<Ring>>,
     pub latest: watch::Receiver<u64>,
-    pub started: std::time::Instant,
     pub orders: mpsc::Sender<Order>,
     /// Notification tests (FR-MAIL-4), outside the State task.
     pub tester: Arc<crate::notifytest::Tester>,
@@ -1180,24 +1179,22 @@ fn metrics(shared: &Shared) -> Reply {
     r
 }
 
-/// The status document (FR-API-6): the published snapshot and the uptime.
+/// The status document (FR-API-6): the published snapshot, whose uptime
+/// is computed as it is serialised.
 #[derive(Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "StatusDocument"))]
-pub struct StatusReply {
-    #[serde(flatten)]
-    status: Arc<Status>,
-    uptime_seconds: u64,
-}
+#[serde(transparent)]
+pub struct StatusReply(Arc<Status>);
 
 impl StatusReply {
-    pub fn new(status: Arc<Status>, uptime_seconds: u64) -> StatusReply {
-        StatusReply { status, uptime_seconds }
+    pub fn new(status: Arc<Status>) -> StatusReply {
+        StatusReply(status)
     }
 }
 
 fn status(shared: &Shared) -> Reply {
-    let reply = StatusReply::new(Arc::clone(&shared.status.borrow()), shared.started.elapsed().as_secs());
+    let reply = StatusReply::new(Arc::clone(&shared.status.borrow()));
     document(StatusCode::OK, &reply)
 }
 

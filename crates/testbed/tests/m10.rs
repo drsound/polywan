@@ -423,7 +423,7 @@ fn wait_accepted(
 
 /// The status section `notifications` of `f`.
 fn has_finding(s: &serde_json::Value, code: &str) -> bool {
-    s["findings"]
+    s["findings"]["entries"]
         .as_array()
         .is_some_and(|a| a.iter().any(|f| f["code"] == code))
 }
@@ -1398,7 +1398,7 @@ fn fr_hook_3_hook_user_turned_privileged_at_run_time() -> Result<()> {
         Ok(())
     };
     let invalid = |s: &serde_json::Value| {
-        s["findings"]
+        s["findings"]["entries"]
             .as_array()
             .and_then(|a| a.iter().find(|x| x["code"] == Code::HookUserInvalid.as_str()).cloned())
     };
@@ -1429,8 +1429,9 @@ fn fr_hook_3_hook_user_turned_privileged_at_run_time() -> Result<()> {
             f.log()
         );
         let s = f.status()?;
-        let finding = invalid(&s).with_context(|| format!("{what}: no hook_user_invalid: {:#}", s["findings"]))?;
-        expect_code(&s["findings"], Code::HookUserInvalid);
+        let finding =
+            invalid(&s).with_context(|| format!("{what}: no hook_user_invalid: {:#}", s["findings"]["entries"]))?;
+        expect_code(&s["findings"]["entries"], Code::HookUserInvalid);
         assert_eq!(
             (&finding["object"]["kind"], &finding["object"]["name"]),
             (&serde_json::json!("setting"), &serde_json::json!("notify.hook_user")),
@@ -1492,7 +1493,11 @@ fn fr_hook_3_hook_user_turned_privileged_at_run_time() -> Result<()> {
         "{}",
         f.log()
     );
-    assert!(invalid(&f.status()?).is_none(), "{:#}", f.status()?["findings"]);
+    assert!(
+        invalid(&f.status()?).is_none(),
+        "{:#}",
+        f.status()?["findings"]["entries"]
+    );
     let log = f.log();
     assert!(log.matches(not_found).count() >= 2, "at each event\n{log}");
     Ok(())

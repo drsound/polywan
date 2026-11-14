@@ -190,6 +190,11 @@ impl Finding {
         &self.object
     }
 
+    /// The feature it names (degraded and warning findings only).
+    pub fn feature(&self) -> Option<Feature> {
+        self.feature
+    }
+
     pub fn summary(&self) -> &str {
         self.summary.as_str()
     }

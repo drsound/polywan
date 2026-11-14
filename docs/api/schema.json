@@ -398,6 +398,69 @@
       ],
       "type": "string"
     },
+    "DaemonSection": {
+      "description": "FR-API-6's `daemon`.",
+      "properties": {
+        "config_digest": {
+          "type": "string"
+        },
+        "firewall": {
+          "$ref": "#/$defs/FirewallMode",
+          "description": "`managed` or `external` (FR-FW-1, FR-FW-2)."
+        },
+        "generation": {
+          "$ref": "#/$defs/Generations"
+        },
+        "instance": {
+          "type": "string"
+        },
+        "last_reload": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LastReload"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last reload since the daemon started, `null` before one."
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode",
+          "description": "`router` (downlinks configured) or `host` (FR-CFG-11)."
+        },
+        "previous_run": {
+          "$ref": "#/$defs/PreviousRunStatus",
+          "description": "How the previous run ended, as `daemon_started` reports it."
+        },
+        "started": {
+          "description": "When the daemon started (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "uptime_seconds": {
+          "description": "Seconds since the daemon started, when the document is read.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "instance",
+        "started",
+        "uptime_seconds",
+        "previous_run",
+        "config_digest",
+        "generation",
+        "last_reload",
+        "mode",
+        "firewall"
+      ],
+      "type": "object"
+    },
     "DeviceStatus": {
       "description": "A matched device.",
       "properties": {
@@ -1651,6 +1714,742 @@
       ],
       "type": "string"
     },
+    "FeatureState": {
+      "oneOf": [
+        {
+          "enum": [
+            "full",
+            "reduced"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Not in effect: turned off, not configured, or without effect in\nthis mode.",
+          "type": "string"
+        }
+      ]
+    },
+    "FeatureStatus": {
+      "properties": {
+        "codes": {
+          "description": "With `reduced`: the codes of the findings that reduce it.",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "type": "array"
+        },
+        "since": {
+          "description": "With `reduced`: since when (the earliest of those findings).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/FeatureState"
+        }
+      },
+      "required": [
+        "state",
+        "codes",
+        "since"
+      ],
+      "type": "object"
+    },
+    "Features": {
+      "description": "FR-API-6's `features`: each feature's state, the reduced features, and\nper code the number of active findings (as `polywan_findings` counts\nthem), all computed from every active finding before any truncation.",
+      "properties": {
+        "counts": {
+          "additionalProperties": false,
+          "description": "Per code, the number of active findings.",
+          "properties": {
+            "accept_ra_disabled": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "account_invalid": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "apply_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "bootstrap_record_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "borrowed_source_address": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "clat_unsupported": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "config_capacity": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "config_file_invalid": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "config_invalid": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "config_not_reloaded": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "connectivity_check_blocked": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "conntrack_zone_unsupported": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "coverage_unknown": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "default_config_differs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "digest_mismatch": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "downlink_prefix_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "email_failing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "email_state_not_persisted": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "email_state_unreadable": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "external_ruleset_mismatch": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "external_ruleset_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "family_not_enabled": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "flow_offload_ignored": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "flowtable_inspection_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_bpf_pin": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_flowtable": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_label_writer": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_mark_socket": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_mark_writer": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_nat": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_route_in_range": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_rule_after_guard": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_rule_before_range": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_rule_in_range": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "forget_incomplete": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "forwarding_blocked": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "gateway_hidden_by_vpn": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "gateway_nexthop_group": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "group_attachment_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "group_conflict": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "groups_check_incomplete": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "groups_unavailable": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "handshake_mismatch": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "health_checkpoint_ignored": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hook_user_invalid": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "identity_conflict": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "identity_hint_inherited_address": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "identity_hint_replaced_device": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ipv6_gateway_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kill_switch_compromised": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kill_switch_setting_inactive": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kill_switch_unmanaged_default": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kill_switch_unmanaged_family": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "launch_not_followable": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "launch_not_followed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "line_family_unused": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "listener_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "local_network_blocked": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "local_network_dns_blocked": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "local_network_not_covered": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "local_rule_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "manifest_conflict": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "networkd_manages_foreign": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "nft_path_forks": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "no_default_lines": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "notrack_rules": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_bridge_filter": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_chain_priority": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_conntrack_zone": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_established_rule": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_evidence_pressure": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_foreign_routing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_fwmark_rule": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_inactive": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_inspection_incomplete": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_install_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_ipsec_unfollowed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_iptables_legacy": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_mark_write": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_neighbour_overflow": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_nfqueue": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_removal_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_resync": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_retirement_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_retirement_storm": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_tc_mark_filter": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_udp_timeout": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "overlay_mtu_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "overlay_not_connecting": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "overlay_not_derived": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "overlay_type_unsupported": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ownership_conflict": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ping_unanswered": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "platform_unsupported": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "policy_bypasses_overlay": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "policy_destination_shadowed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "policy_transition": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "portal_detected": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "probe_target_local": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "provider_resolver_unpinned": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ra_observation_unavailable": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "scope_watch_limit": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "service_attached_in_place": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "service_kept_from_starting": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "service_ordering_cycle": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "service_unattached": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sip_helper": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state_unrecognised": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "strategy_unused": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sysctl_differs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tailscale_not_connected": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "terminal_policy_lost_destinations": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "terminal_policy_unmanaged_family": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "udp_undeclared_flows": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "udp_unlabelled_flows": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "uid0_policy": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unit_alias": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unknown_service": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unmanaged_egress_interface": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unmatched_scope": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "untrusted_path": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unused_default_route": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unused_short_route": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "vpn_default_blocked": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "vpn_default_in_use": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "vpn_default_not_chosen": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "vpn_default_not_copied": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "wireguard_endpoint_name": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "wireguard_mark_in_field": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "groups": {
+          "$ref": "#/$defs/FeatureStatus"
+        },
+        "kill_switch": {
+          "$ref": "#/$defs/FeatureStatus"
+        },
+        "notifications": {
+          "$ref": "#/$defs/FeatureStatus"
+        },
+        "offload": {
+          "$ref": "#/$defs/FeatureStatus"
+        },
+        "overlays": {
+          "$ref": "#/$defs/FeatureStatus"
+        },
+        "reduced": {
+          "description": "The features whose state is `reduced` (FR-API-7).",
+          "items": {
+            "$ref": "#/$defs/Feature"
+          },
+          "type": "array"
+        },
+        "udp_recovery": {
+          "$ref": "#/$defs/FeatureStatus"
+        }
+      },
+      "required": [
+        "offload",
+        "udp_recovery",
+        "kill_switch",
+        "overlays",
+        "groups",
+        "notifications",
+        "reduced",
+        "counts"
+      ],
+      "type": "object"
+    },
     "Finding": {
       "description": "A finding at runtime, as the status and the events publish it.",
       "properties": {
@@ -1737,6 +2536,39 @@
         "new"
       ],
       "type": "object"
+    },
+    "FindingsSection": {
+      "description": "FR-API-6's `findings`: the active findings, degraded ones first\n(FR-API-6's order), and the incidents.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "incidents": {
+          "$ref": "#/$defs/Incidents"
+        },
+        "omitted": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entries",
+        "omitted",
+        "incidents"
+      ],
+      "type": "object"
+    },
+    "FirewallMode": {
+      "enum": [
+        "managed",
+        "external"
+      ],
+      "type": "string"
     },
     "FlowtableCounters": {
       "description": "The connections the flowtable held at the last sample (FR-OFL-11),\nfrom conntrack: approximate, since connections enter and leave it all\nthe time.",
@@ -2021,6 +2853,716 @@
       ],
       "type": "string"
     },
+    "Incident": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "count": {
+          "description": "Its ended appearances.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "first": {
+          "description": "When it first appeared, and when it last ended (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "last": {
+          "type": "string"
+        },
+        "object": {
+          "$ref": "#/$defs/Object"
+        },
+        "summary": {
+          "$ref": "#/$defs/Bounded256",
+          "description": "The summary of its last appearance."
+        }
+      },
+      "required": [
+        "code",
+        "object",
+        "summary",
+        "first",
+        "last",
+        "count"
+      ],
+      "type": "object"
+    },
+    "Incidents": {
+      "description": "FR-API-7's incidents: the ended degraded findings grouped by code and\nobject, the most recently ended first (`omitted`: the groups evicted\nbeyond the bound), and per code the appearances of degraded\nfindings since the daemon started, which no eviction lowers.",
+      "properties": {
+        "appearances": {
+          "additionalProperties": false,
+          "properties": {
+            "accept_ra_disabled": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "account_invalid": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "apply_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "bootstrap_record_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "borrowed_source_address": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "clat_unsupported": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "config_capacity": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "config_file_invalid": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "config_invalid": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "config_not_reloaded": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "connectivity_check_blocked": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "conntrack_zone_unsupported": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "coverage_unknown": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "default_config_differs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "digest_mismatch": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "downlink_prefix_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "email_failing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "email_state_not_persisted": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "email_state_unreadable": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "external_ruleset_mismatch": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "external_ruleset_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "family_not_enabled": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "flow_offload_ignored": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "flowtable_inspection_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_bpf_pin": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_flowtable": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_label_writer": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_mark_socket": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_mark_writer": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_nat": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_route_in_range": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_rule_after_guard": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_rule_before_range": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "foreign_rule_in_range": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "forget_incomplete": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "forwarding_blocked": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "gateway_hidden_by_vpn": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "gateway_nexthop_group": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "group_attachment_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "group_conflict": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "groups_check_incomplete": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "groups_unavailable": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "handshake_mismatch": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "health_checkpoint_ignored": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hook_user_invalid": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "identity_conflict": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "identity_hint_inherited_address": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "identity_hint_replaced_device": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ipv6_gateway_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kill_switch_compromised": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kill_switch_setting_inactive": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kill_switch_unmanaged_default": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kill_switch_unmanaged_family": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "launch_not_followable": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "launch_not_followed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "line_family_unused": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "listener_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "local_network_blocked": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "local_network_dns_blocked": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "local_network_not_covered": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "local_rule_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "manifest_conflict": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "networkd_manages_foreign": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "nft_path_forks": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "no_default_lines": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "notrack_rules": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_bridge_filter": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_chain_priority": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_conntrack_zone": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_established_rule": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_evidence_pressure": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_foreign_routing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_fwmark_rule": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_inactive": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_inspection_incomplete": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_install_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_ipsec_unfollowed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_iptables_legacy": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_mark_write": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_neighbour_overflow": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_nfqueue": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_removal_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_resync": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_retirement_failed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_retirement_storm": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_tc_mark_filter": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offload_udp_timeout": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "overlay_mtu_missing": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "overlay_not_connecting": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "overlay_not_derived": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "overlay_type_unsupported": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ownership_conflict": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ping_unanswered": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "platform_unsupported": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "policy_bypasses_overlay": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "policy_destination_shadowed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "policy_transition": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "portal_detected": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "probe_target_local": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "provider_resolver_unpinned": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ra_observation_unavailable": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "scope_watch_limit": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "service_attached_in_place": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "service_kept_from_starting": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "service_ordering_cycle": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "service_unattached": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sip_helper": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state_unrecognised": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "strategy_unused": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sysctl_differs": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tailscale_not_connected": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "terminal_policy_lost_destinations": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "terminal_policy_unmanaged_family": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "udp_undeclared_flows": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "udp_unlabelled_flows": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "uid0_policy": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unit_alias": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unknown_service": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unmanaged_egress_interface": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unmatched_scope": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "untrusted_path": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unused_default_route": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unused_short_route": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "vpn_default_blocked": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "vpn_default_in_use": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "vpn_default_not_chosen": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "vpn_default_not_copied": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "wireguard_endpoint_name": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "wireguard_mark_in_field": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/Incident"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "omitted": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entries",
+        "omitted",
+        "appearances"
+      ],
+      "type": "object"
+    },
     "InterfaceOffload": {
       "description": "Whether offload may use a configured interface and, if not, why\n(FR-OFL-3); when it may, the reasons it is suspended for that\ninterface alone (FR-OFL-7's bridge filter).",
       "properties": {
@@ -2145,7 +3687,7 @@
               "type": "null"
             }
           ],
-          "description": "The portal-login window's authorisation while it lasts (FR-KS-4):\nits uplink and end, once the table holding it is installed."
+          "description": "The portal-login window's authorisation while it lasts (FR-KS-4):\nits uplink and end, once the table holding it is installed; `null`\notherwise."
         },
         "stages": {
           "additionalProperties": {
@@ -2169,7 +3711,7 @@
               "type": "null"
             }
           ],
-          "description": "A Tailscale overlay's tailscaled while it has not connected for more\nthan a minute (FR-KS-9)."
+          "description": "A Tailscale overlay's tailscaled while it has not connected for more\nthan a minute (FR-KS-9); `null` otherwise."
         }
       },
       "required": [
@@ -2179,7 +3721,9 @@
         "blocked_omitted",
         "not_recorded",
         "local_networks",
-        "bootstrap"
+        "bootstrap",
+        "portal_login",
+        "tailscale"
       ],
       "type": "object"
     },
@@ -2217,6 +3761,30 @@
         "used",
         "reserved",
         "free"
+      ],
+      "type": "object"
+    },
+    "LastReload": {
+      "properties": {
+        "at": {
+          "description": "When it was requested (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "digest": {
+          "description": "The digest of the configuration it read, when it was read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/ReloadResult"
+        }
+      },
+      "required": [
+        "at",
+        "result",
+        "digest"
       ],
       "type": "object"
     },
@@ -2412,6 +3980,13 @@
       ],
       "type": "object"
     },
+    "Mode": {
+      "enum": [
+        "router",
+        "host"
+      ],
+      "type": "string"
+    },
     "NoticeKind": {
       "description": "What `polywan events --follow --json` prints between events.",
       "oneOf": [
@@ -2448,7 +4023,7 @@
               "type": "null"
             }
           ],
-          "description": "Email; absent without `[notify.email]`."
+          "description": "Email; `null` without `[notify.email]`."
         },
         "outage": {
           "anyOf": [
@@ -2463,6 +4038,7 @@
         }
       },
       "required": [
+        "email",
         "outage",
         "dropped"
       ],
@@ -2696,10 +4272,10 @@
               "type": "null"
             }
           ],
-          "description": "The connections the flowtable holds, from the last sample; absent\nbefore one, and without a flowtable."
+          "description": "The connections the flowtable holds, from the last sample; `null`\nbefore one, and without a flowtable."
         },
         "reason": {
-          "description": "Why inactive: the first that holds of `off`, `external_mode`,\n`host_mode` and `kernel`.",
+          "description": "Why inactive: the first that holds of `off`, `external_mode`,\n`host_mode` and `kernel`; `null` otherwise.",
           "type": [
             "string",
             "null"
@@ -2722,9 +4298,11 @@
       },
       "required": [
         "state",
+        "reason",
         "reasons",
         "retirements",
-        "evidence"
+        "evidence",
+        "flowtable"
       ],
       "type": "object"
     },
@@ -2782,6 +4360,36 @@
         "not_started"
       ],
       "type": "string"
+    },
+    "OverallStatus": {
+      "description": "FR-API-6's `status` (FR-API-7).",
+      "properties": {
+        "reasons": {
+          "description": "The codes of the active degraded findings, each once.",
+          "items": {
+            "$ref": "#/$defs/Code"
+          },
+          "type": "array"
+        },
+        "since": {
+          "description": "Since when the overall status is in its state (RFC 3339, UTC).",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/StatusState"
+        },
+        "summary": {
+          "$ref": "#/$defs/Bounded1024",
+          "description": "The summary line, also systemd's `STATUS=` (IMPL-10)."
+        }
+      },
+      "required": [
+        "state",
+        "reasons",
+        "since",
+        "summary"
+      ],
+      "type": "object"
     },
     "OverlayFamily": {
       "properties": {
@@ -3151,6 +4759,25 @@
         "unknown"
       ],
       "type": "string"
+    },
+    "PreviousRunStatus": {
+      "properties": {
+        "detail": {
+          "description": "The signal's name or the exit status, with `signal` or `exit`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/PreviousRun"
+        }
+      },
+      "required": [
+        "reason",
+        "detail"
+      ],
+      "type": "object"
     },
     "Probing": {
       "description": "A path's probe scheduling (FR-PROBE-4, FR-API-6).",
@@ -3726,49 +5353,41 @@
       ],
       "type": "object"
     },
-    "StatusDocument": {
-      "description": "The status document (FR-API-6): the published snapshot and the uptime.",
+    "Status": {
+      "description": "The status document's sections, in FR-API-6's order.",
       "properties": {
-        "active": {
+        "active_sets": {
           "additionalProperties": {
             "items": {
               "type": "string"
             },
             "type": "array"
           },
-          "description": "The active set of each managed family, by uplink name.",
+          "description": "The members of each managed family's active set, by uplink name.",
           "type": "object"
         },
         "bindings": {
           "$ref": "#/$defs/Bindings",
           "description": "FR-API-6's `bindings` (FR-MARK-4)."
         },
-        "config_digest": {
-          "type": "string"
+        "daemon": {
+          "$ref": "#/$defs/DaemonSection"
         },
         "downlinks": {
-          "description": "FR-API-6's `downlinks`: per downlink its interface and offload's\nuse of it (FR-OFL-3); package 17 completes the rows.",
           "items": {
             "$ref": "#/$defs/DownlinkStatus"
           },
           "type": "array"
         },
-        "findings": {
-          "description": "The active findings (FR-API-6, FR-API-7); package 17 completes the\nsection (bounds, incidents, the order of degraded findings).",
-          "items": {
-            "$ref": "#/$defs/Finding"
-          },
-          "type": "array"
+        "features": {
+          "$ref": "#/$defs/Features"
         },
-        "generation": {
-          "$ref": "#/$defs/Generations"
+        "findings": {
+          "$ref": "#/$defs/FindingsSection"
         },
         "groups": {
           "$ref": "#/$defs/GroupsStatus",
-          "description": "FR-API-6's `groups` (FR-GRP-1, FR-GRP-2); package 17 bounds its\nlists."
-        },
-        "instance": {
-          "type": "string"
+          "description": "FR-API-6's `groups` (FR-GRP-1, FR-GRP-2, FR-GRP-5)."
         },
         "kill_switch": {
           "$ref": "#/$defs/KillSwitchStatus",
@@ -3783,7 +5402,7 @@
           "description": "FR-API-6's `offload` (FR-OFL-1, FR-OFL-7, FR-OFL-9, PLAT-6)."
         },
         "overlays": {
-          "description": "FR-API-6's `overlays` (FR-ROUTE-7, FR-KS-5); package 17 normalises\nthe names.",
+          "description": "FR-API-6's `overlays` (FR-ROUTE-7, FR-KS-5).",
           "items": {
             "$ref": "#/$defs/OverlayStatus"
           },
@@ -3806,12 +5425,6 @@
           ],
           "description": "FR-API-6's `portal_login`: the open window (FR-PORTAL-3), or none."
         },
-        "reasons": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "selections": {
           "description": "FR-API-6's `selections` (FR-SEL-5): every selection with a number.",
           "items": {
@@ -3819,13 +5432,8 @@
           },
           "type": "array"
         },
-        "started": {
-          "description": "When the daemon started (RFC 3339, UTC); the API adds the uptime.",
-          "type": "string"
-        },
         "status": {
-          "description": "`ok` or `degraded`.",
-          "type": "string"
+          "$ref": "#/$defs/OverallStatus"
         },
         "udp_recovery": {
           "$ref": "#/$defs/UdpRecoveryStatus",
@@ -3837,14 +5445,6 @@
           },
           "type": "array"
         },
-        "uptime_seconds": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "version": {
-          "type": "string"
-        },
         "vpn_default": {
           "additionalProperties": {
             "$ref": "#/$defs/Published"
@@ -3854,31 +5454,37 @@
         }
       },
       "required": [
-        "version",
-        "instance",
-        "started",
-        "config_digest",
-        "generation",
+        "daemon",
         "status",
-        "reasons",
-        "uplinks",
-        "paths",
-        "active",
+        "features",
         "findings",
-        "bindings",
+        "paths",
+        "uplinks",
+        "downlinks",
+        "active_sets",
         "selections",
         "overlays",
         "vpn_default",
         "kill_switch",
-        "udp_recovery",
-        "downlinks",
         "offload",
+        "udp_recovery",
         "portal_login",
-        "notifications",
         "groups",
-        "uptime_seconds"
+        "bindings",
+        "notifications"
       ],
       "type": "object"
+    },
+    "StatusDocument": {
+      "$ref": "#/$defs/Status",
+      "description": "The status document (FR-API-6): the published snapshot, whose uptime\nis computed as it is serialised."
+    },
+    "StatusState": {
+      "enum": [
+        "ok",
+        "degraded"
+      ],
+      "type": "string"
     },
     "StepKind": {
       "description": "Values of `StepKind` (SPEC.md).",
@@ -3999,7 +5605,7 @@
           "type": "string"
         },
         "reason": {
-          "description": "Why inactive: `off` or `host_mode`.",
+          "description": "Why inactive: `off` or `host_mode`; `null` while active.",
           "type": [
             "string",
             "null"
@@ -4019,6 +5625,7 @@
       },
       "required": [
         "state",
+        "reason",
         "note",
         "refused"
       ],

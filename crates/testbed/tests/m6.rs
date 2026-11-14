@@ -342,7 +342,7 @@ fn reset_is_refused_without_the_label_rules() -> Result<()> {
     anyhow::ensure!(export.status.success(), "{}", polywan::output_text(&export));
     t.router().nft(&String::from_utf8_lossy(&export.stdout))?;
     f.wait_status(&t, "the loaded table matches", Duration::from_secs(15), |s| {
-        !s["reasons"].as_array().is_some_and(|r| {
+        !s["status"]["reasons"].as_array().is_some_and(|r| {
             r.iter()
                 .any(|x| x == "external_ruleset_missing" || x == "external_ruleset_mismatch")
         })
@@ -640,7 +640,7 @@ fn as75_recovery_ends_the_flows_the_formula_selects() -> Result<()> {
     f.wait_installed(&t)?;
     f.wait_settled(&t)?;
     f.wait_status(&t, "the SIP helper reported", Duration::from_secs(15), |s| {
-        let rules: Vec<&str> = s["findings"]
+        let rules: Vec<&str> = s["findings"]["entries"]
             .as_array()
             .into_iter()
             .flatten()

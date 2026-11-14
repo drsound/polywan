@@ -675,7 +675,11 @@ fn as98_ping_unanswered_behind_a_reported_portal() -> Result<()> {
     // The first batch comes 30 s after the `down`.
     std::thread::sleep(Duration::from_secs(33));
     let s = f.status()?;
-    assert!(!unanswered(&s), "a reported portal explains it: {}", s["findings"]);
+    assert!(
+        !unanswered(&s),
+        "a reported portal explains it: {}",
+        s["findings"]["entries"]
+    );
     assert!(finding(&s, Code::PortalDetected).is_some());
     std::fs::write(&view, nm_devices(serde_json::json!({"wana": {"ip4": "full"}})))?;
     f.wait_status(
@@ -723,7 +727,7 @@ fn as98_a_provider_resolver_off_the_line() -> Result<()> {
         "{detail}"
     );
     assert!(!detail.contains(&on_link), "the on-link server is not named: {detail}");
-    let unpinned: Vec<&serde_json::Value> = s["findings"]
+    let unpinned: Vec<&serde_json::Value> = s["findings"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -878,14 +882,16 @@ fn as98_a_rule_without_priority_added_while_running() -> Result<()> {
         let priority = rule.split(':').next().unwrap_or_default().trim().to_owned();
         let named = format!("priority {priority}");
         f.wait_status(&t, "the foreign rule reported", Duration::from_secs(5), |s| {
-            s["findings"].as_array().into_iter().flatten().any(|x| {
+            s["findings"]["entries"].as_array().into_iter().flatten().any(|x| {
                 x["code"] == "foreign_rule_before_range" && x["detail"].as_str().is_some_and(|d| d.contains(&named))
             })
         })
         .with_context(|| {
             format!(
                 "{rule}: {}",
-                f.status().map(|s| s["findings"].to_string()).unwrap_or_default()
+                f.status()
+                    .map(|s| s["findings"]["entries"].to_string())
+                    .unwrap_or_default()
             )
         })?;
         f.stop()?;

@@ -9,32 +9,24 @@ use std::net::IpAddr;
 use serde::Serialize;
 
 use crate::config::BindingKind;
+use crate::doc::{Bounded, BoundedList, Finding};
 
+/// The status document's sections, in FR-API-6's order.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Status {
-    pub version: &'static str,
-    pub instance: String,
-    /// When the daemon started (RFC 3339, UTC); the API adds the uptime.
-    pub started: String,
-    pub config_digest: String,
-    pub generation: Generations,
-    /// `ok` or `degraded`.
-    pub status: &'static str,
-    pub reasons: Vec<&'static str>,
-    pub uplinks: Vec<UplinkStatus>,
+    pub daemon: DaemonSection,
+    pub status: OverallStatus,
+    pub features: Features,
+    pub findings: FindingsSection,
     pub paths: Vec<PathStatus>,
-    /// The active set of each managed family, by uplink name.
-    pub active: BTreeMap<&'static str, Vec<String>>,
-    /// The active findings (FR-API-6, FR-API-7); package 17 completes the
-    /// section (bounds, incidents, the order of degraded findings).
-    pub findings: Vec<crate::doc::Finding>,
-    /// FR-API-6's `bindings` (FR-MARK-4).
-    pub bindings: Bindings,
+    pub uplinks: Vec<UplinkStatus>,
+    pub downlinks: Vec<DownlinkStatus>,
+    /// The members of each managed family's active set, by uplink name.
+    pub active_sets: BTreeMap<&'static str, Vec<String>>,
     /// FR-API-6's `selections` (FR-SEL-5): every selection with a number.
     pub selections: Vec<SelectionStatus>,
-    /// FR-API-6's `overlays` (FR-ROUTE-7, FR-KS-5); package 17 normalises
-    /// the names.
+    /// FR-API-6's `overlays` (FR-ROUTE-7, FR-KS-5).
     pub overlays: Vec<OverlayStatus>,
     /// FR-API-6's `vpn_default` per managed family (FR-ROUTE-9, FR-KS-9):
     /// `in_use` with the interface and the prefixes copied, `none`, or
@@ -42,20 +34,384 @@ pub struct Status {
     pub vpn_default: BTreeMap<&'static str, crate::vpn::Published>,
     /// FR-API-6's `kill_switch` (FR-KS-2, FR-KS-9, FR-KS-12).
     pub kill_switch: KillSwitchStatus,
-    /// FR-API-6's `udp_recovery` (FR-UDP-2, PLAT-6).
-    pub udp_recovery: UdpRecoveryStatus,
-    /// FR-API-6's `downlinks`: per downlink its interface and offload's
-    /// use of it (FR-OFL-3); package 17 completes the rows.
-    pub downlinks: Vec<DownlinkStatus>,
     /// FR-API-6's `offload` (FR-OFL-1, FR-OFL-7, FR-OFL-9, PLAT-6).
     pub offload: OffloadStatus,
+    /// FR-API-6's `udp_recovery` (FR-UDP-2, PLAT-6).
+    pub udp_recovery: UdpRecoveryStatus,
     /// FR-API-6's `portal_login`: the open window (FR-PORTAL-3), or none.
     pub portal_login: Option<PortalStatus>,
+    /// FR-API-6's `groups` (FR-GRP-1, FR-GRP-2, FR-GRP-5).
+    pub groups: GroupsStatus,
+    /// FR-API-6's `bindings` (FR-MARK-4).
+    pub bindings: Bindings,
     /// FR-API-6's `notifications` (FR-MAIL-3, FR-MAIL-5, FR-EV-3).
     pub notifications: NotificationsStatus,
-    /// FR-API-6's `groups` (FR-GRP-1, FR-GRP-2); package 17 bounds its
-    /// lists.
-    pub groups: GroupsStatus,
+}
+
+/// FR-API-6's `daemon`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DaemonSection {
+    pub version: &'static str,
+    pub instance: String,
+    /// When the daemon started (RFC 3339, UTC).
+    pub started: String,
+    /// Seconds since the daemon started, when the document is read.
+    #[cfg_attr(feature = "schema", schemars(with = "u64"))]
+    pub uptime_seconds: Uptime,
+    /// How the previous run ended, as `daemon_started` reports it.
+    pub previous_run: PreviousRunStatus,
+    pub config_digest: String,
+    pub generation: Generations,
+    /// The last reload since the daemon started, `null` before one.
+    pub last_reload: Option<LastReload>,
+    /// `router` (downlinks configured) or `host` (FR-CFG-11).
+    pub mode: Mode,
+    /// `managed` or `external` (FR-FW-1, FR-FW-2).
+    pub firewall: crate::config::FirewallMode,
+}
+
+/// The time since a start, serialised as whole seconds when the document
+/// is serialised.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Uptime(pub Option<std::time::Instant>);
+
+impl Serialize for Uptime {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u64(self.0.map_or(0, |t| t.elapsed().as_secs()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PreviousRunStatus {
+    pub reason: crate::doc::PreviousRun,
+    /// The signal's name or the exit status, with `signal` or `exit`.
+    pub detail: Option<String>,
+}
+
+impl Default for PreviousRunStatus {
+    fn default() -> PreviousRunStatus {
+        PreviousRunStatus {
+            reason: crate::doc::PreviousRun::Unknown,
+            detail: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LastReload {
+    /// When it was requested (RFC 3339, UTC).
+    pub at: String,
+    pub result: crate::doc::ReloadResult,
+    /// The digest of the configuration it read, when it was read.
+    pub digest: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Router,
+    Host,
+}
+
+/// FR-API-6's `status` (FR-API-7).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct OverallStatus {
+    pub state: StatusState,
+    /// The codes of the active degraded findings, each once.
+    pub reasons: Vec<crate::doc::Code>,
+    /// Since when the overall status is in its state (RFC 3339, UTC).
+    pub since: String,
+    /// The summary line, also systemd's `STATUS=` (IMPL-10).
+    pub summary: Bounded<SUMMARY_LINE_BYTES>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum StatusState {
+    #[default]
+    Ok,
+    Degraded,
+}
+
+impl StatusState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StatusState::Ok => "ok",
+            StatusState::Degraded => "degraded",
+        }
+    }
+}
+
+/// The bound of the summary line, in bytes.
+pub const SUMMARY_LINE_BYTES: usize = 1024;
+
+/// How many degraded findings' summaries the summary line names.
+const SUMMARY_FINDINGS: usize = 3;
+
+/// FR-API-6's `features`: each feature's state, the reduced features, and
+/// per code the number of active findings (as `polywan_findings` counts
+/// them), all computed from every active finding before any truncation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Features {
+    pub offload: FeatureStatus,
+    pub udp_recovery: FeatureStatus,
+    pub kill_switch: FeatureStatus,
+    pub overlays: FeatureStatus,
+    pub groups: FeatureStatus,
+    pub notifications: FeatureStatus,
+    /// The features whose state is `reduced` (FR-API-7).
+    pub reduced: Vec<crate::doc::Feature>,
+    /// Per code, the number of active findings.
+    pub counts: BTreeMap<crate::doc::Code, u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FeatureStatus {
+    pub state: FeatureState,
+    /// With `reduced`: the codes of the findings that reduce it.
+    pub codes: Vec<crate::doc::Code>,
+    /// With `reduced`: since when (the earliest of those findings).
+    pub since: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FeatureState {
+    #[default]
+    Full,
+    Reduced,
+    /// Not in effect: turned off, not configured, or without effect in
+    /// this mode.
+    Off,
+}
+
+/// The features' states from every active finding: `off` where `off`
+/// says so, `reduced` while a degraded or warning finding naming the
+/// feature is active, `full` otherwise.
+pub fn features(findings: &[Finding], off: impl Fn(crate::doc::Feature) -> bool) -> Features {
+    use crate::doc::Feature as F;
+    let state = |feature: F| -> FeatureStatus {
+        if off(feature) {
+            return FeatureStatus {
+                state: FeatureState::Off,
+                ..FeatureStatus::default()
+            };
+        }
+        let reducing: Vec<&Finding> = findings.iter().filter(|f| f.feature() == Some(feature)).collect();
+        if reducing.is_empty() {
+            return FeatureStatus::default();
+        }
+        let codes: std::collections::BTreeSet<crate::doc::Code> = reducing.iter().map(|f| f.code()).collect();
+        FeatureStatus {
+            state: FeatureState::Reduced,
+            codes: codes.into_iter().collect(),
+            since: reducing.iter().map(|f| f.since()).min().map(str::to_owned),
+        }
+    };
+    let mut out = Features {
+        offload: state(F::Offload),
+        udp_recovery: state(F::UdpRecovery),
+        kill_switch: state(F::KillSwitch),
+        overlays: state(F::Overlays),
+        groups: state(F::Groups),
+        notifications: state(F::Notifications),
+        reduced: Vec::new(),
+        counts: BTreeMap::new(),
+    };
+    out.reduced = [
+        (F::Offload, &out.offload),
+        (F::UdpRecovery, &out.udp_recovery),
+        (F::KillSwitch, &out.kill_switch),
+        (F::Overlays, &out.overlays),
+        (F::Groups, &out.groups),
+        (F::Notifications, &out.notifications),
+    ]
+    .into_iter()
+    .filter_map(|(f, s)| (s.state == FeatureState::Reduced).then_some(f))
+    .collect();
+    for f in findings {
+        *out.counts.entry(f.code()).or_default() += 1;
+    }
+    out
+}
+
+/// At most this many active findings are listed.
+pub const FINDINGS_SHOWN: usize = 256;
+
+/// At most this many groups of ended degraded findings are kept.
+pub const INCIDENTS_KEPT: usize = 32;
+
+/// FR-API-6's `findings`: the active findings, degraded ones first
+/// (FR-API-6's order), and the incidents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FindingsSection {
+    #[serde(flatten)]
+    pub active: BoundedList<Finding, FINDINGS_SHOWN>,
+    pub incidents: Incidents,
+}
+
+impl Default for FindingsSection {
+    fn default() -> FindingsSection {
+        FindingsSection {
+            active: std::iter::empty().collect(),
+            incidents: Incidents::default(),
+        }
+    }
+}
+
+/// FR-API-7's incidents: the ended degraded findings grouped by code and
+/// object, the most recently ended first (`omitted`: the groups evicted
+/// beyond the bound), and per code the appearances of degraded
+/// findings since the daemon started, which no eviction lowers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Incidents {
+    #[serde(flatten)]
+    pub ended: BoundedList<Incident, INCIDENTS_KEPT>,
+    pub appearances: BTreeMap<crate::doc::Code, u64>,
+}
+
+impl Default for Incidents {
+    fn default() -> Incidents {
+        Incidents {
+            ended: std::iter::empty().collect(),
+            appearances: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Incident {
+    pub code: crate::doc::Code,
+    pub object: crate::doc::Object,
+    /// The summary of its last appearance.
+    pub summary: Bounded<{ crate::doc::finding::SUMMARY_BYTES }>,
+    /// When it first appeared, and when it last ended (RFC 3339, UTC).
+    pub first: String,
+    pub last: String,
+    /// Its ended appearances.
+    pub count: u64,
+}
+
+/// The degraded findings' history (FR-API-7): kept by the State task,
+/// observed at each publication.
+#[derive(Clone, Debug, Default)]
+pub struct IncidentLog {
+    /// The active degraded findings: since and summary.
+    active: BTreeMap<(crate::doc::Code, crate::doc::Object), (String, String)>,
+    /// Most recently ended first.
+    ended: std::collections::VecDeque<Incident>,
+    evicted: usize,
+    appearances: BTreeMap<crate::doc::Code, u64>,
+}
+
+impl IncidentLog {
+    /// Observes the active findings at `now` (RFC 3339, UTC): appearances
+    /// counted, ended degraded findings grouped. Returns the overall
+    /// status's transition: `Some(true)` when the first degraded finding
+    /// appeared, `Some(false)` when the last ended.
+    pub fn observe(&mut self, findings: &[Finding], now: &str) -> Option<bool> {
+        let was = !self.active.is_empty();
+        let current: BTreeMap<_, _> = findings
+            .iter()
+            .filter(|f| f.severity() == crate::doc::Severity::Degraded)
+            .map(|f| {
+                (
+                    (f.code(), f.object().clone()),
+                    (f.since().to_owned(), f.summary().to_owned()),
+                )
+            })
+            .collect();
+        for (code, _) in current.keys().filter(|k| !self.active.contains_key(*k)) {
+            *self.appearances.entry(*code).or_default() += 1;
+        }
+        let ended: Vec<_> = self
+            .active
+            .iter()
+            .filter(|(k, _)| !current.contains_key(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for ((code, object), (since, summary)) in ended {
+            let mut group = match self.ended.iter().position(|i| i.code == code && i.object == object) {
+                Some(at) => self.ended.remove(at).expect("position is within the list"),
+                None => Incident {
+                    code,
+                    object,
+                    summary: Bounded::new(""),
+                    first: since,
+                    last: String::new(),
+                    count: 0,
+                },
+            };
+            group.summary = Bounded::new(summary);
+            group.last = now.to_owned();
+            group.count += 1;
+            self.ended.push_front(group);
+            if self.ended.len() > INCIDENTS_KEPT {
+                self.ended.pop_back();
+                self.evicted += 1;
+            }
+        }
+        self.active = current;
+        let is = !self.active.is_empty();
+        (was != is).then_some(is)
+    }
+
+    pub fn published(&self) -> Incidents {
+        Incidents {
+            ended: BoundedList::with_omitted(self.ended.iter().cloned().collect(), self.evicted),
+            appearances: self.appearances.clone(),
+        }
+    }
+}
+
+/// FR-API-6's order of the findings, which truncation keeps: degraded,
+/// warning, info; within each, the oldest first, then by code and
+/// object, so that the entries shown stay stable as conditions arrive.
+pub fn order(findings: &mut [Finding]) {
+    findings.sort_by(|a, b| {
+        (a.severity(), a.since(), a.code(), a.object()).cmp(&(b.severity(), b.since(), b.code(), b.object()))
+    });
+}
+
+/// The summary line (FR-API-6, IMPL-10): the overall status, the
+/// summaries of the first degraded findings of `ordered` and how many more,
+/// then each managed family's active set.
+pub fn summary_line(
+    state: StatusState,
+    ordered: &[Finding],
+    active_sets: &BTreeMap<&'static str, Vec<String>>,
+) -> Bounded<SUMMARY_LINE_BYTES> {
+    let mut s = format!("status {}", state.as_str());
+    let degraded: Vec<&str> = ordered
+        .iter()
+        .filter(|f| f.severity() == crate::doc::Severity::Degraded)
+        .map(Finding::summary)
+        .collect();
+    if !degraded.is_empty() {
+        s += ": ";
+        s += &degraded[..degraded.len().min(SUMMARY_FINDINGS)].join("; ");
+        if degraded.len() > SUMMARY_FINDINGS {
+            s += &format!("; and {} more", degraded.len() - SUMMARY_FINDINGS);
+        }
+    }
+    for (family, set) in active_sets {
+        let names = if set.is_empty() { "none".into() } else { set.join(", ") };
+        s += &format!("; active {family}: {names}");
+    }
+    Bounded::new(s)
 }
 
 /// FR-API-6's `groups`.
@@ -190,8 +546,7 @@ pub struct ServiceStatus {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct NotificationsStatus {
-    /// Email; absent without `[notify.email]`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Email; `null` without `[notify.email]`.
     pub email: Option<EmailStatus>,
     /// The outage in progress (FR-MAIL-5), or none.
     pub outage: Option<OutageStatus>,
@@ -248,8 +603,7 @@ pub struct OffloadStatus {
     /// `active`, `suspended`, `inactive` or `removal_failed`.
     pub state: &'static str,
     /// Why inactive: the first that holds of `off`, `external_mode`,
-    /// `host_mode` and `kernel`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// `host_mode` and `kernel`; `null` otherwise.
     pub reason: Option<&'static str>,
     /// Every reason it is suspended or warned about, with since when; those
     /// of one interface are also in its row of `uplinks` or `downlinks`.
@@ -257,9 +611,8 @@ pub struct OffloadStatus {
     pub retirements: OffloadRetirements,
     /// The evidence sets of the flowtable installed (FR-OFL-4).
     pub evidence: OffloadEvidence,
-    /// The connections the flowtable holds, from the last sample; absent
+    /// The connections the flowtable holds, from the last sample; `null`
     /// before one, and without a flowtable.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub flowtable: Option<FlowtableCounters>,
 }
 
@@ -396,8 +749,7 @@ pub const RECOVERY_NOTE: &str = "UDP recovery is a best-effort reselection based
 pub struct UdpRecoveryStatus {
     /// `active` or `inactive`.
     pub state: &'static str,
-    /// Why inactive: `off` or `host_mode`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Why inactive: `off` or `host_mode`; `null` while active.
     pub reason: Option<&'static str>,
     pub note: &'static str,
     /// Per failed path, the entries refused as accelerated and retried at
@@ -441,12 +793,11 @@ pub struct KillSwitchStatus {
     /// closed with when the next may open (FR-KS-10).
     pub bootstrap: Vec<crate::bootstrap::WindowStatus>,
     /// The portal-login window's authorisation while it lasts (FR-KS-4):
-    /// its uplink and end, once the table holding it is installed.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// its uplink and end, once the table holding it is installed; `null`
+    /// otherwise.
     pub portal_login: Option<KillSwitchPortal>,
     /// A Tailscale overlay's tailscaled while it has not connected for more
-    /// than a minute (FR-KS-9).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// than a minute (FR-KS-9); `null` otherwise.
     pub tailscale: Option<TailscaleStatus>,
 }
 
@@ -764,23 +1115,6 @@ impl Bindings {
     }
 }
 
-impl Status {
-    /// The one-line summary that systemd shows (IMPL-10, `STATUS=`): the
-    /// overall status with its reasons and the active set of each family,
-    /// worded as `polywan status` words them.
-    pub fn summary(&self) -> String {
-        let mut s = format!("status {}", self.status);
-        if !self.reasons.is_empty() {
-            s += &format!(" ({})", self.reasons.join(", "));
-        }
-        for (family, set) in &self.active {
-            let names = if set.is_empty() { "none".into() } else { set.join(", ") };
-            s += &format!("; active {family}: {names}");
-        }
-        s
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Generations {
@@ -1026,20 +1360,153 @@ mod tests {
         assert_eq!(b.pending_clears[0].uplink, "a");
     }
 
+    use crate::doc::{Code, Feature, Object, ObjectKind, Severity};
+
+    fn finding(code: Code, severity: Severity, object: Object, summary: &str, since: &str) -> Finding {
+        Finding::new(code, severity, object, summary, "detail", since.into()).unwrap()
+    }
+
+    fn rule(priority: u32) -> Object {
+        Object::new(ObjectKind::Rule, &format!("ipv4 {priority}"))
+    }
+
     #[test]
-    fn summaries_name_the_status_its_reasons_and_the_active_sets() {
-        let mut s = Status {
-            status: "ok",
-            ..Status::default()
-        };
-        s.active.insert("ipv4", vec!["a".into(), "b".into()]);
-        s.active.insert("ipv6", Vec::new());
-        assert_eq!(s.summary(), "status ok; active ipv4: a, b; active ipv6: none");
-        s.status = "degraded";
-        s.reasons = vec!["apply_failed", "nftables_missing"];
+    fn the_summary_line_names_three_degraded_findings_then_the_active_sets() {
+        let mut sets = BTreeMap::new();
+        sets.insert("ipv4", vec!["a".to_owned(), "b".to_owned()]);
+        sets.insert("ipv6", Vec::new());
         assert_eq!(
-            s.summary(),
-            "status degraded (apply_failed, nftables_missing); active ipv4: a, b; active ipv6: none"
+            summary_line(StatusState::Ok, &[], &sets).as_str(),
+            "status ok; active ipv4: a, b; active ipv6: none"
         );
+        let mut found: Vec<Finding> = (1..=5)
+            .map(|i| {
+                finding(
+                    Code::ForeignRuleAfterGuard,
+                    Severity::Degraded,
+                    rule(i),
+                    &format!("rule {i}"),
+                    &format!("2026-11-14T10:00:0{i}.000Z"),
+                )
+            })
+            .collect();
+        found.push(finding(
+            Code::ConfigNotReloaded,
+            Severity::Info,
+            Object::daemon(),
+            "not reloaded",
+            "2026-11-14T09:00:00.000Z",
+        ));
+        found.reverse();
+        order(&mut found);
+        assert_eq!(found[0].summary(), "rule 1", "degraded first, oldest first");
+        assert_eq!(found[5].code(), Code::ConfigNotReloaded);
+        assert_eq!(
+            summary_line(StatusState::Degraded, &found, &sets).as_str(),
+            "status degraded: rule 1; rule 2; rule 3; and 2 more; active ipv4: a, b; active ipv6: none"
+        );
+        let long = vec![finding(
+            Code::PolicyTransition,
+            Severity::Degraded,
+            Object::daemon(),
+            &"x".repeat(300),
+            "2026-11-14T10:00:00.000Z",
+        )];
+        let many: BTreeMap<&'static str, Vec<String>> =
+            [("ipv4", (0..200).map(|i| format!("uplink{i}")).collect())].into();
+        assert!(summary_line(StatusState::Degraded, &long, &many).as_str().len() <= SUMMARY_LINE_BYTES);
+    }
+
+    #[test]
+    fn features_are_reduced_by_their_findings_and_off_when_not_in_effect() {
+        let found = vec![
+            finding(
+                Code::OffloadResync,
+                Severity::Warning,
+                Object::new(ObjectKind::Offload, "offload"),
+                "resync",
+                "2026-11-14T10:00:02.000Z",
+            ),
+            finding(
+                Code::OffloadRemovalFailed,
+                Severity::Degraded,
+                Object::new(ObjectKind::Offload, "offload"),
+                "removal",
+                "2026-11-14T10:00:01.000Z",
+            ),
+            finding(
+                Code::LocalNetworkBlocked,
+                Severity::Info,
+                Object::uplink("a"),
+                "info never reduces",
+                "2026-11-14T10:00:00.000Z",
+            ),
+        ];
+        let f = features(&found, |feature| feature == Feature::Groups);
+        assert_eq!(f.offload.state, FeatureState::Reduced);
+        assert_eq!(f.offload.codes, [Code::OffloadRemovalFailed, Code::OffloadResync]);
+        assert_eq!(f.offload.since.as_deref(), Some("2026-11-14T10:00:01.000Z"));
+        assert_eq!(f.kill_switch.state, FeatureState::Full);
+        assert_eq!(f.groups.state, FeatureState::Off);
+        assert_eq!(f.reduced, [Feature::Offload]);
+        assert_eq!(f.counts.len(), 3);
+        assert_eq!(f.counts[&Code::LocalNetworkBlocked], 1);
+    }
+
+    #[test]
+    fn incidents_group_ended_degraded_findings_and_keep_the_appearance_counts() {
+        let mut log = IncidentLog::default();
+        let a = |since: &str| finding(Code::PolicyTransition, Severity::Degraded, Object::daemon(), "a", since);
+        let b = finding(
+            Code::ApplyFailed,
+            Severity::Degraded,
+            Object::daemon(),
+            "b",
+            "2026-11-14T10:00:00.000Z",
+        );
+        assert_eq!(log.observe(&[a("t1")], "t1"), Some(true));
+        // Overlapping: one's end leaves the other degraded.
+        assert_eq!(log.observe(&[a("t1"), b.clone()], "t2"), None);
+        assert_eq!(log.observe(std::slice::from_ref(&b), "t3"), None);
+        assert_eq!(log.observe(&[], "t4"), Some(false));
+        // Appearing again: the group stays and counts its ended appearances.
+        log.observe(&[a("t5")], "t5");
+        log.observe(&[], "t6");
+        let p = log.published();
+        assert_eq!(p.ended.entries().len(), 2);
+        let first = &p.ended.entries()[0];
+        assert_eq!(
+            (first.code, first.first.as_str(), first.last.as_str(), first.count),
+            (Code::PolicyTransition, "t1", "t6", 2)
+        );
+        assert_eq!(p.appearances[&Code::PolicyTransition], 2);
+        // Beyond the bound the oldest groups go, the counts keep growing.
+        for i in 0..40 {
+            let f = finding(
+                Code::ForeignRuleAfterGuard,
+                Severity::Degraded,
+                rule(1000 + i),
+                "r",
+                "t7",
+            );
+            log.observe(&[f], "t7");
+            log.observe(&[], "t8");
+        }
+        let p = log.published();
+        assert_eq!(p.ended.entries().len(), INCIDENTS_KEPT);
+        assert_eq!(p.ended.omitted(), 42 - INCIDENTS_KEPT);
+        assert_eq!(p.appearances[&Code::ForeignRuleAfterGuard], 40);
+        assert_eq!(p.appearances[&Code::PolicyTransition], 2);
+        // Warnings are no incidents.
+        let w = finding(
+            Code::OffloadResync,
+            Severity::Warning,
+            Object::new(ObjectKind::Offload, "offload"),
+            "w",
+            "t9",
+        );
+        assert_eq!(log.observe(&[w], "t9"), None);
+        assert_eq!(log.observe(&[], "t10"), None);
+        assert!(!log.published().appearances.contains_key(&Code::OffloadResync));
     }
 }

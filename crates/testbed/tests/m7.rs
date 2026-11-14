@@ -681,7 +681,7 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
     assert!(
         common::finding(&s, Code::OffloadRetirementFailed).is_some(),
         "{}",
-        s["findings"]
+        s["findings"]["entries"]
     );
     assert_eq!(s["downlinks"][0]["offload"]["eligible"], true, "{}", s["downlinks"]);
     assert_eq!(s["uplinks"][0]["offload"]["eligible"], true, "{}", s["uplinks"]);
@@ -852,7 +852,8 @@ fn as74_a_short_udp_timeout_suspends_before_6_14() -> Result<()> {
     )?;
     assert!(!flowtable_exists(&t)?);
     let s = f.status()?;
-    let finding = common::finding(&s, Code::OffloadUdpTimeout).with_context(|| format!("{}", s["findings"]))?;
+    let finding =
+        common::finding(&s, Code::OffloadUdpTimeout).with_context(|| format!("{}", s["findings"]["entries"]))?;
     assert!(
         finding["summary"]
             .as_str()
@@ -2228,7 +2229,7 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
     assert!(
         common::finding(&last, Code::OffloadEvidencePressure).is_some_and(|x| x["severity"] == "warning"),
         "{:#}",
-        last["findings"]
+        last["findings"]["entries"]
     );
     Ok(())
 }
@@ -3175,7 +3176,7 @@ fn assert_inactive(s: &serde_json::Value, reason: &str, summary: &str) {
     assert!(
         finding.is_some_and(|x| x["severity"] == "info" && x["summary"] == summary),
         "{:#}",
-        s["findings"]
+        s["findings"]["entries"]
     );
 }
 
@@ -3202,7 +3203,7 @@ fn as74_external_mode_leaves_offload_off_with_a_note() -> Result<()> {
     assert!(!ruleset.contains("ofl_") && !ruleset.contains("flowtable"), "{ruleset}");
     t.router().nft(&ruleset)?;
     f.wait_status(&t, "the loaded table matches", Duration::from_secs(15), |s| {
-        !s["reasons"].as_array().is_some_and(|r| {
+        !s["status"]["reasons"].as_array().is_some_and(|r| {
             r.iter()
                 .any(|x| x == "external_ruleset_missing" || x == "external_ruleset_mismatch")
         })
@@ -3397,7 +3398,8 @@ fn as74_a_table_refused_with_the_objects_is_applied_without_them() -> Result<()>
     assert!(!flowtable_exists(&t)?);
     flows.wait(&t, dst, false, Duration::from_secs(2))?;
     let s = f.status()?;
-    let finding = common::finding(&s, Code::OffloadInstallFailed).with_context(|| format!("{}", s["findings"]))?;
+    let finding =
+        common::finding(&s, Code::OffloadInstallFailed).with_context(|| format!("{}", s["findings"]["entries"]))?;
     assert_eq!(
         finding["summary"], "flow offload is suspended: the kernel refused PolyWAN's offload objects",
         "{finding}"
@@ -4767,7 +4769,7 @@ fn suspends_and_resumes(t: &Topology, f: &Polywan, c: &Cause, on: bool, check: b
         return Err(e.context(format!("{} (on: {on}): {last:#}\n{}", c.name, log_tail(f))));
     }
     let s = f.status()?;
-    let finding = common::finding(&s, c.code).with_context(|| format!("{}: {:#}", c.name, s["findings"]))?;
+    let finding = common::finding(&s, c.code).with_context(|| format!("{}: {:#}", c.name, s["findings"]["entries"]))?;
     let summary = finding["summary"].as_str().unwrap_or("");
     assert_eq!(
         summary.starts_with("flow offload is suspended"),
@@ -4779,7 +4781,7 @@ fn suspends_and_resumes(t: &Topology, f: &Polywan, c: &Cause, on: bool, check: b
         assert!(
             common::finding(&s, Code::ConntrackZoneUnsupported).is_some(),
             "{:#}",
-            s["findings"]
+            s["findings"]["entries"]
         );
     }
     // The objects leave with a suspension and stay with a warning (Codex
@@ -4879,7 +4881,8 @@ fn as74_bridge_filtering_suspends_its_bridge() -> Result<()> {
         })
         .with_context(|| format!("{mode}: {last:#}"))?;
         let s = f.status()?;
-        let finding = common::finding(&s, Code::OffloadBridgeFilter).with_context(|| format!("{:#}", s["findings"]))?;
+        let finding = common::finding(&s, Code::OffloadBridgeFilter)
+            .with_context(|| format!("{:#}", s["findings"]["entries"]))?;
         assert!(
             finding["summary"]
                 .as_str()
@@ -5026,7 +5029,7 @@ fn as33_a_pppoe_line_identified_later_is_compared_at_once() -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     f.wait_settled(&t)?;
-    let foreign = |s: &serde_json::Value| s["reasons"].to_string().contains("foreign_flowtable");
+    let foreign = |s: &serde_json::Value| s["status"]["reasons"].to_string().contains("foreign_flowtable");
     r.nft("table inet m7ft {\n  flowtable f {\n    hook ingress priority 0; devices = { wanc };\n  }\n}\n")?;
     // The ruleset's change is inspected with nothing below the line that
     // was never identified.

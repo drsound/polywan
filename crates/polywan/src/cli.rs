@@ -320,35 +320,28 @@ pub async fn status(socket: &Path, json: bool) -> Result<()> {
         return Ok(());
     }
     let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
-    let uptime = s["uptime_seconds"].as_u64().unwrap_or(0);
+    let d = &s["daemon"];
+    let uptime = d["uptime_seconds"].as_u64().unwrap_or(0);
     crate::say!(
-        "polywan {}, up {}h {:02}m, status {}{}",
-        text(&s["version"]),
+        "polywan {}, up {}h {:02}m, generation: desired {}, applied {}",
+        text(&d["version"]),
         uptime / 3600,
         uptime % 3600 / 60,
-        text(&s["status"]),
-        match s["reasons"].as_array() {
-            Some(r) if !r.is_empty() => format!(" ({})", r.iter().map(text).collect::<Vec<_>>().join(", ")),
-            _ => String::new(),
-        }
+        d["generation"]["desired"],
+        d["generation"]["applied"]
     );
-    crate::say!(
-        "generation: desired {}, applied {}",
-        s["generation"]["desired"],
-        s["generation"]["applied"]
-    );
-    if let Some(active) = s["active"].as_object() {
-        for (family, set) in active {
-            let names: Vec<String> = set.as_array().into_iter().flatten().map(text).collect();
-            crate::say!(
-                "active {family}: {}",
-                if names.is_empty() {
-                    "none".into()
-                } else {
-                    names.join(", ")
-                }
-            );
-        }
+    crate::say!("{}", text(&s["status"]["summary"]));
+    // FR-API-7: the reduced features right after the summary line.
+    for feature in s["features"]["reduced"].as_array().into_iter().flatten() {
+        let name = text(feature);
+        let f = &s["features"][&name];
+        let codes: Vec<String> = f["codes"].as_array().into_iter().flatten().map(text).collect();
+        crate::say!(
+            "reduced: {} ({}) since {}",
+            name.replace('_', " "),
+            codes.join(", "),
+            text(&f["since"])
+        );
     }
     for u in s["uplinks"].as_array().into_iter().flatten() {
         let drained = if u["drained"].as_bool() == Some(true) {
@@ -369,7 +362,7 @@ pub async fn status(socket: &Path, json: bool) -> Result<()> {
             .filter(|p| p["uplink"] == u["name"])
         {
             let family = text(&p["family"]);
-            let active = s["active"][&family]
+            let active = s["active_sets"][&family]
                 .as_array()
                 .is_some_and(|set| set.iter().any(|n| *n == u["name"]));
             let mut line = format!(

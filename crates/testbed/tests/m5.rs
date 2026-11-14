@@ -240,7 +240,10 @@ fn as64_wireguard_refusals_name_their_remedy() -> Result<()> {
     let s = f.status()?;
     expect_code(&s, Code::OverlayNotDerived);
     // The status is degraded for it.
-    expect_code(&serde_json::json!({ "reasons": s["reasons"] }), Code::OverlayNotDerived);
+    expect_code(
+        &serde_json::json!({ "reasons": s["status"]["reasons"] }),
+        Code::OverlayNotDerived,
+    );
     let detail = not_derived_detail(&f)?;
     assert!(
         detail.starts_with(&format!("To use wg0, for wg-quick, set these two lines under [Interface] in /etc/wireguard/wg0.conf: Table = 51821 and FwMark = {m:#x}"))
@@ -502,7 +505,7 @@ fn as69_the_kill_switch_waits_for_the_transport_then_the_tunnel() -> Result<()> 
     // Its line, from the transport's entries, all on one uplink (design
     // note 10 D13).
     f.wait_status(&t, "the line named", Duration::from_secs(5), |s| {
-        s["findings"].as_array().into_iter().flatten().any(|x| {
+        s["findings"]["entries"].as_array().into_iter().flatten().any(|x| {
             x["code"] == Code::OverlayNotConnecting.as_str()
                 && ["through a:", "through b:"]
                     .iter()
@@ -1102,7 +1105,7 @@ fn router_tcp(t: &Topology, dst: &str) -> Result<Outcome> {
 
 /// The detail of the finding of `code` on uplink `object`.
 fn detail_of(s: &serde_json::Value, code: Code, object: &str) -> String {
-    s["findings"]
+    s["findings"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -1336,7 +1339,7 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
         format!(
             "blocked: {}\nfindings: {}\nkernel:\n{}\nlog tail:\n{}",
             s["kill_switch"]["blocked"],
-            s["findings"],
+            s["findings"]["entries"],
             t.router()
                 .sh("nft list chain inet polywan ks_output; nft list sets inet | grep -v '^ *ofl_' | grep -A12 'set rejected_'; ip route get 10.71.0.200 oif wana")
                 .unwrap_or_default(),
@@ -1356,14 +1359,14 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
     std::fs::write(&faults, "match:apply the nftables elements")?;
     t.router().ip("route add 10.72.0.0/24 dev wana")?;
     f.wait_status(&t, "apply_failed", Duration::from_secs(10), |s| {
-        s["reasons"]
+        s["status"]["reasons"]
             .as_array()
             .is_some_and(|r| r.iter().any(|x| x == "apply_failed"))
     })?;
     std::fs::write(&faults, "")?;
     f.wait_status(&t, "retried", Duration::from_secs(30), |s| {
         lists(&local_of(s, "a", Family::V4)["allowed"], "10.72.0.0/24", None)
-            && !s["reasons"]
+            && !s["status"]["reasons"]
                 .as_array()
                 .is_some_and(|r| r.iter().any(|x| x == "apply_failed"))
     })?;
@@ -2245,7 +2248,7 @@ fn as69_external_mode_reports_missing_stages_and_differing_transports() -> Resul
     );
     f.wait_status(&t, "the loaded table matches", Duration::from_secs(15), |s| {
         finding(s, Code::ExternalRulesetMismatch).is_none()
-            && !s["reasons"]
+            && !s["status"]["reasons"]
                 .as_array()
                 .is_some_and(|r| r.iter().any(|x| x == "external_ruleset_missing"))
     })?;
@@ -2264,7 +2267,7 @@ fn as69_external_mode_reports_missing_stages_and_differing_transports() -> Resul
     f.wait_status(&t, "the transports differ", Duration::from_secs(15), |s| {
         mismatch(s, "sets of VPN transports differ")
     })?;
-    assert_eq!(f.status()?["status"], "degraded");
+    assert_eq!(f.status()?["status"]["state"], "degraded");
     Ok(())
 }
 
@@ -2442,7 +2445,7 @@ fn through_openvpn(r: &[testbed::traffic::ConnResult], n: u8) -> bool {
 
 /// The codes of the active findings.
 fn codes(s: &serde_json::Value) -> Vec<String> {
-    s["findings"]
+    s["findings"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -2463,7 +2466,7 @@ fn not_used_for(s: &serde_json::Value, fam: Family, code: Code) -> bool {
 
 /// Whether a finding of `code` names `object`.
 fn has(s: &serde_json::Value, code: Code, object: &str) -> bool {
-    s["findings"]
+    s["findings"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -3091,8 +3094,8 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
     f.wait_installed(&t)?;
     expect_code_in_log(&f.log(), Code::ForeignMarkWriter);
     f.wait_status(&t, "the automatic mode after the guard", Duration::from_secs(5), |s| {
-        s["status"] == "degraded"
-            && s["reasons"]
+        s["status"]["state"] == "degraded"
+            && s["status"]["reasons"]
                 .as_array()
                 .is_some_and(|r| r.iter().any(|x| x == "foreign_rule_after_guard"))
             && has(s, Code::ForeignRuleAfterGuard, "ipv4 priority 31900")
@@ -3108,7 +3111,7 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
         "{detail}"
     );
     // Controls: nothing reported for them.
-    for x in s["findings"].as_array().into_iter().flatten() {
+    for x in s["findings"]["entries"].as_array().into_iter().flatten() {
         let name = x["object"]["name"].as_str().unwrap_or_default();
         assert!(
             !(name.contains("5270")
@@ -3122,7 +3125,7 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
     }
     if tailscale {
         f.wait_status(&t, "the marked socket", Duration::from_secs(5), |s| {
-            s["findings"].as_array().into_iter().flatten().any(|x| {
+            s["findings"]["entries"].as_array().into_iter().flatten().any(|x| {
                 x["code"] == Code::ForeignMarkSocket.as_str()
                     && x["object"]["name"] == "udp 0.0.0.0:4999"
                     && x["summary"].as_str().is_some_and(|m| m.contains("python3"))
@@ -3177,7 +3180,7 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
         assert!(took < Duration::from_secs(1), "{cmd}: reported after {took:?}");
     }
     let s = f.status()?;
-    let reasons = s["reasons"].to_string();
+    let reasons = s["status"]["reasons"].to_string();
     assert!(
         reasons.contains("foreign_rule_in_range") && reasons.contains("foreign_route_in_range"),
         "{reasons}"
@@ -3208,7 +3211,7 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
         !codes(s)
             .iter()
             .any(|c| c.starts_with("foreign_rule") || c == "foreign_route_in_range")
-            && !s["reasons"].to_string().contains("foreign_r")
+            && !s["status"]["reasons"].to_string().contains("foreign_r")
     })?;
     let _ = marked.kill();
     let _ = marked.wait();

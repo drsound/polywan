@@ -323,10 +323,9 @@ mod tests {
             Some("uplink[].nmae".into()),
         );
         let documents = [
-            doc(&polywan::api::StatusReply::new(
-                Arc::new(polywan::status::Status::default()),
-                5,
-            )),
+            doc(&polywan::api::StatusReply::new(Arc::new(
+                polywan::status::Status::default(),
+            ))),
             doc(&EventsPage {
                 instance: "6f1d".into(),
                 reset: false,

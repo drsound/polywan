@@ -112,13 +112,16 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
         "polywan_build_info",
         "gauge",
         "The running PolyWAN version.",
-        vec![(format!("version=\"{}\"", label(status.version)), "1".into())],
+        vec![(format!("version=\"{}\"", label(status.daemon.version)), "1".into())],
     );
     family(
         "polywan_status_degraded",
         "gauge",
         "1 while the overall status is degraded.",
-        vec![(String::new(), flag(status.status == "degraded"))],
+        vec![(
+            String::new(),
+            flag(status.status.state == crate::status::StatusState::Degraded),
+        )],
     );
     let per_path = |f: &dyn Fn(&crate::status::PathStatus) -> Option<String>| {
         status
@@ -145,7 +148,10 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
         "1 while the path is in its family's active set.",
         per_path(&|p| {
             Some(flag(
-                status.active.get(p.family).is_some_and(|set| set.contains(&p.uplink)),
+                status
+                    .active_sets
+                    .get(p.family)
+                    .is_some_and(|set| set.contains(&p.uplink)),
             ))
         }),
     );
@@ -507,8 +513,14 @@ mod tests {
             },
         };
         Status {
-            version: "2.0.0",
-            status: "degraded",
+            daemon: crate::status::DaemonSection {
+                version: "2.0.0",
+                ..Default::default()
+            },
+            status: crate::status::OverallStatus {
+                state: crate::status::StatusState::Degraded,
+                ..Default::default()
+            },
             uplinks: vec![
                 UplinkStatus {
                     name: "a".into(),
@@ -542,7 +554,7 @@ mod tests {
                 },
             ],
             paths: vec![path("a", "down", None), path("b\"x", "up", Some(0.02))],
-            active: [("ipv4", vec!["b\"x".to_owned()])].into_iter().collect(),
+            active_sets: [("ipv4", vec!["b\"x".to_owned()])].into_iter().collect(),
             overlays: vec![crate::status::OverlayStatus {
                 interface: "wg0".into(),
                 kind: Some("wireguard"),

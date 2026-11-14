@@ -1386,8 +1386,8 @@ fn settled(m: &Machine, when: &str) -> Result<()> {
         Duration::from_secs(1),
         || {
             let s = guest_status(m)?;
-            let done = s["status"] == "ok" && s["generation"]["applied"] == s["generation"]["desired"];
-            last = serde_json::json!({ "status": s["status"], "reasons": s["reasons"], "generation": s["generation"] });
+            let done = s["status"]["state"] == "ok" && s["daemon"]["generation"]["applied"] == s["daemon"]["generation"]["desired"];
+            last = serde_json::json!({ "status": s["status"]["state"], "reasons": s["status"]["reasons"], "generation": s["daemon"]["generation"] });
             Ok(done.then_some(()))
         },
     )
@@ -2145,7 +2145,7 @@ fn offload_verdict(m: &Machine) -> Result<(String, Vec<String>, Vec<String>)> {
     let out = m.sh("polywan check-config --json 2>/dev/null || true")?;
     let cc: serde_json::Value = serde_json::from_str(&out).with_context(|| format!("check-config: {out}"))?;
     let mut warned = Vec::new();
-    for (from, list) in [("status", &s["findings"]), ("check-config", &cc["findings"])] {
+    for (from, list) in [("status", &s["findings"]["entries"]), ("check-config", &cc["findings"])] {
         for f in list.as_array().into_iter().flatten() {
             // The fixture's own IPv6 leak sink (a metric-1 default route
             // of its `tbxleak6` device, on every router), not the ruleset's.
@@ -2433,7 +2433,7 @@ fn vm_ipsec_without_xfrm_user_warns_with_pfkey() {
         };
         Ok((
             s["offload"]["state"].as_str().unwrap_or("?").to_owned(),
-            has(&s["findings"]),
+            has(&s["findings"]["entries"]),
             has(&cc["findings"]),
         ))
     };
@@ -3763,7 +3763,7 @@ fn vm_armv7_control_group_ids_exceed_32_bits() {
 
 /// The active findings of `code` in a status document, by object name.
 fn findings_of(s: &serde_json::Value, code: &str) -> Vec<String> {
-    s["findings"]
+    s["findings"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -3849,7 +3849,11 @@ fn vm_network_manager_reports_a_captive_portal() {
             let s = wait("connectivity_check_blocked", &|s| {
                 !findings_of(s, "connectivity_check_blocked").is_empty()
             })?;
-            ensure!(findings_of(&s, "portal_detected").is_empty(), "{}", s["findings"]);
+            ensure!(
+                findings_of(&s, "portal_detected").is_empty(),
+                "{}",
+                s["findings"]["entries"]
+            );
             eprintln!(
                 "{}: under the kill switch: {}",
                 m.name(),
@@ -3904,7 +3908,7 @@ fn vm_resolved_servers_of_a_router_line() {
             ensure!(
                 findings_of(&s, "provider_resolver_unpinned").is_empty(),
                 "the providers' servers are on their lines: {}",
-                s["findings"]
+                s["findings"]["entries"]
             );
             let current = m.sh("resolvectl dns wana")?;
             let mut servers: Vec<&str> = current
@@ -3925,7 +3929,7 @@ fn vm_resolved_servers_of_a_router_line() {
                         .then_some(s))
                 },
             )?;
-            let detail = s["findings"]
+            let detail = s["findings"]["entries"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -4201,7 +4205,7 @@ fn not_ready_with(s: &serde_json::Value, name: &str, reason: &str) -> bool {
 /// detail).
 fn findings_full(s: &serde_json::Value, code: &str) -> Vec<(String, String, String)> {
     let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
-    s["findings"]
+    s["findings"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -4230,7 +4234,7 @@ fn status_where(
         let s = last.borrow();
         format!(
             "the last status: uplinks {}, paths {}, findings {}",
-            s["uplinks"], s["paths"], s["findings"]
+            s["uplinks"], s["paths"], s["findings"]["entries"]
         )
     })
 }
@@ -5111,7 +5115,7 @@ fn group_entry(s: &serde_json::Value, key: &str) -> serde_json::Value {
 
 /// The findings of `code` in a status or a check-config answer.
 fn findings_with(s: &serde_json::Value, code: &str) -> Vec<serde_json::Value> {
-    s["findings"]
+    s["findings"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -5136,7 +5140,7 @@ fn wait_status(
     })
     .with_context(|| {
         let s = last.borrow();
-        format!("groups: {}\nfindings: {}", s["groups"], s["findings"])
+        format!("groups: {}\nfindings: {}", s["groups"], s["findings"]["entries"])
     })
 }
 
@@ -5320,7 +5324,7 @@ fn as89_registered_services_under_the_packaged_unit() {
                 .filter_map(|f| f["object"]["name"].as_str().map(str::to_owned))
                 .collect();
             ensure!(mismatched.len() == 4, "handshake_mismatch: {mismatched:?}");
-            ensure!(s["status"] == "degraded", "{}", s["reasons"]);
+            ensure!(s["status"]["state"] == "degraded", "{}", s["status"]["reasons"]);
             let generated = m.sh("cat /run/systemd/generator/pwt-a.service.d/polywan-attach.conf")?;
             ensure!(
                 generated.contains("ExecStartPre=+/usr/bin/polywan attach --unit pwt-a.service --fail-closed")
@@ -5398,7 +5402,11 @@ fn as89_registered_services_under_the_packaged_unit() {
             write_guest_config(m, &(good.clone() + "\n[[policy]]\nname = \"broken\"\n"))?;
             m.sh("systemctl daemon-reload")?;
             let s = wait_service(m, "pwt-a.service", "handshake", "missing")?;
-            ensure!(!findings_with(&s, "handshake_mismatch").is_empty(), "{}", s["findings"]);
+            ensure!(
+                !findings_with(&s, "handshake_mismatch").is_empty(),
+                "{}",
+                s["findings"]["entries"]
+            );
             let kmsg = m.sh("dmesg | grep polywan-generator || true")?;
             ensure!(!kmsg.trim().is_empty(), "no generator line in the kernel log");
             eprintln!(
@@ -5512,7 +5520,11 @@ fn as89_registered_services_under_the_packaged_unit() {
                     Duration::from_secs(30),
                     |s| !findings_with(s, "groups_unavailable").is_empty(),
                 )?;
-                ensure!(s["status"] == "degraded", "without {what}: {}", s["reasons"]);
+                ensure!(
+                    s["status"]["state"] == "degraded",
+                    "without {what}: {}",
+                    s["status"]["reasons"]
+                );
                 ensure!(guest_pins(m)?.is_empty(), "pins without {what}: {:?}", guest_pins(m)?);
                 let refused = m.ssh("systemctl restart pwt-a.service")?;
                 ensure!(!refused.status.success(), "terminal pwt-a started without {what}");
@@ -5701,7 +5713,7 @@ fn as89_cold_boots_with_the_bus_late_and_without_a_bus() {
             ensure!(
                 !findings_with(&s, "service_kept_from_starting").is_empty(),
                 "{}",
-                s["findings"]
+                s["findings"]["entries"]
             );
             let conflict = findings_with(&s, "group_conflict");
             ensure!(
@@ -5758,13 +5770,13 @@ fn as89_cold_boots_with_the_bus_late_and_without_a_bus() {
             let s = wait_status(m, "groups unavailable without a bus", Duration::from_secs(30), |s| {
                 !findings_with(s, "groups_unavailable").is_empty()
             })?;
-            ensure!(s["status"] == "degraded", "{}", s["reasons"]);
+            ensure!(s["status"]["state"] == "degraded", "{}", s["status"]["reasons"]);
             ensure!(
                 findings_with(&s, "groups_unavailable")
                     .iter()
                     .any(|f| f.to_string().contains("D-Bus")),
                 "the remedy: {}",
-                s["findings"]
+                s["findings"]["entries"]
             );
             m.sh("systemctl restart pwt-a.service pwt-real.service")?;
             for u in ["pwt-a.service", "pwt-al.service"] {

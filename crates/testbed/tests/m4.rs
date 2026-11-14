@@ -550,7 +550,7 @@ fn fr_probe_2_targets_of_the_router_or_a_downlink_network_are_refused(fam: Famil
 
     let f = t.start_polywan(&polywan::family(&ab(), fam))?;
     f.wait_installed(&t)?;
-    let digest = f.status()?["config_digest"].clone();
+    let digest = f.status()?["daemon"]["config_digest"].clone();
     for (target, needle) in [
         (local.as_str(), "is an address of the router"),
         (lan, "the network of downlink lan"),
@@ -560,7 +560,7 @@ fn fr_probe_2_targets_of_the_router_or_a_downlink_network_are_refused(fam: Famil
         let text = polywan::output_text(&out);
         assert!(!out.status.success() && text.contains(needle), "{text}");
         assert_eq!(
-            f.status()?["config_digest"],
+            f.status()?["daemon"]["config_digest"],
             digest,
             "the running configuration is kept"
         );

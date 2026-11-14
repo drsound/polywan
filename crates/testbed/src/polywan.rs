@@ -496,7 +496,7 @@ impl Polywan {
     /// [`Polywan::wait_installed`], not while a setting keeps failing.
     pub fn wait_settled(&self, t: &Topology) -> Result<()> {
         self.wait_status(t, "the desired state applied", Duration::from_secs(20), |s| {
-            let g = &s["generation"];
+            let g = &s["daemon"]["generation"];
             g["desired"].as_u64().is_some_and(|d| d > 0) && g["applied"] == g["desired"]
         })
         .map(|_| ())
@@ -793,7 +793,7 @@ impl Polywan {
                 let due = s["offload"]["state"] == "active"
                     && ends("downlinks") > 0
                     && ends("downlinks") + ends("uplinks") > 1
-                    && !s["reasons"].to_string().contains("apply_failed");
+                    && !s["status"]["reasons"].to_string().contains("apply_failed");
                 Ok(!due
                     || t.router()
                         .output("nft", ["list", "flowtable", "inet", "polywan", "ofl_ft"])?
@@ -806,8 +806,8 @@ impl Polywan {
             "the desired state applied, or failing",
             Duration::from_secs(20),
             |s| {
-                let g = &s["generation"];
-                g["applied"] == g["desired"] || s["reasons"].to_string().contains("apply_failed")
+                let g = &s["daemon"]["generation"];
+                g["applied"] == g["desired"] || s["status"]["reasons"].to_string().contains("apply_failed")
             },
         )
         .map(|_| ())

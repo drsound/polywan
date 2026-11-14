@@ -677,7 +677,7 @@ pub fn flowtable_exists(t: &Topology) -> Result<bool> {
 
 /// The active finding of `code` in a status document.
 pub fn finding(status: &serde_json::Value, code: ::polywan::doc::Code) -> Option<&serde_json::Value> {
-    status["findings"]
+    status["findings"]["entries"]
         .as_array()?
         .iter()
         .find(|f| f["code"] == code.as_str())

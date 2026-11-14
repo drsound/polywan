@@ -121,6 +121,14 @@ impl<T, const N: usize> BoundedList<T, N> {
     pub fn omitted(&self) -> usize {
         self.omitted
     }
+
+    /// The first `N` of `entries`, with `omitted` more already left out
+    /// (a list kept bounded, whose evicted entries are only counted).
+    pub fn with_omitted(entries: Vec<T>, omitted: usize) -> BoundedList<T, N> {
+        let mut list: BoundedList<T, N> = entries.into_iter().collect();
+        list.omitted += omitted;
+        list
+    }
 }
 
 impl<T, const N: usize> FromIterator<T> for BoundedList<T, N> {
