@@ -1392,3 +1392,259 @@ fn as93_reload_link_and_stop_events() -> Result<()> {
     );
     Ok(())
 }
+
+/// A CLI command through the control socket.
+fn ctl(f: &Polywan, args: &[&str]) -> Result<std::process::Output> {
+    let socket = f.control_socket().display().to_string();
+    let mut v = args.to_vec();
+    v.extend(["--socket", &socket]);
+    f.cli(&v)
+}
+
+/// The one JSON object a `--json` command printed (§9), valid against the
+/// schema's `name`.
+fn printed(out: &std::process::Output, name: &str) -> Result<Value> {
+    let text = String::from_utf8_lossy(&out.stdout);
+    anyhow::ensure!(
+        text.trim().lines().count() == 1,
+        "one JSON object expected:\n{}",
+        polywan::output_text(out)
+    );
+    let v: Value = serde_json::from_str(text.trim()).with_context(|| polywan::output_text(out))?;
+    validate(name, &v)?;
+    Ok(v)
+}
+
+/// A refusal's error body of FR-API-3, straight from the socket.
+fn error_body(r: (u16, String), status: u16, code: &str) -> Result<()> {
+    let v: Value = serde_json::from_str(&r.1).with_context(|| format!("{r:?}"))?;
+    validate("ErrorBody", &v)?;
+    anyhow::ensure!(
+        r.0 == status && v["error"]["code"] == code,
+        "{status} {code} expected: {r:?}"
+    );
+    Ok(())
+}
+
+/// A request whose head exceeds FR-API-4's bounds (`fields` header fields,
+/// or one field of `bytes`): the status and the body.
+fn oversized_head(socket: &std::path::Path, fields: usize, bytes: usize) -> Result<(u16, String)> {
+    use std::io::{Read, Write};
+    let mut s = std::os::unix::net::UnixStream::connect(socket)?;
+    s.set_read_timeout(Some(Duration::from_secs(15)))?;
+    let mut head = "GET /v1/status HTTP/1.1\r\nHost: polywan\r\n".to_owned();
+    for i in 0..fields {
+        head += &format!("X-Field-{i}: 1\r\n");
+    }
+    head += &format!("X-Large: {}\r\n\r\n", "x".repeat(bytes));
+    // The server may answer and close before reading everything.
+    let _ = s.write_all(head.as_bytes());
+    let mut text = String::new();
+    let _ = s.read_to_string(&mut text);
+    let status = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .with_context(|| format!("no status line: {text:?}"))?;
+    Ok((status, text.split_once("\r\n\r\n").map_or("", |(_, b)| b).to_owned()))
+}
+
+/// AS-94 (FR-API-3, FR-API-4, §9), the uplink endpoints: drain and undrain
+/// answer, the last candidate is refused naming its family, an unknown
+/// uplink is 404 and a name the CLI rejects a usage error (2); the
+/// portal-login window opens, a second uplink's is refused naming the
+/// open one, an invalid duration and a drained uplink are refused, `--end`
+/// without a window succeeds and says so. Every CLI refusal exits with 1
+/// and its message; with `--json` the body printed is the answer or the
+/// error body as received, valid against the schema, and nothing is
+/// printed on standard output without it. Straight on the socket: a
+/// malformed body, an unknown field, a body on an endpoint without one, a
+/// mixed attach body, a body over 64 KiB, a wrong method and an unknown
+/// path have their codes; an oversized head is the HTTP layer's 431
+/// without a body. No refusal changed anything.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as94_uplink_endpoints_answer_and_refuse() -> Result<()> {
+    let t = build();
+    let f = t.start_polywan(&polywan::ipv4(&ab()))?;
+    f.wait_installed(&t)?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
+    // Drain and undrain.
+    let out = succeeded(ctl(&f, &["drain", "a", "--json"])?)?;
+    assert_eq!(printed(&out, "DrainAnswer")?["result"], "applied");
+    // The last candidate of the default stage.
+    let out = ctl(&f, &["drain", "b", "--json"])?;
+    refused(&out, 1, "last_candidate")?;
+    let v = printed(&out, "ErrorBody")?;
+    assert_eq!(v["error"]["code"], "last_candidate");
+    assert!(text_of(&v["error"]["message"]).contains("ipv4"), "{v}");
+    let out = ctl(&f, &["drain", "b"])?;
+    refused(&out, 1, "last_candidate")?;
+    assert!(out.stdout.is_empty(), "{}", polywan::output_text(&out));
+    let out = succeeded(ctl(&f, &["undrain", "a"])?)?;
+    assert!(polywan::output_text(&out).contains("uplink a undrained"));
+    // Unknown and invalid names.
+    let out = ctl(&f, &["undrain", "zz", "--json"])?;
+    refused(&out, 1, "not_found")?;
+    assert_eq!(printed(&out, "ErrorBody")?["error"]["code"], "not_found");
+    refused(&ctl(&f, &["drain", "Not-A-Name"])?, 2, "not an uplink name")?;
+    // The portal-login window.
+    let out = succeeded(ctl(&f, &["portal-login", "a", "--for", "1m", "--json"])?)?;
+    let v = printed(&out, "PortalLoginAnswer")?;
+    assert_eq!(v["uplink"], "a", "{v}");
+    let out = ctl(&f, &["portal-login", "b", "--json"])?;
+    refused(&out, 1, "window_open")?;
+    assert!(
+        text_of(&printed(&out, "ErrorBody")?["error"]["message"]).contains("open on a"),
+        "{}",
+        polywan::output_text(&out)
+    );
+    refused(&ctl(&f, &["portal-login", "a", "--for", "5s"])?, 1, "invalid_duration")?;
+    let out = succeeded(ctl(&f, &["portal-login", "a", "--end", "--json"])?)?;
+    assert_eq!(printed(&out, "PortalLoginEndAnswer")?["ended"], true);
+    let out = succeeded(ctl(&f, &["portal-login", "a", "--end"])?)?;
+    assert!(polywan::output_text(&out).contains("no portal-login window was open on a"));
+    let out = succeeded(ctl(&f, &["portal-login", "a", "--end", "--json"])?)?;
+    assert_eq!(printed(&out, "PortalLoginEndAnswer")?["ended"], false);
+    succeeded(ctl(&f, &["drain", "a"])?)?;
+    refused(&ctl(&f, &["portal-login", "a"])?, 1, "uplink_drained")?;
+    succeeded(ctl(&f, &["undrain", "a"])?)?;
+    // Bodies, methods and paths, straight on the socket.
+    let control = f.control_socket();
+    let http = |method: &str, path: &str, body: &str| testbed::agent::http(&control, method, path, body);
+    error_body(http("POST", "/v1/uplinks/a/drain", "{nope")?, 400, "invalid_body")?;
+    error_body(
+        http("POST", "/v1/uplinks/a/drain", r#"{"force": true, "extra": 1}"#)?,
+        400,
+        "invalid_body",
+    )?;
+    error_body(http("POST", "/v1/uplinks/a/undrain", "{}")?, 400, "invalid_body")?;
+    error_body(
+        http(
+            "POST",
+            "/v1/attach",
+            r#"{"unit": "x.service", "launcher": "web", "pid": 1}"#,
+        )?,
+        400,
+        "invalid_body",
+    )?;
+    error_body(
+        http("POST", "/v1/uplinks/a/drain", &" ".repeat(70 * 1024))?,
+        413,
+        "too_large",
+    )?;
+    error_body(http("GET", "/v1/reload", "")?, 405, "method_not_allowed")?;
+    error_body(http("POST", "/v1/nothing", "")?, 404, "not_found")?;
+    for (fields, bytes) in [(70, 0), (0, 9000)] {
+        let (status, body) = oversized_head(&control, fields, bytes)?;
+        assert_eq!((status, body.as_str()), (431, ""), "{fields} fields, {bytes} bytes");
+    }
+    // Nothing changed: both lines active, a not drained, no window.
+    let s = f.status()?;
+    assert!(
+        s["uplinks"]
+            .as_array()
+            .is_some_and(|u| u.iter().all(|u| u["drained"] == false)),
+        "{}",
+        s["uplinks"]
+    );
+    assert!(s["portal_login"].is_null(), "{}", s["portal_login"]);
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(5))?;
+    Ok(())
+}
+
+fn text_of(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+
+/// AS-94 (FR-API-3, FR-CFG-8, FR-CFG-9, FR-MARK-4, FR-MAIL-4, §9), the
+/// other answers: a rejected reload (409, FR-CFG-8's object with its
+/// findings) and a stale `if_digest` (`digest_mismatch`, the digest of the
+/// bytes captured) exit with 1, with and without `--json`; a digest the
+/// CLI rejects is a usage error; the matching digest applies. `forget` of
+/// a key in use is refused (`in_use`), of an unknown key 404. `notify-test`
+/// without a channel prints its report and exits with 1. `check-config`
+/// exits with 0 with only warnings and with 1 with an error, its findings
+/// with FR-API-8's codes and severities. The partial reload, launch and
+/// attach with each answer, the interrupted `forget uplink` and the reset's
+/// entries are AS-94's cases in m11, m6, m7 and the vm suite.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as94_reload_forget_and_cli_answers() -> Result<()> {
+    let t = build();
+    let config = polywan::ipv4(&ab());
+    let f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    // A rejected reload.
+    f.write_config("[[uplink]\nbroken")?;
+    let out = ctl(&f, &["reload", "--json"])?;
+    refused(&out, 1, "rejected")?;
+    let v = printed(&out, "ReloadAnswer")?;
+    assert_eq!(v["result"], "rejected");
+    expect_code(&v, Code::ConfigInvalid);
+    let out = ctl(&f, &["reload"])?;
+    refused(&out, 1, "config_invalid")?;
+    assert!(out.stdout.is_empty(), "{}", polywan::output_text(&out));
+    // A stale digest, then the matching one.
+    f.write_config(&config)?;
+    let out = succeeded(f.cli_config(&["check-config", "--offline", "--json"])?)?;
+    let digest = printed(&out, "CheckAnswer")?["digest"]
+        .as_str()
+        .context("digest")?
+        .to_owned();
+    let stale = "0".repeat(64);
+    let out = ctl(&f, &["reload", "--if-digest", &stale, "--json"])?;
+    refused(&out, 1, "rejected")?;
+    let v = printed(&out, "ReloadAnswer")?;
+    expect_code(&v, Code::DigestMismatch);
+    assert_eq!(v["digest"].as_str(), Some(digest.as_str()), "{v}");
+    refused(&ctl(&f, &["reload", "--if-digest", "xyz"])?, 2, "SHA-256")?;
+    let out = succeeded(ctl(&f, &["reload", "--if-digest", &digest, "--json"])?)?;
+    assert_eq!(printed(&out, "ReloadAnswer")?["result"], "applied");
+    // forget: in use, unknown.
+    let out = ctl(&f, &["forget", "uplink", "a", "--json"])?;
+    refused(&out, 1, "in_use")?;
+    assert_eq!(printed(&out, "ErrorBody")?["error"]["code"], "in_use");
+    let out = ctl(&f, &["forget", "uplink", "nosuch", "--json"])?;
+    refused(&out, 1, "not_found")?;
+    printed(&out, "ErrorBody")?;
+    // notify-test without a channel.
+    let out = ctl(&f, &["notify-test", "--json"])?;
+    refused(&out, 1, "no notification channel")?;
+    let v = printed(&out, "NotifyTestAnswer")?;
+    assert_eq!(v["channels"].as_array().map(Vec::len), Some(0), "{v}");
+    // check-config: warnings only, then an error.
+    let candidate = f.dir.join("candidate.toml");
+    std::fs::write(
+        &candidate,
+        "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
+    )?;
+    let path = candidate.display().to_string();
+    let out = succeeded(f.cli(&["check-config", "--offline", "--json", "--config", &path])?)?;
+    let v = printed(&out, "CheckAnswer")?;
+    assert_eq!(v["result"], "accepted");
+    expect_code(&v, Code::NoDefaultLines);
+    assert!(
+        v["findings"]
+            .as_array()
+            .is_some_and(|f| f.iter().all(|f| f["severity"] == "warning")),
+        "{v}"
+    );
+    succeeded(f.cli(&["check-config", "--offline", "--config", &path])?)?;
+    std::fs::write(
+        &candidate,
+        "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\nprioriy = 1\n[uplink.ipv4]\n",
+    )?;
+    let out = f.cli(&["check-config", "--offline", "--json", "--config", &path])?;
+    refused(&out, 1, "config_invalid")?;
+    let v = printed(&out, "CheckAnswer")?;
+    assert_eq!(v["result"], "rejected");
+    assert!(
+        v["findings"].as_array().is_some_and(|f| f
+            .iter()
+            .any(|f| f["code"] == "config_invalid" && f["severity"] == "error")),
+        "{v}"
+    );
+    refused(&f.cli(&["check-config", "--offline", "--config", &path])?, 1, "invalid")?;
+    Ok(())
+}
