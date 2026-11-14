@@ -25,7 +25,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use testbed::Topology;
 use testbed::plan::{Family, Uplink};
-use testbed::polywan::{self, HealthSpec, Polywan, succeeded};
+use testbed::polywan::{self, HealthSpec, Polywan, UplinkSpec, succeeded};
 use testbed::sendmail::Stub;
 
 use common::*;
@@ -644,6 +644,7 @@ fn as92_runtime_findings_appear_and_end_in_turn() -> Result<()> {
     })?;
 
     // A failed step: a drain whose balancing route cannot be replaced.
+    let failed_from = f.latest_event()?;
     let x = appears(&t, &f, Code::ApplyFailed, "", || {
         faults.arm_matching("route of table 1000")?;
         let _ = f.drain("b", true, false)?;
@@ -651,6 +652,20 @@ fn as92_runtime_findings_appear_and_end_in_turn() -> Result<()> {
     })
     .with_context(|| format!("steps: {:?}", faults.steps()))?;
     expect_code(&x, Code::ApplyFailed);
+    // AS-93: the operation event names its code; `extack` is present,
+    // `null` when the kernel gave none.
+    let op = f
+        .events_json(failed_from)?
+        .into_iter()
+        .find(|e| e["type"] == "apply_failed")
+        .context("the apply_failed event")?;
+    assert!(
+        op["code"] == Code::ApplyFailed.as_str()
+            && op["kind"] == "route"
+            && op["operation"].is_string()
+            && op.get("extack").is_some(),
+        "{op:#}"
+    );
     ends(&t, &f, Code::ApplyFailed, "", || {
         faults.disarm()?;
         let _ = f.drain("b", false, false)?;
@@ -1045,5 +1060,258 @@ fn as92_startup_and_check_config_codes() -> Result<()> {
     let out = f.run_refused(&[])?;
     refused(&out, 1, "platform_unsupported")?;
     expect_code_in_log(&polywan::output_text(&out), Code::PlatformUnsupported);
+    Ok(())
+}
+
+/// The metrics scrape at `addr` (`HOST:PORT`).
+fn scrape(t: &Topology, addr: &str) -> Result<String> {
+    let (code, text) = t.http(std::path::Path::new(&format!("tcp:{addr}")), "GET", "/metrics")?;
+    anyhow::ensure!(code == 200, "metrics: {code} {text}");
+    Ok(text)
+}
+
+/// The labels of a sample line, in order.
+fn labels(series: &str) -> (&str, Vec<(&str, &str)>) {
+    match series.split_once('{') {
+        Some((name, l)) => (
+            name,
+            l.trim_end_matches('}')
+                .split("\",")
+                .filter_map(|p| p.split_once("=\""))
+                .map(|(k, v)| (k, v.trim_end_matches('"')))
+                .collect(),
+        ),
+        None => (series, Vec::new()),
+    }
+}
+
+/// AS-95 (FR-MET-2, FR-MET-3): every metric of FR-MET-2 is rendered, each
+/// sample with its labels in order and only §10's values of an enumerated
+/// label; no label but `target` carries an address, and none a device.
+fn check_scrape(text: &str) -> Result<()> {
+    use ::polywan::doc::{METRICS, MetricKind};
+    for m in METRICS {
+        let kind = match m.kind {
+            MetricKind::Gauge => "gauge",
+            MetricKind::Counter => "counter",
+        };
+        anyhow::ensure!(
+            text.lines().any(|l| l == format!("# TYPE {} {kind}", m.name)),
+            "{} missing\n{text}",
+            m.name
+        );
+    }
+    for line in text.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+        let series = line.rsplit_once(' ').context("a value")?.0;
+        let (name, pairs) = labels(series);
+        let m = METRICS
+            .iter()
+            .find(|m| m.name == name)
+            .with_context(|| format!("{line}: not a metric of §10"))?;
+        let keys: Vec<&str> = pairs.iter().map(|(k, _)| *k).collect();
+        anyhow::ensure!(keys == m.labels, "{line}: labels {keys:?}, §10 {:?}", m.labels);
+        for (k, v) in pairs {
+            if let Some((_, values)) = m.values.iter().find(|(l, _)| *l == k) {
+                anyhow::ensure!(values.contains(&v), "{line}: {k}={v:?} is not a value of §10");
+            }
+            anyhow::ensure!(
+                k == "target" || v.parse::<std::net::IpAddr>().is_err(),
+                "{line}: an address in {k}"
+            );
+            anyhow::ensure!(!["wana", "wanb", "lan"].contains(&v), "{line}: a device in {k}");
+        }
+    }
+    Ok(())
+}
+
+/// The number of active findings of each code `polywan_findings` gives.
+fn findings_metric(text: &str) -> std::collections::BTreeMap<String, u64> {
+    let mut out = std::collections::BTreeMap::new();
+    for line in text.lines().filter(|l| l.starts_with("polywan_findings{")) {
+        let Some((series, n)) = line.rsplit_once(' ') else {
+            continue;
+        };
+        let (_, pairs) = labels(series);
+        if let (Some((_, code)), Ok(n)) = (pairs.first(), n.parse::<u64>())
+            && n > 0
+        {
+            *out.entry((*code).to_owned()).or_default() += n;
+        }
+    }
+    out
+}
+
+/// AS-95 (FR-MET-2, FR-MET-3) with AS-93's `config_reloaded`: a scrape of
+/// AS-92's configuration has every metric with only §10's label values,
+/// and `polywan_findings` matches the status's findings by code; a reload
+/// that removes an uplink, a strategy and a group: `config_reloaded`
+/// names them (applied, the digests), and the scrapes served after it
+/// have no series for the removed names.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as95_metrics_follow_the_status_and_a_reload() -> Result<()> {
+    let t = build();
+    wg_quick(&t, Family::V4, None)?;
+    let stub = Stub::new(&t, "sendmail")?;
+    let hook = RecordingHook::new(&t, "as95")?;
+    let listen = "127.0.0.1:9763";
+    let metrics = format!("[metrics]\nlisten = \"{listen}\"\n");
+    let config = every_feature(&stub.path, &hook) + &metrics;
+    let f = start_grouped(&t, &config)?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
+    let mut text = String::new();
+    t.wait_for(
+        "findings in the scrape as in the status",
+        Duration::from_secs(15),
+        || {
+            let s = f.status()?;
+            text = scrape(&t, listen)?;
+            let mut shown = std::collections::BTreeMap::new();
+            for x in entries(&s) {
+                *shown
+                    .entry(x["code"].as_str().unwrap_or_default().to_owned())
+                    .or_default() += 1u64;
+            }
+            Ok(s["findings"]["omitted"] == 0 && findings_metric(&text) == shown)
+        },
+    )
+    .with_context(|| text.clone())?;
+    check_scrape(&text)?;
+    for line in [
+        "polywan_kill_switch_enabled 1",
+        "polywan_selection_member{selection=\"a-first\",uplink=\"a\",family=\"ipv4\"} 1",
+        "polywan_selection_member{selection=\"a-first\",uplink=\"b\",family=\"ipv4\"} 0",
+    ] {
+        anyhow::ensure!(text.lines().any(|l| l == line), "{line}\n{text}");
+    }
+    anyhow::ensure!(text.contains("polywan_group_cgroups{group=\"launcher:web\"}"), "{text}");
+
+    // B, the strategy and the launcher group removed.
+    let extra = format!(
+        "{ABSENT_UPLINK}[[overlay]]\ninterface = \"wg0\"\n{}{}{metrics}",
+        notify_email(&stub.path, "", &["ops@example.com"], ""),
+        hook.table(None)
+    );
+    let smaller = polywan::config(
+        &[UplinkSpec::new(Uplink::A)],
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "overlay_kill_switch = true\nudp_recovery = true",
+        &extra,
+    );
+    let old_digest = f.status()?["daemon"]["config_digest"].clone();
+    let cursor = f.latest_event()?;
+    f.reload_with(&smaller)?;
+    f.wait_event(cursor, "config_reloaded", "", 1, Duration::from_secs(15))?;
+    let e = f
+        .events_json(cursor)?
+        .into_iter()
+        .find(|e| e["type"] == "config_reloaded")
+        .context("config_reloaded")?;
+    anyhow::ensure!(
+        e["reason"] == "applied"
+            && e["removed"]["uplinks"] == serde_json::json!(["b"])
+            && e["removed"]["selections"]
+                .as_array()
+                .is_some_and(|v| v.contains(&"a-first".into()))
+            && e["removed"]["groups"] == serde_json::json!(["launcher:web"])
+            && e["added"]["uplinks"] == serde_json::json!([])
+            && e["handed_back"] == serde_json::json!([])
+            && e["old"] != e["new"]
+            && (old_digest.is_null() || e["old"] == old_digest),
+        "{e:#}"
+    );
+    let text = scrape(&t, listen)?;
+    check_scrape(&text)?;
+    for gone in ["uplink=\"b\"", "selection=\"a-first\"", "group=\"launcher:web\""] {
+        anyhow::ensure!(!text.contains(gone), "{gone} after the reload\n{text}");
+    }
+    Ok(())
+}
+
+/// AS-93 (FR-EV-1, FR-EV-2, FR-HOOK-2), the contents package 17 added: a
+/// rejected reload's `reload_failed` names its codes; a carrier loss is a
+/// `path_state_changed` with both link states, its return (the path
+/// ready, still `down` until its rounds pass) a `path_link_changed`; the
+/// stop's `daemon_stopping`, which the hook receives, names the signal
+/// and `on_shutdown`.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as93_reload_link_and_stop_events() -> Result<()> {
+    let t = build();
+    let hook = RecordingHook::new(&t, "as93")?;
+    let config = polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", &hook.table(None));
+    let mut f = t.start_polywan(&config)?;
+    f.wait_installed(&t)?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
+
+    // A rejected reload.
+    let cursor = f.latest_event()?;
+    f.write_config("[[uplink]]\nname = \"a\"\nnmae = 1\n")?;
+    anyhow::ensure!(
+        !f.reload_cli()?.status.success(),
+        "the invalid configuration was accepted"
+    );
+    f.wait_event(cursor, "reload_failed", "", 1, Duration::from_secs(10))?;
+    let e = f
+        .events_json(cursor)?
+        .into_iter()
+        .find(|e| e["type"] == "reload_failed")
+        .context("reload_failed")?;
+    anyhow::ensure!(
+        e["codes"]
+            .as_array()
+            .is_some_and(|c| !c.is_empty() && c.iter().all(Value::is_string))
+            && e["object"]["kind"] == "daemon",
+        "{e:#}"
+    );
+    f.write_config(&config)?;
+
+    // The carrier lost: a health transition with both link states.
+    let cursor = f.latest_event()?;
+    t.carrier_down(Uplink::B)?;
+    f.wait_event(cursor, "path_state_changed", "uplink b", 1, Duration::from_secs(10))?;
+    let e = f
+        .events_json(cursor)?
+        .into_iter()
+        .find(|e| e["type"] == "path_state_changed" && e["object"]["uplink"] == "b")
+        .context("path_state_changed")?;
+    let link = &e["link"];
+    anyhow::ensure!(
+        e["old"] == "up"
+            && e["new"] == "down"
+            && link["old"]["ready"] == true
+            && link["old"]["carrier"] == true
+            && link["new"]["ready"] == false
+            && link["new"]["carrier"] == false
+            && link["new"]["reason"] == "carrier_lost"
+            && link["old"]["ifindex"] == link["new"]["ifindex"],
+        "{e:#}"
+    );
+    // Back: ready again without a transition (still `down`).
+    let cursor = f.latest_event()?;
+    t.carrier_up(Uplink::B)?;
+    f.wait_event(cursor, "path_link_changed", "uplink b", 1, Duration::from_secs(10))?;
+    let e = f
+        .events_json(cursor)?
+        .into_iter()
+        .find(|e| e["type"] == "path_link_changed" && e["object"]["uplink"] == "b")
+        .context("path_link_changed")?;
+    anyhow::ensure!(
+        e["old"]["carrier"] == false && e["new"]["carrier"] == true && e["new"]["ifindex"].is_u64(),
+        "{e:#}"
+    );
+
+    // The stop: the hook receives `daemon_stopping`.
+    f.stop()?;
+    t.wait_for("the hook's daemon_stopping", Duration::from_secs(10), || {
+        Ok(!hook.of("daemon_stopping")?.is_empty())
+    })?;
+    let r = hook.of("daemon_stopping")?.remove(0);
+    anyhow::ensure!(
+        r.event["signal"] == "TERM" && r.event["on_shutdown"] == "keep",
+        "{:#}",
+        r.event
+    );
     Ok(())
 }
