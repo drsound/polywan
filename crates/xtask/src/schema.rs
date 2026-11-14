@@ -324,10 +324,17 @@ mod tests {
             Some(3),
             Some("uplink[].nmae".into()),
         );
+        // The default status with the states a daemon writes (the schema's
+        // enumerations refuse the defaults' empty words).
+        let mut status = polywan::status::Status::default();
+        status.groups.availability.state = "not_tested";
+        status.kill_switch.state = "off";
+        status.offload.state = "inactive";
+        status.offload.reason = Some("off");
+        status.udp_recovery.state = "inactive";
+        status.udp_recovery.reason = Some("off");
         let documents = [
-            doc(&polywan::api::StatusReply::new(Arc::new(
-                polywan::status::Status::default(),
-            ))),
+            doc(&polywan::api::StatusReply::new(Arc::new(status))),
             doc(&EventsPage {
                 instance: "6f1d".into(),
                 reset: false,
@@ -470,6 +477,34 @@ mod tests {
             doc(&FollowNotice {
                 notice: NoticeKind::Reset,
                 instance: "6f1d".into(),
+            }),
+            doc(&polywan::interfaces::Listing {
+                interfaces: vec![polywan::interfaces::Interface {
+                    name: "eth0".into(),
+                    index: 2,
+                    kind: "ethernet",
+                    kernel_kind: None,
+                    up: true,
+                    address: Some("02:00:00:00:00:01".into()),
+                    permanent_address: Some("52:54:00:12:34:56".into()),
+                    address_note: Some("locally_administered_differs_from_permanent"),
+                    addresses: vec!["192.0.2.10/24".into()],
+                    default_routes: vec![polywan::interfaces::DefaultRoute {
+                        family: polywan::model::Family::V4,
+                        gateway: Some("192.0.2.1".parse().unwrap()),
+                        metric: 100,
+                    }],
+                    role: Some("uplink fiber".into()),
+                    line: Some("permanent_mac = \"52:54:00:12:34:56\"".into()),
+                }],
+                config: polywan::interfaces::ConfigRead::NotRead("permission denied".into()),
+            }),
+            doc(&polywan::groups::applications::Listing {
+                applications: Vec::new(),
+                unparsed: Vec::new(),
+                truncated: vec![1000],
+                unreadable: Vec::new(),
+                groups_known: false,
             }),
         ];
         let covered: BTreeSet<&str> = documents.iter().map(|(n, _)| *n).collect();
