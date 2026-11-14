@@ -119,10 +119,14 @@ pub fn bind(
                     .iter()
                     .any(|k| k.path == path && k.dev == m.dev() && k.ino == m.ino());
             if !ours {
-                return Err(io::Error::other(format!(
-                    "{} is occupied by an object PolyWAN cannot identify as its own; remove it if it is a stale socket (FR-API-1)",
-                    path.display()
-                )));
+                // `AlreadyExists` marks it: the start is refused (§9, 78).
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{} is occupied by an object PolyWAN cannot identify as its own; remove it if it is a stale socket (FR-API-1)",
+                        path.display()
+                    ),
+                ));
             }
         }
     }

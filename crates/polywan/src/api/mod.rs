@@ -50,6 +50,15 @@ pub const MAX_WAIT: Duration = Duration::from_secs(60);
 const HEAD_BYTES: usize = 8192;
 const HEAD_FIELDS: usize = 64;
 
+/// Why the API could not start: `occupied` when an API socket path holds
+/// a foreign or unidentifiable object, which refuses the start (§9, 78);
+/// any other bind failure exits with 1, and the unit restarts PolyWAN.
+#[derive(Debug)]
+pub struct StartError {
+    pub message: String,
+    pub occupied: bool,
+}
+
 /// What a listener exposes (IMPL-11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -309,11 +318,14 @@ impl Api {
         endpoints: Vec<Endpoint>,
         runtime_dir: PathBuf,
         shared: Shared,
-    ) -> Result<Api, String> {
+    ) -> Result<Api, StartError> {
         let (commands, rx) = mpsc::channel(8);
         let (ready, started) = oneshot::channel();
         handle.spawn(manager(rx, endpoints, Record::new(&runtime_dir), shared, ready));
-        started.await.map_err(|_| "the API manager stopped".to_owned())??;
+        started.await.map_err(|_| StartError {
+            message: "the API manager stopped".to_owned(),
+            occupied: false,
+        })??;
         Ok(Api { commands })
     }
 
@@ -364,7 +376,7 @@ async fn manager(
     initial: Vec<Endpoint>,
     record: Record,
     shared: Shared,
-    ready: oneshot::Sender<Result<(), String>>,
+    ready: oneshot::Sender<Result<(), StartError>>,
 ) {
     let mut serving: Vec<Listener> = Vec::new();
     let mut prepared: Vec<Bound> = Vec::new();
@@ -377,8 +389,11 @@ async fn manager(
         match bind(e, &known).await {
             Ok(b) => serving.push(serve(b, &shared)),
             // FR-API-8: the startup log names the code and the setting.
-            Err(err) => {
-                started = Err(format!("{} {setting}: {err}", Code::ListenerFailed.as_str()));
+            Err((err, occupied)) => {
+                started = Err(StartError {
+                    message: format!("{} {setting}: {err}", Code::ListenerFailed.as_str()),
+                    occupied,
+                });
                 break;
             }
         }
@@ -428,7 +443,7 @@ async fn manager(
                         // reload.
                         None => match bind(e.clone(), &[]).await {
                             Ok(b) => prepared.push(b),
-                            Err(err) => {
+                            Err((err, _)) => {
                                 result = Err((e.role, err));
                                 break;
                             }
@@ -518,19 +533,21 @@ fn discard(prepared: &mut Vec<Bound>) {
     }
 }
 
-async fn bind(endpoint: Endpoint, known: &[Published]) -> Result<Bound, String> {
+/// The endpoint bound, or why not, with whether its path is occupied by
+/// a foreign or unidentifiable object.
+async fn bind(endpoint: Endpoint, known: &[Published]) -> Result<Bound, (String, bool)> {
     let address = endpoint.address.clone();
     let known = known.to_vec();
     let (listener, published) = tokio::task::spawn_blocking(move || match address {
         Address::Unix { path, access } => socket::bind(&path, access, &known)
             .map(|(l, p)| (Accepting::Unix(l), Some(p)))
-            .map_err(|err| err.to_string()),
+            .map_err(|err| (err.to_string(), err.kind() == std::io::ErrorKind::AlreadyExists)),
         Address::Tcp(addr) => std::net::TcpListener::bind(addr)
             .map(|l| (Accepting::Tcp(l), None))
-            .map_err(|e| format!("metrics.listen {addr}: {e}")),
+            .map_err(|e| (format!("metrics.listen {addr}: {e}"), false)),
     })
     .await
-    .map_err(|err| err.to_string())??;
+    .map_err(|err| (err.to_string(), false))??;
     Ok(Bound {
         endpoint,
         listener,

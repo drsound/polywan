@@ -2265,14 +2265,16 @@ pub async fn run(opts: Options) -> Result<()> {
         groups: d.groups.clone(),
     };
     d.mail = Some(stop_mail);
-    // FR-API-1: a listener that cannot be bound refuses the start (78).
+    // §9: an API socket path occupied by a foreign or unidentifiable
+    // object refuses the start (78, not restarted); any other bind failure
+    // exits with 1, and the unit restarts PolyWAN.
     let api = crate::api::Api::start(&io_handle, endpoints, runtime_dir, shared)
         .await
         .map_err(|e| {
-            if e.starts_with(Code::ListenerFailed.as_str()) {
-                anyhow::Error::new(ConfigRefused(e))
+            if e.occupied {
+                anyhow::Error::new(ConfigRefused(e.message))
             } else {
-                anyhow::anyhow!("api: {e}")
+                anyhow::anyhow!("{}", e.message)
             }
         })?;
     d.api = Some(api);
