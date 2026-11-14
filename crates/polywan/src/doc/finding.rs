@@ -152,6 +152,10 @@ pub struct Finding {
     detail: Bounded<DETAIL_BYTES>,
     /// RFC 3339, UTC.
     since: String,
+    /// What a material change compares (FR-EV-1), when the texts embed
+    /// counts, ages or times; `None`: the summary and the detail.
+    #[serde(skip)]
+    substance: Option<String>,
 }
 
 impl Finding {
@@ -175,6 +179,7 @@ impl Finding {
             summary: Bounded::new(summary),
             detail: Bounded::new(detail),
             since,
+            substance: None,
         })
     }
 
@@ -203,6 +208,32 @@ impl Finding {
 
     pub fn summary(&self) -> &str {
         self.summary.as_str()
+    }
+
+    pub fn detail(&self) -> &str {
+        self.detail.as_str()
+    }
+
+    /// The other codes of its incident.
+    pub fn related_codes(&self) -> &[Code] {
+        &self.related
+    }
+
+    /// The same finding, whose texts embed counts, ages or times that are
+    /// not material (FR-EV-1): `key` is the diagnosis and remedy without
+    /// them.
+    pub fn with_substance(mut self, key: impl Into<String>) -> Finding {
+        self.substance = Some(key.into());
+        self
+    }
+
+    /// What a material change compares: the substance key, or the summary
+    /// and the detail.
+    pub fn substance(&self) -> std::borrow::Cow<'_, str> {
+        match &self.substance {
+            Some(k) => k.as_str().into(),
+            None => format!("{}\n{}", self.summary.as_str(), self.detail.as_str()).into(),
+        }
     }
 
     /// Since when the condition holds (RFC 3339, UTC).

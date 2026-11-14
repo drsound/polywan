@@ -74,6 +74,48 @@ pub struct Readiness {
     pub reason: Option<ReadinessReason>,
 }
 
+/// `detection_changed`'s `old` and `new` (FR-EV-1), as
+/// [`crate::incident`] builds them: whether the finding (or its incident)
+/// is active, and its severity, which an ended one keeps.
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[allow(dead_code)]
+pub struct DetectionState {
+    state: DetectionWord,
+    severity: Severity,
+}
+
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum DetectionWord {
+    Active,
+    Ended,
+}
+
+/// `offload_changed`'s `old` and `new` (FR-EV-1), as
+/// [`crate::offload::state`] builds them: the state, with the reason of
+/// `inactive` or the codes of its reasons and the interfaces they concern.
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[allow(dead_code)]
+pub struct OffloadState {
+    #[schemars(extend("enum" = ["active", "suspended", "inactive", "removal_failed"]))]
+    state: String,
+    #[schemars(extend("enum" = ["off", "external_mode", "host_mode", "kernel"]))]
+    reason: Option<String>,
+    reasons: Option<Vec<OffloadReason>>,
+}
+
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[allow(dead_code)]
+struct OffloadReason {
+    code: Code,
+    interface: Option<String>,
+}
+
 /// The counts of an evaluation of UDP recovery (FR-UDP-4).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -257,18 +299,23 @@ pub enum EventBody {
         #[serde(skip_serializing_if = "Option::is_none")]
         new: Option<VpnDefaultState>,
     },
+    /// `old` absent before the finding's first appearance.
     DetectionChanged {
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(with = "Option<DetectionState>"))]
         old: Option<Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(with = "Option<DetectionState>"))]
         new: Option<Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
         changes: Option<u32>,
     },
     OffloadChanged {
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(with = "Option<OffloadState>"))]
         old: Option<Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "schema", schemars(with = "Option<OffloadState>"))]
         new: Option<Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
         changes: Option<u32>,

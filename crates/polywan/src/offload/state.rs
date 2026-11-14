@@ -183,6 +183,11 @@ impl Offload {
         }
     }
 
+    /// What was last reported: `offload_changed`'s current state.
+    pub fn reported(&self) -> Option<&Value> {
+        self.reported.as_ref()
+    }
+
     /// The transition since the last report, once: `None` when the state
     /// and its reasons are as reported. The first call reports the initial
     /// state without an `old`.

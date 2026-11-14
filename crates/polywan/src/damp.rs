@@ -19,7 +19,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::doc::{Code, EventType, Object};
-use crate::events::{EventBody, NewEvent};
+use crate::events::{EventBody, FindingChange, NewEvent};
 
 /// The least time between two events of one object (FR-EV-4).
 pub const INTERVAL: Duration = Duration::from_secs(10);
@@ -80,6 +80,9 @@ impl Damper {
         match self.slots.get_mut(&k) {
             Some(slot) if slot.held.is_some() || now < slot.last + INTERVAL => {
                 let count = slot.held.as_ref().map_or(0, |(_, n)| *n) + 1;
+                if let Some((held, _)) = &slot.held {
+                    merge(&held.findings, &mut e.findings);
+                }
                 slot.held = Some((e, count));
                 if now >= slot.last + INTERVAL {
                     return slot.release(now);
@@ -125,6 +128,19 @@ impl Damper {
             .map(|s| s.last + INTERVAL)
             .min()
     }
+}
+
+/// The finding changes of a held event merged into those of the next
+/// (FR-EV-2, FR-EV-4): per code and object, the previous state from the
+/// earlier event and the current one from the later.
+fn merge(earlier: &[FindingChange], later: &mut Vec<FindingChange>) {
+    for c in earlier {
+        match later.iter_mut().find(|l| l.code == c.code && l.object == c.object) {
+            Some(l) => l.old = c.old,
+            None => later.push(c.clone()),
+        }
+    }
+    later.sort_by(|a, b| (a.code, &a.object).cmp(&(b.code, &b.object)));
 }
 
 impl Slot {
@@ -227,6 +243,42 @@ mod tests {
         let e = d.admit(offload("suspended"), t0 + Duration::from_secs(11)).unwrap();
         assert_eq!(parts(&e), (Some("suspended".into()), Some("suspended".into()), Some(2)));
         assert!(d.next_due().is_none());
+    }
+
+    /// Held events' finding changes are merged per code and object: the
+    /// previous state from the first, the current from the last.
+    #[test]
+    fn held_finding_changes_are_merged() {
+        use crate::doc::Severity;
+        let t0 = Instant::now();
+        let mut d = Damper::default();
+        let change = |code, old, new| FindingChange {
+            code,
+            object: Object::new(ObjectKind::Interface, "eth0"),
+            old,
+            new,
+        };
+        let with = |e: NewEvent, f: Vec<FindingChange>| NewEvent { findings: f, ..e };
+        d.admit(offload("active"), t0).unwrap();
+        let w = Some(Severity::Warning);
+        let a = with(offload("suspended"), vec![change(Code::OffloadNfqueue, None, w)]);
+        assert!(d.admit(a, t0 + Duration::from_secs(1)).is_none());
+        let b = with(
+            offload("suspended"),
+            vec![
+                change(Code::OffloadNfqueue, w, None),
+                change(Code::OffloadMarkWrite, None, w),
+            ],
+        );
+        assert!(d.admit(b, t0 + Duration::from_secs(2)).is_none());
+        let e = d.due(t0 + INTERVAL).pop().unwrap();
+        assert_eq!(
+            e.findings,
+            vec![
+                change(Code::OffloadNfqueue, None, None),
+                change(Code::OffloadMarkWrite, None, w)
+            ]
+        );
     }
 
     /// Objects are damped apart: another finding's code, another object,

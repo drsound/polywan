@@ -221,6 +221,17 @@ pub fn texts(overlay: &str, s: &State, since: Duration, e: &Evidence) -> (String
     )
 }
 
+/// What a material change of `tailscale_not_connected` compares (FR-EV-1):
+/// its texts without the age and the rejected count.
+pub fn substance(overlay: &str, s: &State, e: &Evidence) -> String {
+    let e = Evidence {
+        rejected: e.rejected.min(1),
+        ..e.clone()
+    };
+    let (summary, detail) = texts(overlay, s, Duration::ZERO, &e);
+    format!("{summary}\n{detail}")
+}
+
 /// The portal-login hint of FR-KS-9 and FR-KS-13, naming the line when one
 /// is known.
 pub fn portal_hint(line: Option<&str>) -> String {

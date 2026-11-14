@@ -29,7 +29,7 @@ use crate::doc::{
     ObjectKind, PortalEndReason, ReloadResult, RepairedKind, SelectionReason, Severity, StartKind, StepKind,
     WriteResult,
 };
-use crate::events::{self, Bus, EventBody, NewEvent};
+use crate::events::{self, Bus, EventBody, FindingChange, NewEvent};
 use crate::external;
 use crate::forwarding;
 use crate::health::{self, Hysteresis, Machine, Reason, Round};
@@ -734,10 +734,12 @@ impl NftFindings {
 }
 
 /// Replaces `old` with `new`, each lasting finding keeping its first time;
-/// logs the findings that appear and those that clear. Returns whether
-/// anything changed.
+/// logs the findings that appear and those that clear, except those whose
+/// lifecycle is `detection_changed`: [`crate::incident`] derives that
+/// event at publication and its log line logs them (FR-EV-4). Returns
+/// whether anything changed.
 fn replace_findings(old: &mut Vec<Finding>, new: Vec<Finding>) -> bool {
-    replace_logging(old, new, |_| true)
+    replace_logging(old, new, |f| !crate::incident::detection(f.code()))
 }
 
 /// [`replace_findings`] logging the findings `log` selects: a damped
@@ -758,12 +760,6 @@ fn replace_logging(old: &mut Vec<Finding>, new: Vec<Finding>, log: impl Fn(&Find
     true
 }
 
-/// Whether a finding's appearance and end are logged by its damped
-/// `detection_changed` (FR-EV-4) rather than by the replacement.
-fn damped_lifecycle(f: &Finding) -> bool {
-    f.code().meta().lifecycle == Some(crate::doc::EventType::DetectionChanged)
-}
-
 /// The log line of an emitted damped event (FR-EV-4): the log sees the
 /// events the ring and the notifiers see.
 fn log_damped(e: &NewEvent) {
@@ -773,7 +769,8 @@ fn log_damped(e: &NewEvent) {
     let kind = e.body.type_str();
     let object = e.object.label();
     let code = e.code.map(|c| c.as_str()).unwrap_or_default();
-    let raised = e.code.is_some() && new.as_ref().and_then(|v| v.as_str()) == Some("active");
+    let raised =
+        e.code.is_some() && new.as_ref().and_then(|v| v.get("state")).and_then(|v| v.as_str()) == Some("active");
     let text = |v: &Option<serde_json::Value>| v.as_ref().map(ToString::to_string).unwrap_or_default();
     let (old, new, changes) = (text(old), text(new), changes.unwrap_or(1));
     if raised {
@@ -1019,6 +1016,11 @@ struct Daemon {
     /// FR-EV-4: `detection_changed` and `offload_changed` damped before
     /// the log and the bus.
     damper: crate::damp::Damper,
+    /// The incidents whose `detection_changed` the publications derive.
+    detections: crate::incident::Incidents,
+    /// The findings `offload_changed` last reported, by code and object,
+    /// with their severity (FR-EV-2).
+    offload_reported: BTreeMap<(Code, Object), Severity>,
     command: Option<Active>,
     clearing: Option<Clearing>,
     /// Keys whose clear did not complete: retried at the next full
@@ -1997,6 +1999,8 @@ pub async fn run(opts: Options) -> Result<()> {
         hook_user: None,
         hook_findings: Vec::new(),
         damper: crate::damp::Damper::default(),
+        detections: crate::incident::Incidents::default(),
+        offload_reported: BTreeMap::new(),
         command: None,
         clearing: None,
         clear_failed: BTreeSet::new(),
@@ -3205,50 +3209,12 @@ fn keep_since(old: &[Finding], new: Vec<Finding>) -> Vec<Finding> {
 }
 
 /// Replaces `slot` with the runtime findings of `found`, each lasting one
-/// keeping its first time, as [`replace_detected`]; the previous findings
+/// keeping its first time, as [`replace_findings`]; the previous findings
 /// when anything changed.
-fn refresh(slot: &mut Vec<Finding>, found: &[detect::Detection], pending: &mut Vec<NewEvent>) -> Option<Vec<Finding>> {
+fn refresh(slot: &mut Vec<Finding>, found: &[detect::Detection]) -> Option<Vec<Finding>> {
     let since = events::rfc3339(std::time::SystemTime::now());
     let old = slot.clone();
-    replace_detected(slot, found.iter().filter_map(|d| d.finding(&since)).collect(), pending).then_some(old)
-}
-
-/// `detection_changed` for each finding that appears or clears between
-/// `old` and `new` (FR-EV-1; package 13 damps them, FR-EV-4), of the codes
-/// whose lifecycle event it is: the VPN default's have
-/// `vpn_default_changed`.
-fn detection_events(old: &[Finding], new: &[Finding]) -> Vec<NewEvent> {
-    let same = |a: &Finding, b: &Finding| a.code() == b.code() && a.object() == b.object();
-    let state = |on: bool| serde_json::Value::from(if on { "active" } else { "ended" });
-    let appeared = new
-        .iter()
-        .filter(|f| !old.iter().any(|o| same(o, f)))
-        .map(|f| (f, true));
-    let cleared = old
-        .iter()
-        .filter(|o| !new.iter().any(|f| same(o, f)))
-        .map(|f| (f, false));
-    appeared
-        .chain(cleared)
-        .filter(|(f, _)| damped_lifecycle(f))
-        .map(|(f, active)| {
-            NewEvent::new(
-                EventBody::DetectionChanged {
-                    old: Some(state(!active)),
-                    new: Some(state(active)),
-                    changes: None,
-                },
-                format!(
-                    "{} {}: {}",
-                    f.code().as_str(),
-                    if active { "detected" } else { "cleared" },
-                    f.summary()
-                ),
-            )
-            .object(f.object().clone())
-            .code(f.code(), Vec::new())
-        })
-        .collect()
+    replace_findings(slot, found.iter().filter_map(|d| d.finding(&since)).collect()).then_some(old)
 }
 
 /// The overall status's reasons (FR-API-7): the codes of the active
@@ -3260,17 +3226,6 @@ fn reasons(findings: &[Finding]) -> Vec<Code> {
         .map(Finding::code)
         .collect();
     codes.into_iter().collect()
-}
-
-/// [`replace_findings`] with the `detection_changed` events of what
-/// appeared or cleared; returns whether anything changed.
-fn replace_detected(slot: &mut Vec<Finding>, new: Vec<Finding>, events: &mut Vec<NewEvent>) -> bool {
-    let old = slot.clone();
-    let changed = replace_logging(slot, new, |f| !damped_lifecycle(f));
-    if changed {
-        events.extend(detection_events(&old, slot));
-    }
-    changed
 }
 
 /// How long the file on disk may differ from the running configuration
@@ -3448,7 +3403,7 @@ impl Daemon {
         }
         // With their lifecycle events, as at every later discovery.
         let found = sip_findings(&hidden, &events::rfc3339(std::time::SystemTime::now()));
-        self.status_dirty |= replace_detected(&mut self.gateway_findings, found, &mut self.pending_events);
+        self.status_dirty |= replace_findings(&mut self.gateway_findings, found);
         for (key, e) in &edges {
             if let Some(u) = self.cfg.uplink(key.uplink) {
                 info!(uplink = %u.name, family = %key.family, edge = ?e, "gateway retention at startup");
@@ -3599,7 +3554,7 @@ impl Daemon {
             .chain(found)
             .collect();
         new.sort_by(|a, b| (a.code(), a.object()).cmp(&(b.code(), b.object())));
-        self.status_dirty |= replace_detected(&mut self.conditions, new, &mut self.pending_events);
+        self.status_dirty |= replace_findings(&mut self.conditions, new);
     }
 
     /// The Router Advertisement listener's availability (FR-DISC-5).
@@ -3896,7 +3851,7 @@ impl Daemon {
             &checks::offload_scan(&found, self.cfg.routing.flow_offload, offload),
             &since,
         );
-        self.status_dirty |= replace_detected(&mut self.nft_findings.scan, findings, &mut self.pending_events);
+        self.status_dirty |= replace_findings(&mut self.nft_findings.scan, findings);
         let rt = &mut self.offload;
         let reasons: BTreeSet<Reason> = found
             .iter()
@@ -3952,14 +3907,10 @@ impl Daemon {
             nftscan::SipHelpers::default()
         };
         let found = sip_findings(&checks::sip_helper(&sip.rules, &[]), since);
-        self.status_dirty |= replace_detected(&mut self.nft_findings.sip, found, &mut self.pending_events);
+        self.status_dirty |= replace_findings(&mut self.nft_findings.sip, found);
         if sip.xt_ct.is_empty() {
             self.sip_flight = None;
-            self.status_dirty |= replace_detected(
-                &mut self.nft_findings.sip_iptables,
-                Vec::new(),
-                &mut self.pending_events,
-            );
+            self.status_dirty |= replace_findings(&mut self.nft_findings.sip_iptables, Vec::new());
             return;
         }
         if self.sip_flight.is_some() {
@@ -3979,8 +3930,7 @@ impl Daemon {
                 let rules = nftscan::iptables_sip(&saved, &self.identification.downlink_names());
                 let since = events::rfc3339(std::time::SystemTime::now());
                 let found = sip_findings(&checks::sip_helper(&[], &rules), &since);
-                self.status_dirty |=
-                    replace_detected(&mut self.nft_findings.sip_iptables, found, &mut self.pending_events);
+                self.status_dirty |= replace_findings(&mut self.nft_findings.sip_iptables, found);
             }
             Err(e) => debug!("iptables-nft's helper assignments not read: {e}"),
         }
@@ -5169,7 +5119,7 @@ impl Daemon {
         use crate::offload::state::Reason;
         let since = events::rfc3339(std::time::SystemTime::now());
         let findings = sip_findings(&checks::offload_tc(&found, self.cfg.routing.flow_offload), &since);
-        self.status_dirty |= replace_detected(&mut self.nft_findings.tc, findings, &mut self.pending_events);
+        self.status_dirty |= replace_findings(&mut self.nft_findings.tc, findings);
         let rt = &mut self.offload;
         let reasons: BTreeSet<Reason> = found
             .iter()
@@ -6574,16 +6524,21 @@ impl Daemon {
                 .collect();
             for (k, _, from) in counted.iter().filter(|(.., from)| !from.is_empty()) {
                 let (summary, detail) = undeclared_texts(&r.uplink, k.family, from);
-                new.extend(logged(Finding::new(
-                    Code::UdpUndeclaredFlows,
-                    Severity::Warning,
-                    Object::path(&r.uplink, k.family),
-                    summary,
-                    detail,
-                    since.clone(),
-                )));
+                // The counts in the summary are not material (FR-EV-1).
+                let key = detail.clone();
+                new.extend(
+                    logged(Finding::new(
+                        Code::UdpUndeclaredFlows,
+                        Severity::Warning,
+                        Object::path(&r.uplink, k.family),
+                        summary,
+                        detail,
+                        since.clone(),
+                    ))
+                    .map(|f| f.with_substance(key)),
+                );
             }
-            replace_detected(&mut self.undeclared, new, &mut self.pending_events);
+            replace_findings(&mut self.undeclared, new);
             let mut new: Vec<Finding> = self
                 .unlabelled
                 .iter()
@@ -6592,16 +6547,21 @@ impl Daemon {
                 .collect();
             for (k, n) in counted.into_iter().map(|(k, n, _)| (k, n)).filter(|(_, n)| *n > 0) {
                 let (summary, detail) = unlabelled_texts(&r.uplink, configured, k.family, n);
-                new.extend(logged(Finding::new(
-                    Code::UdpUnlabelledFlows,
-                    Severity::Warning,
-                    Object::path(&r.uplink, k.family),
-                    summary,
-                    detail,
-                    since.clone(),
-                )));
+                // The counts in the summary are not material (FR-EV-1).
+                let key = detail.clone();
+                new.extend(
+                    logged(Finding::new(
+                        Code::UdpUnlabelledFlows,
+                        Severity::Warning,
+                        Object::path(&r.uplink, k.family),
+                        summary,
+                        detail,
+                        since.clone(),
+                    ))
+                    .map(|f| f.with_substance(key)),
+                );
             }
-            replace_detected(&mut self.unlabelled, new, &mut self.pending_events);
+            replace_findings(&mut self.unlabelled, new);
         }
         self.status_dirty = true;
         // A pending clear goes first: re-evaluations driven by another
@@ -6634,8 +6594,8 @@ impl Daemon {
         let keep =
             |v: &[Finding]| -> Vec<Finding> { v.iter().filter(|f| kept.contains(f.object())).cloned().collect() };
         let (unlabelled, undeclared) = (keep(&self.unlabelled), keep(&self.undeclared));
-        self.status_dirty |= replace_detected(&mut self.unlabelled, unlabelled, &mut self.pending_events);
-        self.status_dirty |= replace_detected(&mut self.undeclared, undeclared, &mut self.pending_events);
+        self.status_dirty |= replace_findings(&mut self.unlabelled, unlabelled);
+        self.status_dirty |= replace_findings(&mut self.undeclared, undeclared);
     }
 
     /// The interfaces of an evaluation's undeclared flows, by name (an
@@ -7103,7 +7063,7 @@ impl Daemon {
             )));
         }
         let found = keep_since(&self.mail_findings, found);
-        replace_detected(&mut self.mail_findings, found, &mut self.pending_events);
+        replace_findings(&mut self.mail_findings, found);
         self.mail_shown = m;
         self.status_dirty = true;
     }
@@ -7133,7 +7093,7 @@ impl Daemon {
             })
             .into_iter()
             .collect();
-        self.status_dirty |= replace_detected(&mut self.hook_findings, found, &mut self.pending_events);
+        self.status_dirty |= replace_findings(&mut self.hook_findings, found);
     }
 
     /// Publishes the status, then emits the events of the step in order,
@@ -7148,6 +7108,20 @@ impl Daemon {
         if std::mem::take(&mut self.status_dirty) || !self.pending_events.is_empty() {
             self.publish_status();
         }
+        self.emit_pending();
+        // FR-MAIL-5: the outage decisions reach the email notifier after
+        // the step's events are queued (Codex PK13B-C20).
+        self.outages.publish();
+        if std::mem::take(&mut self.status_dirty) {
+            self.publish_status();
+            // What this publication derived leaves in the same step.
+            self.emit_pending();
+        }
+    }
+
+    /// Emits the pending events through the damper, and the held ones now
+    /// due (FR-EV-4).
+    fn emit_pending(&mut self) {
         let now = Instant::now();
         let mut emitted: Vec<NewEvent> = std::mem::take(&mut self.pending_events)
             .into_iter()
@@ -7165,12 +7139,6 @@ impl Daemon {
                 self.status_dirty = true;
             }
         }
-        // FR-MAIL-5: the outage decisions reach the email notifier after
-        // the step's events are queued (Codex PK13B-C20).
-        self.outages.publish();
-        if std::mem::take(&mut self.status_dirty) {
-            self.publish_status();
-        }
     }
 
     /// Publishes the status snapshot: the overall status, its reasons, the
@@ -7183,6 +7151,8 @@ impl Daemon {
         let offload = self.offload_published();
         let mut findings = self.findings(&offload.findings);
         status::order(&mut findings);
+        let detections = self.detections.observe(&findings, Instant::now());
+        self.offload_findings(&findings);
         if let Some(degraded) = self.incidents.observe(&findings, &now) {
             self.status_since = now;
             if degraded {
@@ -7201,9 +7171,61 @@ impl Daemon {
                 ));
             }
         }
+        self.pending_events.extend(detections);
         let s = Arc::new(self.snapshot(findings, offload));
         self.status_line = s.status.summary.as_str().to_owned();
         self.status.send_replace(s);
+    }
+
+    /// FR-EV-2: the findings whose lifecycle is `offload_changed` (its
+    /// reasons and the scanner's rule findings), diffed by code and object,
+    /// carried by the step's `offload_changed`, or by one of their own when
+    /// only they changed (the state then reported as it was).
+    fn offload_findings(&mut self, findings: &[Finding]) {
+        let current: BTreeMap<(Code, Object), Severity> = findings
+            .iter()
+            .filter(|f| f.code().meta().lifecycle == Some(crate::doc::EventType::OffloadChanged))
+            .map(|f| ((f.code(), f.object().clone()), f.severity()))
+            .collect();
+        if current == self.offload_reported {
+            return;
+        }
+        let keys: BTreeSet<&(Code, Object)> = current.keys().chain(self.offload_reported.keys()).collect();
+        let changes: Vec<FindingChange> = keys
+            .into_iter()
+            .filter(|k| current.get(*k) != self.offload_reported.get(*k))
+            .map(|k| FindingChange {
+                code: k.0,
+                object: k.1.clone(),
+                old: self.offload_reported.get(k).copied(),
+                new: current.get(k).copied(),
+            })
+            .collect();
+        self.offload_reported = current;
+        let pending = self
+            .pending_events
+            .iter_mut()
+            .rev()
+            .find(|e| e.body.event_type() == crate::doc::EventType::OffloadChanged);
+        match pending {
+            Some(e) => e.findings = changes,
+            None => {
+                let state = self.offload.state.reported().cloned();
+                let codes: Vec<&str> = changes.iter().map(|c| c.code.as_str()).collect();
+                self.pending_events.push(NewEvent {
+                    findings: changes.clone(),
+                    ..NewEvent::new(
+                        EventBody::OffloadChanged {
+                            old: state.clone(),
+                            new: state,
+                            changes: None,
+                        },
+                        format!("offload findings changed: {}", codes.join(", ")),
+                    )
+                    .object(Object::new(ObjectKind::Offload, "offload"))
+                });
+            }
+        }
     }
 
     /// Offload's published section and findings.
@@ -7555,7 +7577,7 @@ impl Daemon {
         }
         let since = events::rfc3339(std::time::SystemTime::now());
         let found = report::findings(&p.snapshot, &since);
-        self.status_dirty |= replace_detected(&mut self.group_findings, found, &mut self.pending_events);
+        self.status_dirty |= replace_findings(&mut self.group_findings, found);
         if let Some((seq, failed)) = &p.confirmed
             && let Some(Active::Applying {
                 answer:
@@ -7660,7 +7682,7 @@ impl Daemon {
                 since.clone(),
             )));
         }
-        self.status_dirty |= replace_detected(&mut self.manager_findings, found, &mut self.pending_events);
+        self.status_dirty |= replace_findings(&mut self.manager_findings, found);
     }
 
     /// FR-KS-13's findings: NetworkManager's connectivity check under the
@@ -7952,14 +7974,19 @@ impl Daemon {
                 before_derivation: before,
             };
             let (summary, detail) = crate::tailscale::texts(&o.interface, state, d, &e);
-            findings.extend(logged(Finding::new(
-                Code::TailscaleNotConnected,
-                Severity::Warning,
-                Object::new(ObjectKind::Overlay, &o.interface),
-                summary,
-                detail,
-                events::rfc3339(now),
-            )));
+            // Its age and its rejected count are not material (FR-EV-1).
+            let key = crate::tailscale::substance(&o.interface, state, &e);
+            findings.extend(
+                logged(Finding::new(
+                    Code::TailscaleNotConnected,
+                    Severity::Warning,
+                    Object::new(ObjectKind::Overlay, &o.interface),
+                    summary,
+                    detail,
+                    events::rfc3339(now),
+                ))
+                .map(|f| f.with_substance(key)),
+            );
         }
         if replace_findings(&mut self.tailscale_findings, findings) {
             self.status_dirty = true;
@@ -8098,7 +8125,7 @@ impl Daemon {
         self.dispatch_names();
         let since = events::rfc3339(std::time::SystemTime::now());
         let found = sip_findings(&checks::identification(&self.cfg, &self.identification), &since);
-        self.status_dirty |= replace_detected(&mut self.identity_findings, found, &mut self.pending_events);
+        self.status_dirty |= replace_findings(&mut self.identity_findings, found);
     }
 
     /// Devices renamed under the same incarnation keep their settings
@@ -8224,7 +8251,7 @@ impl Daemon {
         let mut found = checks::gateway_hidden(&self.cfg, &self.identification, &self.system, &discovered);
         found.extend(checks::gateway_nexthop_groups(&self.cfg, &discovered));
         let found = sip_findings(&found, &events::rfc3339(std::time::SystemTime::now()));
-        self.status_dirty |= replace_detected(&mut self.gateway_findings, found, &mut self.pending_events);
+        self.status_dirty |= replace_findings(&mut self.gateway_findings, found);
         let mut input = Input::default();
         // The assignments the applied table holds: a path whose uplink
         // newly matched a device waits for the table that names it
@@ -8543,7 +8570,7 @@ impl Daemon {
         found.extend(self.vpn.detections().cloned());
         found.extend(self.offload_routing());
         found.extend(self.discovery_detections());
-        if refresh(&mut self.route_findings, &found, &mut self.pending_events).is_some() {
+        if refresh(&mut self.route_findings, &found).is_some() {
             self.status_dirty = true;
         }
     }
@@ -8653,7 +8680,7 @@ impl Daemon {
     fn dispatch_sockets(&mut self) {
         if !self.sockets_wanted() {
             self.sockets_due = false;
-            if refresh(&mut self.socket_findings, &[], &mut self.pending_events).is_some() {
+            if refresh(&mut self.socket_findings, &[]).is_some() {
                 self.status_dirty = true;
             }
             return;
@@ -8760,7 +8787,7 @@ impl Daemon {
             Ok(r) => {
                 self.marked = crate::sockets::marked(self.cfg.routing.fwmark_mask.mask(), &r.sockets, &r.owners);
                 let found = crate::sockets::detections(&self.cfg, &self.nft_inputs.transports, &r.sockets, &r.owners);
-                if refresh(&mut self.socket_findings, &found, &mut self.pending_events).is_some() {
+                if refresh(&mut self.socket_findings, &found).is_some() {
                     self.status_dirty = true;
                 }
             }
