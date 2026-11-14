@@ -646,32 +646,50 @@ fn fr_sys_3_router_advertisement_warnings() -> Result<()> {
     assert!(log.contains("wana has accept_ra = 1"), "{log}");
     // Read before the delay has passed since the start, the log cannot
     // hold the warning yet.
-    if started.elapsed() < delay {
-        assert!(!log.contains("ipv6_gateway_missing detected"), "not before {delay:?}");
-    }
-    // The finding, logged with its lifecycle event (FR-API-7).
-    f.wait_log(
-        &t,
-        "ipv6_gateway_missing detected: uplink b has no IPv6 default route on wanb",
-        1,
+    // The finding's lifecycle event (FR-API-7): `detection_changed` about
+    // B's IPv6 path naming the code, its own or as a related code of an
+    // incident already open on that path (`gateway_hidden_by_vpn`, design
+    // note 17 E4).
+    let code = ::polywan::doc::Code::Ipv6GatewayMissing.as_str();
+    let names = |e: &serde_json::Value| {
+        e["type"] == "detection_changed"
+            && (e["code"] == code || e["related"].as_array().is_some_and(|r| r.iter().any(|c| c == code)))
+    };
+    let mut found = None;
+    t.wait_for(
+        "ipv6_gateway_missing's lifecycle event",
         delay + Duration::from_secs(10),
+        || {
+            found = f.events_json(0)?.into_iter().find(|e| names(e));
+            Ok(found.is_some())
+        },
     )
     .with_context(|| f.log())?;
-    assert!(started.elapsed() >= delay, "not before {delay:?}: {}", f.log());
+    let e = found.context("the event")?;
+    assert!(started.elapsed() >= delay, "not before {delay:?}: {e:#}");
+    assert_eq!(e["object"]["name"], "b/ipv6", "{e:#}");
     let s = f.status()?;
-    let detail = finding(&s, ::polywan::doc::Code::Ipv6GatewayMissing)
-        .and_then(|x| x["detail"].as_str())
-        .unwrap_or_default()
-        .to_owned();
+    let shown: Vec<&serde_json::Value> = s["findings"]["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|x| x["code"] == code)
+        .collect();
+    assert!(
+        shown.len() == 1 && shown[0]["object"]["name"] == "b/ipv6",
+        "once, and not for A: {:#}",
+        s["findings"]
+    );
+    let detail = shown[0]["detail"].as_str().unwrap_or_default();
     assert!(
         detail.contains("accept_ra = 0: the kernel does not process"),
         "{detail}"
     );
-    assert_eq!(
-        f.log().matches("ipv6_gateway_missing detected").count(),
-        1,
-        "once, and not for A: {}",
-        f.log()
+    assert!(
+        !f.events_json(0)?
+            .iter()
+            .any(|e| names(e) && e["object"]["name"] == "a/ipv6"),
+        "not for A"
     );
     // Router Advertisements again: B's link comes up again, as a network
     // manager would bring it up, and its solicitation gets an advertisement
