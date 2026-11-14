@@ -3285,7 +3285,14 @@ fn report(f: &checks::Findings) -> Result<()> {
         warn!("{n}");
     }
     if f.has_errors() {
-        bail!("{}", f.errors().join("\n"));
+        // Each with its code, as every finding in the log (FR-API-7).
+        let errors: Vec<String> = f
+            .items
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| format!("{} {d}", d.code.as_str()))
+            .collect();
+        bail!("{}", errors.join("\n"));
     }
     Ok(())
 }
@@ -3439,7 +3446,9 @@ impl Daemon {
         for w in &hidden.items {
             warn!("{} {w}", w.code.as_str());
         }
-        self.gateway_findings = sip_findings(&hidden, &events::rfc3339(std::time::SystemTime::now()));
+        // With their lifecycle events, as at every later discovery.
+        let found = sip_findings(&hidden, &events::rfc3339(std::time::SystemTime::now()));
+        self.status_dirty |= replace_detected(&mut self.gateway_findings, found, &mut self.pending_events);
         for (key, e) in &edges {
             if let Some(u) = self.cfg.uplink(key.uplink) {
                 info!(uplink = %u.name, family = %key.family, edge = ?e, "gateway retention at startup");
@@ -8509,6 +8518,10 @@ impl Daemon {
                 Code::ForeignRuleInRange | Code::ForeignRouteInRange => format!(
                     "Remove it, or have the program that installs it use a priority or a table outside PolyWAN's ranges; PolyWAN leaves it in place. Why: {}; routing in PolyWAN's range may not follow the configuration while it is there.",
                     d.message.trim_end_matches(" (FR-ROUTE-6)")
+                ),
+                Code::ForeignRuleBeforeRange => format!(
+                    "Nothing to do if the traffic it matches may bypass PolyWAN (a VPN's or a VRF's own rule); otherwise remove the rule, or have the program that installs it use a priority after PolyWAN's rules; PolyWAN leaves it in place. Why: {}.",
+                    d.message
                 ),
                 _ => d.message.clone(),
             };

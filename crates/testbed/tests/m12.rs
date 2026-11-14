@@ -1,0 +1,1042 @@
+//! Package 17 acceptance scenarios (SPEC.md §14.3): the status document
+//! and its findings (AS-92, FR-API-6 to FR-API-8), with the daemon under
+//! test (`POLYWAN_DAEMON_BIN`) in the router namespace.
+//!
+//! A finding is checked against its code's row of FR-API-8 as the
+//! registry holds it (`polywan::doc`): its runtime severity, an object of
+//! its kinds, the feature of its heading, a one-line summary, a detail and
+//! `since`; the status around it against FR-API-7: `degraded` exactly
+//! while a degraded finding is active, each code once among the reasons,
+//! the features that its findings reduce, the per-code counts. A runtime
+//! finding is provoked, read from the status as soon as its lifecycle
+//! event is out (the status is published before its events), and its end
+//! observed in the status.
+//!
+//! They need root and the harness tools: `tests/vm/run-suite.sh`.
+
+mod common;
+
+use std::os::unix::net::UnixDatagram;
+use std::time::Duration;
+
+use ::polywan::doc::testing::{expect_code, expect_code_in_log, has_code};
+use ::polywan::doc::{Code, Severity};
+use anyhow::{Context, Result};
+use serde_json::Value;
+use testbed::Topology;
+use testbed::plan::{Family, Uplink};
+use testbed::polywan::{self, HealthSpec, Polywan, succeeded};
+use testbed::sendmail::Stub;
+
+use common::*;
+
+/// FR-API-6's sections, every one present whatever the configuration.
+const SECTIONS: [&str; 18] = [
+    "daemon",
+    "status",
+    "features",
+    "findings",
+    "paths",
+    "uplinks",
+    "downlinks",
+    "active_sets",
+    "selections",
+    "overlays",
+    "vpn_default",
+    "kill_switch",
+    "offload",
+    "udp_recovery",
+    "portal_login",
+    "groups",
+    "bindings",
+    "notifications",
+];
+
+/// FR-API-6's features.
+const FEATURES: [&str; 6] = [
+    "offload",
+    "udp_recovery",
+    "kill_switch",
+    "overlays",
+    "groups",
+    "notifications",
+];
+
+/// A registry value as the documents write it.
+fn word<T: serde::Serialize>(v: T) -> Value {
+    serde_json::to_value(v).unwrap_or(Value::Null)
+}
+
+/// An RFC 3339 time in UTC as the daemon writes them.
+fn is_time(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        let b = s.as_bytes();
+        b.len() >= 20 && b[4] == b'-' && b[7] == b'-' && b[10] == b'T' && s.ends_with('Z')
+    })
+}
+
+thread_local! {
+    /// The codes whose findings had the same text as summary and detail,
+    /// seen by this test's thread: collected, so that one run lists them
+    /// all, and failed at the end by [`two_level_texts`].
+    static SINGLE_TEXT: std::cell::RefCell<std::collections::BTreeSet<String>> = Default::default();
+}
+
+/// FR-API-7's two levels: every finding this test saw had a detail other
+/// than its summary.
+fn two_level_texts() -> Result<()> {
+    let codes = SINGLE_TEXT.with(|s| s.borrow().clone());
+    anyhow::ensure!(codes.is_empty(), "findings whose detail is their summary: {codes:?}");
+    Ok(())
+}
+
+/// FR-API-7's fields of a finding of `code`, against its row of FR-API-8.
+fn check_finding(x: &Value, code: Code) -> Result<()> {
+    let meta = code.meta();
+    anyhow::ensure!(x["code"] == code.as_str(), "not {}: {x:#}", code.as_str());
+    let severity = *meta
+        .runtime
+        .iter()
+        .find(|s| word(**s) == x["severity"])
+        .with_context(|| format!("severity not among {:?}: {x:#}", meta.runtime))?;
+    let kind = &x["object"]["kind"];
+    anyhow::ensure!(
+        meta.objects.is_empty() || meta.objects.iter().any(|k| word(*k) == *kind),
+        "object kind not among {:?}: {x:#}",
+        meta.objects
+    );
+    anyhow::ensure!(
+        x["object"]["name"].as_str().is_some_and(|n| !n.is_empty()),
+        "object without a name: {x:#}"
+    );
+    anyhow::ensure!(
+        x["feature"] == word(code.feature(severity)),
+        "feature, expected {:?}: {x:#}",
+        code.feature(severity)
+    );
+    let summary = x["summary"].as_str().unwrap_or_default();
+    anyhow::ensure!(
+        !summary.is_empty() && !summary.contains('\n'),
+        "summary, one line: {x:#}"
+    );
+    let detail = x["detail"].as_str().unwrap_or_default();
+    anyhow::ensure!(!detail.is_empty(), "detail: {x:#}");
+    if detail == summary {
+        SINGLE_TEXT.with(|s| s.borrow_mut().insert(code.as_str().to_owned()));
+    }
+    anyhow::ensure!(is_time(&x["since"]), "since: {x:#}");
+    Ok(())
+}
+
+/// The active findings of a status document.
+fn entries(s: &Value) -> Vec<Value> {
+    s["findings"]["entries"].as_array().cloned().unwrap_or_default()
+}
+
+/// The active finding of `code` whose object's name contains `object`.
+fn finding_of(s: &Value, code: Code, object: &str) -> Option<Value> {
+    entries(s)
+        .into_iter()
+        .find(|x| x["code"] == code.as_str() && x["object"]["name"].as_str().is_some_and(|n| n.contains(object)))
+}
+
+/// The active findings of `code`.
+fn count_of(s: &Value, code: Code) -> usize {
+    entries(s).iter().filter(|x| x["code"] == code.as_str()).count()
+}
+
+/// FR-API-7 on a whole status document: every finding has its fields and
+/// codes of the registry; `degraded` exactly while a degraded finding is
+/// active, its reasons those codes, each once; a feature is `reduced`
+/// exactly while a degraded or warning finding names it (unless it is
+/// `off`), with those codes, and listed among the reduced features; the
+/// per-code counts are the findings' (with nothing omitted).
+fn check_status(s: &Value) -> Result<()> {
+    validate("StatusDocument", s)?;
+    for k in SECTIONS {
+        anyhow::ensure!(s.get(k).is_some(), "section {k} missing");
+    }
+    let all = entries(s);
+    for x in &all {
+        let code = Code::ALL
+            .iter()
+            .copied()
+            .find(|c| x["code"] == c.as_str())
+            .with_context(|| format!("unknown code: {x:#}"))?;
+        check_finding(x, code)?;
+    }
+    let degraded: std::collections::BTreeSet<&str> = all
+        .iter()
+        .filter(|x| x["severity"] == word(Severity::Degraded))
+        .filter_map(|x| x["code"].as_str())
+        .collect();
+    let state = &s["status"]["state"];
+    anyhow::ensure!(
+        (*state == "degraded") == !degraded.is_empty(),
+        "state {state} with degraded findings {degraded:?}"
+    );
+    let reasons: Vec<&str> = s["status"]["reasons"]
+        .as_array()
+        .context("reasons")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut sorted = reasons.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    anyhow::ensure!(sorted.len() == reasons.len(), "a reason twice: {reasons:?}");
+    if s["findings"]["omitted"] == 0 {
+        anyhow::ensure!(
+            sorted.iter().copied().collect::<std::collections::BTreeSet<_>>() == degraded,
+            "reasons {reasons:?}, degraded findings {degraded:?}"
+        );
+        let counts = s["features"]["counts"].as_object().context("counts")?;
+        for (code, n) in counts {
+            anyhow::ensure!(
+                n.as_u64() == Some(all.iter().filter(|x| x["code"] == *code).count() as u64),
+                "count of {code}: {n}"
+            );
+        }
+        for x in &all {
+            let code = x["code"].as_str().unwrap_or_default();
+            anyhow::ensure!(counts.contains_key(code), "no count for {code}");
+        }
+    }
+    let reduced = s["features"]["reduced"].to_string();
+    for feature in FEATURES {
+        let row = &s["features"][feature];
+        let naming: std::collections::BTreeSet<&str> = all
+            .iter()
+            .filter(|x| x["feature"] == feature)
+            .filter_map(|x| x["code"].as_str())
+            .collect();
+        if row["state"] == "off" {
+            continue;
+        }
+        let codes: std::collections::BTreeSet<&str> = row["codes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if naming.is_empty() {
+            anyhow::ensure!(row["state"] == "full", "{feature}: {row} without a finding naming it");
+        } else {
+            anyhow::ensure!(
+                row["state"] == "reduced" && codes == naming && is_time(&row["since"]),
+                "{feature}: {row}, findings naming it {naming:?}"
+            );
+            anyhow::ensure!(reduced.contains(feature), "{feature} not among {reduced}");
+        }
+    }
+    Ok(())
+}
+
+/// Whether an event's `old` or `new` says the finding is active: the word,
+/// or an object with its `state`.
+fn active(v: &Value) -> bool {
+    *v == "active" || v["state"] == "active"
+}
+
+/// Waits for the lifecycle event of `code` (its row of FR-API-8) after
+/// `after` reporting the finding's appearance, about the object whose
+/// name contains `object` (an operation's event names its code).
+fn appearance_event(t: &Topology, f: &Polywan, after: u64, code: Code, object: &str) -> Result<Value> {
+    let kind = word(code.meta().lifecycle.context("a runtime code has a lifecycle event")?);
+    let mut found = None;
+    t.wait_for(
+        &format!("the {kind} event of {}", code.as_str()),
+        Duration::from_secs(20),
+        || {
+            f.ensure_running()?;
+            found = f.events_json(after)?.into_iter().find(|e| {
+                e["type"] == kind
+                    && has_code(e, code)
+                    && (kind != "detection_changed"
+                        || (active(&e["new"]) && e["object"]["name"].as_str().is_some_and(|n| n.contains(object))))
+            });
+            Ok(found.is_some())
+        },
+    )
+    .with_context(|| f.log())?;
+    found.context("the event")
+}
+
+/// The finding of `code` about `object` that `act` provokes: in the
+/// status once its lifecycle event is out (FR-API-7: at the latest with
+/// its event), with its fields, in a consistent status.
+fn appears(t: &Topology, f: &Polywan, code: Code, object: &str, act: impl FnOnce() -> Result<()>) -> Result<Value> {
+    let cursor = f.latest_event()?;
+    act()?;
+    appeared_after(t, f, cursor, code, object)
+}
+
+/// [`appears`] for a finding provoked before `after` (0: since the start).
+fn appeared_after(t: &Topology, f: &Polywan, after: u64, code: Code, object: &str) -> Result<Value> {
+    let event = appearance_event(t, f, after, code, object)?;
+    let s = f.status()?;
+    let x = finding_of(&s, code, object)
+        .with_context(|| format!("not in the status after its event {event:#}: {:#}", s["findings"]))?;
+    expect_code(&s, code);
+    check_status(&s).with_context(|| format!("{:#}", s["findings"]))?;
+    if x["severity"] == word(Severity::Degraded) {
+        expect_code(&s["status"], code);
+    }
+    Ok(x)
+}
+
+/// The end of the finding of `code` about `object` once `act` removes its
+/// cause, observed in the status; an ended degraded finding is among the
+/// incidents with its times and count, and the per-code count of
+/// appearances keeps it.
+fn ends(t: &Topology, f: &Polywan, code: Code, object: &str, act: impl FnOnce() -> Result<()>) -> Result<Value> {
+    let was = finding_of(&f.status()?, code, object).context("active before its end")?;
+    act()?;
+    let mut last = Value::Null;
+    f.wait_status(
+        t,
+        &format!("the end of {} about {object}", code.as_str()),
+        Duration::from_secs(30),
+        |s| {
+            last = s.clone();
+            finding_of(s, code, object).is_none()
+        },
+    )
+    .with_context(|| format!("{:#}\n{}", last["findings"], f.log()))?;
+    let s = f.status()?;
+    check_status(&s).with_context(|| format!("{:#}", s["findings"]))?;
+    if was["severity"] == word(Severity::Degraded) {
+        let incidents = &s["findings"]["incidents"];
+        let i = incidents["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|i| i["code"] == code.as_str() && i["object"] == was["object"])
+            .with_context(|| format!("no incident for {was:#}: {incidents:#}"))?;
+        anyhow::ensure!(
+            i["count"].as_u64().is_some_and(|n| n >= 1)
+                && is_time(&i["first"])
+                && is_time(&i["last"])
+                && i["first"].as_str() <= i["last"].as_str()
+                && i["first"] == was["since"],
+            "incident {i:#} of {was:#}"
+        );
+        anyhow::ensure!(
+            incidents["appearances"][code.as_str()].as_u64().is_some_and(|n| n >= 1),
+            "{incidents:#}"
+        );
+    }
+    Ok(s)
+}
+
+/// The latest `STATUS=` the daemon sent to a datagram socket standing in
+/// for systemd's (IMPL-10), read as it arrives.
+struct Notifications {
+    socket: UnixDatagram,
+    seen: Vec<String>,
+}
+
+impl Notifications {
+    fn new(f: &mut Polywan) -> Result<Notifications> {
+        let path = f.dir.join("notify");
+        let _ = std::fs::remove_file(&path);
+        let socket = UnixDatagram::bind(&path)?;
+        socket.set_nonblocking(true)?;
+        f.set_env("NOTIFY_SOCKET", &path.display().to_string());
+        // Without systemd also when the suite runs under the unit.
+        f.direct();
+        Ok(Notifications {
+            socket,
+            seen: Vec::new(),
+        })
+    }
+
+    fn latest(&mut self) -> Option<String> {
+        let mut buf = vec![0u8; 8192];
+        while let Ok(n) = self.socket.recv(&mut buf) {
+            self.seen.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+        }
+        self.seen
+            .iter()
+            .flat_map(|n| n.lines())
+            .rfind(|l| l.starts_with("STATUS="))
+            .map(|l| l["STATUS=".len()..].to_owned())
+    }
+}
+
+/// An uplink `d` whose interface does not exist: its path never starts a
+/// round.
+const ABSENT_UPLINK: &str = "[[uplink]]\nname = \"d\"\ninterface = \"wand\"\n[uplink.ipv4]\n";
+
+/// AS-92's configuration using every feature, IPv4: uplinks A and B and an
+/// uplink whose device is absent, the downlink, a strategy, local policies
+/// with a launcher group and a strategy, the WireGuard overlay wg0 with the
+/// kill switch, offload (the default), UDP recovery, email through
+/// `sendmail` and a hook.
+fn every_feature(sendmail: &std::path::Path, hook: &RecordingHook) -> String {
+    let extra = format!(
+        "{ABSENT_UPLINK}[[overlay]]\ninterface = \"wg0\"\n\
+         [[strategy]]\nname = \"a-first\"\ntiers = [[\"a\"], [\"b\"]]\nlast_resort = \"block\"\n\
+         [[policy]]\nname = \"web\"\nscope = \"local\"\nlauncher = \"web\"\nuplink = \"b\"\nfallback = \"block\"\n\
+         [[policy]]\nname = \"u1\"\nscope = \"local\"\nuser = 1001\nstrategy = \"a-first\"\n\
+         {}{}",
+        notify_email(sendmail, "", &["ops@example.com"], ""),
+        hook.table(None)
+    );
+    polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "overlay_kill_switch = true\nudp_recovery = true",
+        &extra,
+    )
+}
+
+/// The daemon with `config`, prepared for groups, started and installed.
+fn start_grouped(t: &Topology, config: &str) -> Result<Polywan> {
+    let mut f = t.prepare_polywan(config)?;
+    f.use_groups(t)?;
+    f.start(t)?;
+    f.wait_installed(t)?;
+    Ok(f)
+}
+
+/// The path of `uplink` and `family` in a status document.
+fn path_row<'a>(s: &'a Value, uplink: &str, family: &str) -> Option<&'a Value> {
+    s["paths"]
+        .as_array()?
+        .iter()
+        .find(|p| p["uplink"] == uplink && p["family"] == family)
+}
+
+/// AS-92 (FR-API-6, FR-API-2): the configuration using every feature. The
+/// status validates against the published schema and has every section;
+/// every feature is in effect, `full` unless a finding reduces it; the
+/// path of the uplink whose device is absent has had no round: no last
+/// round and every statistic `null`; no configuration contents,
+/// notification addresses or hook arguments appear. The kill switch's
+/// table removed: `kill_switch_compromised` (degraded, feature
+/// `kill_switch`) appears and ends with its repair, listed among the
+/// incidents.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as92_every_feature_in_the_status_document() -> Result<()> {
+    let t = build();
+    wg_quick(&t, Family::V4, None)?;
+    let stub = Stub::new(&t, "sendmail")?;
+    let hook = RecordingHook::new(&t, "hook")?;
+    let f = start_grouped(&t, &every_feature(&stub.path, &hook))?;
+    let mut last = Value::Null;
+    f.wait_status(&t, "the overlay derived", Duration::from_secs(15), |s| {
+        last = s.clone();
+        s["overlays"][0]["derivation"] == "derived" && s["kill_switch"]["state"] == "on"
+    })
+    .with_context(|| format!("{:#}", last["overlays"]))?;
+    let s = f.status()?;
+    check_status(&s).with_context(|| format!("{s:#}"))?;
+    for feature in FEATURES {
+        let state = &s["features"][feature]["state"];
+        assert!(*state == "full" || *state == "reduced", "{feature}: {state}\n{s:#}");
+    }
+    assert_eq!(s["daemon"]["mode"], "router");
+    assert_eq!(s["groups"]["availability"]["state"], "available", "{:#}", s["groups"]);
+    assert_eq!(s["offload"]["state"], "active", "{:#}", s["offload"]);
+    assert_eq!(s["udp_recovery"]["state"], "active", "{:#}", s["udp_recovery"]);
+    assert!(s["notifications"]["email"].is_object(), "{:#}", s["notifications"]);
+    // The path that has had no round.
+    let d = path_row(&s, "d", "ipv4").with_context(|| format!("{:#}", s["paths"]))?;
+    assert_eq!(d["ready"], false, "{d:#}");
+    assert!(d["probing"]["last_round"].is_null(), "{d:#}");
+    assert_eq!(d["statistics"]["samples"], 0, "{d:#}");
+    for k in ["loss", "rtt_seconds", "jitter_seconds"] {
+        assert!(d["statistics"][k].is_null(), "{k}: {d:#}");
+    }
+    // FR-API-2: no configuration contents, notification addresses or
+    // hook arguments.
+    let text = s.to_string();
+    for secret in [
+        "ops@example.com",
+        "router@example.com",
+        &stub.path.display().to_string(),
+        "/bin/sh",
+        "cat >",
+    ] {
+        assert!(!text.contains(secret), "{secret} in the status");
+    }
+
+    // The kill switch's table removed and repaired.
+    let r = t.router();
+    let x = appears(&t, &f, Code::KillSwitchCompromised, "polywan", || {
+        r.run("nft", ["delete", "table", "inet", "polywan"]).map(|_| ())
+    })?;
+    expect_code(&x, Code::KillSwitchCompromised);
+    assert_eq!(x["feature"], "kill_switch", "{x:#}");
+    ends(&t, &f, Code::KillSwitchCompromised, "polywan", || Ok(()))?;
+    two_level_texts()
+}
+
+/// AS-92 (FR-API-6, FR-CFG-11): the configuration using every feature in
+/// host mode (without the downlink): the daemon says `host`; offload and
+/// UDP recovery are `inactive` for `host_mode` and their features `off`,
+/// the others in effect. Then the configuration with every feature off
+/// (offload and UDP recovery turned off, no overlay, kill switch, group or
+/// notification): every section present, saying so, every feature `off`.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as92_host_mode_and_features_off() -> Result<()> {
+    let t = build();
+    wg_quick(&t, Family::V4, None)?;
+    let stub = Stub::new(&t, "sendmail")?;
+    let hook = RecordingHook::new(&t, "hook")?;
+    let host = every_feature(&stub.path, &hook).replace("[[downlink]]\ninterface = \"lan\"\n", "");
+    let mut f = start_grouped(&t, &host)?;
+    let s = f.status()?;
+    check_status(&s).with_context(|| format!("{s:#}"))?;
+    assert_eq!(s["daemon"]["mode"], "host");
+    for (section, feature) in [("offload", "offload"), ("udp_recovery", "udp_recovery")] {
+        assert_eq!(s[section]["state"], "inactive", "{:#}", s[section]);
+        assert_eq!(s[section]["reason"], "host_mode", "{:#}", s[section]);
+        assert_eq!(s["features"][feature]["state"], "off", "{:#}", s["features"]);
+    }
+    for feature in ["kill_switch", "overlays", "groups", "notifications"] {
+        assert_ne!(s["features"][feature]["state"], "off", "{feature}: {:#}", s["features"]);
+    }
+    assert_eq!(s["downlinks"], serde_json::json!([]));
+    f.stop()?;
+    succeeded(f.cli_config(&["cleanup"])?)?;
+
+    let off = polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "flow_offload = \"off\"\nudp_recovery = false",
+        "",
+    );
+    f.write_config(&off)?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let s = f.status()?;
+    check_status(&s).with_context(|| format!("{s:#}"))?;
+    for feature in FEATURES {
+        assert_eq!(s["features"][feature]["state"], "off", "{feature}: {:#}", s["features"]);
+    }
+    assert_eq!(s["features"]["reduced"], serde_json::json!([]));
+    assert_eq!(s["daemon"]["mode"], "router");
+    assert_eq!(s["offload"]["state"], "inactive", "{:#}", s["offload"]);
+    assert_eq!(s["offload"]["reason"], "off", "{:#}", s["offload"]);
+    assert_eq!(s["udp_recovery"]["state"], "inactive", "{:#}", s["udp_recovery"]);
+    assert_eq!(s["udp_recovery"]["reason"], "off", "{:#}", s["udp_recovery"]);
+    assert_eq!(s["kill_switch"]["state"], "off", "{:#}", s["kill_switch"]);
+    assert_eq!(s["overlays"], serde_json::json!([]));
+    assert!(s["notifications"]["email"].is_null(), "{:#}", s["notifications"]);
+    two_level_texts()
+}
+
+/// A local policy `name` for the user `uid` through `uplink`.
+fn user_policy(name: &str, uid: u32, uplink: &str) -> String {
+    format!(
+        "[[policy]]\nname = \"{name}\"\nscope = \"local\"\nuser = {uid}\nuplink = \"{uplink}\"\nfallback = \"block\"\n"
+    )
+}
+
+/// AS-92 (FR-API-7, FR-API-8, IMPL-10): the runtime findings a namespace
+/// can provoke, provoked and removed in turn, each in the status with its
+/// fields at the latest with its event, its end observed: a foreign rule
+/// before PolyWAN's range (a warning: the status stays `ok`); a foreign
+/// rule inside the range and a foreign route in a PolyWAN table,
+/// overlapping (both reasons, each once; the rule's end leaves the
+/// route's); a failed flowtable inspection (a warning reducing offload); a
+/// failed step (`apply_failed`); a failed local policy rewrite
+/// (`policy_transition`); repeated deletions (`ownership_conflict`). Then
+/// more than 32 incidents: two foreign rules after the guard, then 32 more
+/// together, each set removed: the incidents keep the 32 most recently
+/// ended, the others counted as omitted, the per-code appearances count
+/// all 34; while the 32 are active, the summary line names the first
+/// three and how many more, within its bound, and equals `STATUS=`.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as92_runtime_findings_appear_and_end_in_turn() -> Result<()> {
+    let t = build();
+    let r = t.router();
+    let config = |policies: &[String], firewall: &str| {
+        polywan::config(
+            &ab(),
+            &[Family::V4],
+            &HealthSpec::fast(),
+            "reconcile_interval = \"10s\"",
+            &format!("{}{firewall}", policies.concat()),
+        )
+    };
+    let mut f = t.prepare_polywan(&config(&[], ""))?;
+    let (wrapper, flag) = nft_wrapper(&t, &f, &["list ruleset", "list flowtables"], NFT_FAILS)?;
+    let firewall = format!("[firewall]\nnft_path = \"{}\"\n", wrapper.display());
+    let before = config(&[user_policy("u1", 1001, "a"), user_policy("u2", 1002, "b")], &firewall);
+    // Every slot changes: the rewrite needs the transition guard.
+    let after = config(&[user_policy("u2", 1002, "a"), user_policy("u1", 1001, "b")], &firewall);
+    f.write_config(&before)?;
+    let faults = Faults::new(&mut f);
+    let mut notified = Notifications::new(&mut f)?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let s = f.status()?;
+    check_status(&s).with_context(|| format!("{s:#}"))?;
+    assert_eq!(s["status"]["state"], "ok", "{:#}", s["findings"]);
+
+    // A warning: the status stays ok.
+    let x = appears(&t, &f, Code::ForeignRuleBeforeRange, "ipv4 priority 500", || {
+        r.ip("rule add from 10.99.0.0/16 table 300 priority 500").map(|_| ())
+    })?;
+    expect_code(&x, Code::ForeignRuleBeforeRange);
+    assert_eq!(x["severity"], "warning");
+    assert_eq!(f.status()?["status"]["state"], "ok");
+    ends(&t, &f, Code::ForeignRuleBeforeRange, "ipv4 priority 500", || {
+        r.ip("rule del priority 500").map(|_| ())
+    })?;
+
+    // Two degraded findings overlapping.
+    let x = appears(&t, &f, Code::ForeignRuleInRange, "ipv4 priority 1650", || {
+        r.ip("rule add from 10.98.0.0/16 table 300 priority 1650").map(|_| ())
+    })?;
+    expect_code(&x, Code::ForeignRuleInRange);
+    let x = appears(&t, &f, Code::ForeignRouteInRange, "ipv4 table 1050", || {
+        r.ip("route add 10.97.0.0/16 dev wana table 1050").map(|_| ())
+    })?;
+    expect_code(&x, Code::ForeignRouteInRange);
+    let s = f.status()?;
+    let reasons: std::collections::BTreeSet<String> = s["status"]["reasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        reasons,
+        ["foreign_route_in_range", "foreign_rule_in_range"]
+            .map(str::to_owned)
+            .into(),
+        "{:#}",
+        s["status"]
+    );
+    let s = ends(&t, &f, Code::ForeignRuleInRange, "ipv4 priority 1650", || {
+        r.ip("rule del priority 1650").map(|_| ())
+    })?;
+    assert_eq!(s["status"]["state"], "degraded", "{:#}", s["status"]);
+    assert_eq!(
+        s["status"]["reasons"],
+        serde_json::json!(["foreign_route_in_range"]),
+        "the other's reason left"
+    );
+    let s = ends(&t, &f, Code::ForeignRouteInRange, "ipv4 table 1050", || {
+        r.ip("route del 10.97.0.0/16 dev wana table 1050").map(|_| ())
+    })?;
+    assert_eq!(s["status"]["state"], "ok", "{:#}", s["status"]);
+
+    // A failed flowtable inspection: a warning reducing offload.
+    let x = appears(&t, &f, Code::FlowtableInspectionFailed, "polywan", || {
+        std::fs::write(&flag, "")?;
+        r.sh("nft add table inet as92x").map(|_| ())
+    })?;
+    expect_code(&x, Code::FlowtableInspectionFailed);
+    assert_eq!(x["feature"], "offload", "{x:#}");
+    ends(&t, &f, Code::FlowtableInspectionFailed, "polywan", || {
+        std::fs::remove_file(&flag)?;
+        r.sh("nft delete table inet as92x").map(|_| ())
+    })?;
+
+    // A failed step: a drain whose balancing route cannot be replaced.
+    let x = appears(&t, &f, Code::ApplyFailed, "", || {
+        faults.arm_matching("route of table 1000")?;
+        let _ = f.drain("b", true, false)?;
+        Ok(())
+    })
+    .with_context(|| format!("steps: {:?}", faults.steps()))?;
+    expect_code(&x, Code::ApplyFailed);
+    ends(&t, &f, Code::ApplyFailed, "", || {
+        faults.disarm()?;
+        let _ = f.drain("b", false, false)?;
+        Ok(())
+    })?;
+
+    // A local policy rewrite whose first lookup rule fails: the guard
+    // stays, degraded with `policy_transition`, until the failure ends.
+    let x = appears(&t, &f, Code::PolicyTransition, "", || {
+        faults.arm_matching("(LocalPolicyLookup(0))")?;
+        f.write_config(&after)?;
+        f.reload()
+    })
+    .with_context(|| format!("steps: {:?}", faults.steps()))?;
+    expect_code(&x, Code::PolicyTransition);
+    ends(&t, &f, Code::PolicyTransition, "", || faults.disarm())?;
+    f.wait_status(&t, "the failed steps' end", Duration::from_secs(30), |s| {
+        count_of(s, Code::ApplyFailed) == 0
+    })?;
+
+    // Repeated deletions of the final guard: the fourth within five
+    // minutes is a conflict, which the trial 5 s later ends.
+    let x = appears(&t, &f, Code::OwnershipConflict, "", || {
+        let rules = polywan_rules(&t, Family::V4)?;
+        for n in 1..=4 {
+            r.ip("-4 rule del pref 1699")?;
+            if n < 4 {
+                t.wait_for("the final guard back", Duration::from_secs(5), || {
+                    Ok(polywan_rules(&t, Family::V4)? == rules)
+                })?;
+            }
+        }
+        Ok(())
+    })?;
+    expect_code(&x, Code::OwnershipConflict);
+    ends(&t, &f, Code::OwnershipConflict, "", || Ok(()))?;
+
+    // More than 32 incidents: foreign rules after the guard, at distinct
+    // priorities; first two, then 32 together.
+    let groups = |s: &Value| -> u64 {
+        let i = &s["findings"]["incidents"];
+        i["entries"].as_array().map_or(0, Vec::len) as u64 + i["omitted"].as_u64().unwrap_or(0)
+    };
+    let earlier = groups(&f.status()?);
+    let rules = |op: &str, from: u32, to: u32| {
+        let suffix = if op == "add" {
+            " from 10.92.0.0/16 lookup 300"
+        } else {
+            ""
+        };
+        r.sh(&format!(
+            "for p in $(seq {from} {to}); do ip rule {op} priority $p{suffix}; done"
+        ))
+        .map(|_| ())
+    };
+    let code = Code::ForeignRuleAfterGuard;
+    let active_after_guard = |n: usize| {
+        let mut last = Value::Null;
+        f.wait_status(
+            &t,
+            &format!("{n} rules after the guard"),
+            Duration::from_secs(15),
+            |s| {
+                last = s["findings"].clone();
+                count_of(s, code) == n
+            },
+        )
+        .with_context(|| format!("{last:#}"))
+    };
+    rules("add", 20000, 20001)?;
+    active_after_guard(2)?;
+    rules("del", 20000, 20001)?;
+    active_after_guard(0)?;
+    rules("add", 20002, 20033)?;
+    active_after_guard(32)?;
+    let s = f.status()?;
+    check_status(&s).with_context(|| format!("{:#}", s["findings"]))?;
+    expect_code(&s["status"], Code::ForeignRuleAfterGuard);
+    let summary = s["status"]["summary"].as_str().context("summary")?.to_owned();
+    assert!(summary.len() <= 1024, "{} bytes: {summary}", summary.len());
+    assert!(summary.starts_with("status degraded: "), "{summary}");
+    assert!(
+        summary.contains("; and 29 more"),
+        "three summaries, then how many more: {summary}"
+    );
+    assert_eq!(summary.matches("comes after PolyWAN's rules").count(), 3, "{summary}");
+    t.wait_for("STATUS= equal to the summary line", Duration::from_secs(10), || {
+        Ok(notified.latest().as_deref() == Some(summary.as_str()))
+    })
+    .with_context(|| format!("{summary:?}, sent {:?}", notified.latest()))?;
+    rules("del", 20002, 20033)?;
+    active_after_guard(0)?;
+    let s = f.status()?;
+    check_status(&s).with_context(|| format!("{:#}", s["findings"]))?;
+    let incidents = &s["findings"]["incidents"];
+    let shown = incidents["entries"].as_array().context("incidents")?;
+    assert_eq!(shown.len(), 32, "{incidents:#}");
+    assert_eq!(incidents["omitted"].as_u64(), Some(earlier + 34 - 32), "{incidents:#}");
+    // The 32 most recently ended: the second set.
+    let mut priorities: Vec<u32> = shown
+        .iter()
+        .map(|i| {
+            assert_eq!(i["code"], code.as_str(), "{i:#}");
+            i["object"]["name"]
+                .as_str()
+                .and_then(|n| n.strip_prefix("ipv4 priority "))
+                .and_then(|p| p.parse().ok())
+                .unwrap_or_default()
+        })
+        .collect();
+    priorities.sort_unstable();
+    assert_eq!(priorities, (20002..=20033).collect::<Vec<u32>>(), "{incidents:#}");
+    assert_eq!(incidents["appearances"][code.as_str()], 34, "{incidents:#}");
+    assert_eq!(s["status"]["state"], "ok", "{:#}", s["status"]);
+    two_level_texts()
+}
+
+/// AS-92 (FR-API-8: `ra_observation_unavailable`, `gateway_nexthop_group`,
+/// `ipv6_gateway_missing`), dual-stack: the Router Advertisement listener
+/// refused by the daemon's test hook (`POLYWAN_TEST_RA_FAIL_FILE`); A's
+/// only IPv4 default route through a nexthop group (also in online
+/// `check-config`); B without IPv6 default route nor advertisements, the
+/// warning after 3 s (`POLYWAN_TEST_GATEWAY_WARNING_MS`). Each in the
+/// status from startup at the latest with its event, then ended: the
+/// listener opens at its next try, A's plain default route back, B's
+/// advertisements back.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as92_discovery_findings_appear_and_end() -> Result<()> {
+    let t = build();
+    let r = t.router();
+    let gw = gateway(&t, Family::V4, Uplink::A)?;
+    let original: String = r
+        .ip("-4 route show default")?
+        .lines()
+        .find(|l| l.contains("dev wana"))
+        .with_context(|| r.ip("-4 route show default").unwrap_or_default())?
+        .to_owned();
+    r.ip(&format!("-4 route del {original}"))?;
+    r.ip(&format!("nexthop add id 92 via {gw} dev wana"))?;
+    r.ip("nexthop add id 93 group 92")?;
+    r.ip("-4 route add default nhid 93")?;
+    r.sysctl(&["net.ipv6.conf.wanb.accept_ra=0"])?;
+    for _ in 0..8 {
+        if !r
+            .output("ip", ["-6", "route", "del", "default", "proto", "ra", "dev", "wanb"])?
+            .status
+            .success()
+        {
+            break;
+        }
+    }
+    let mut f = t.prepare_polywan(&polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
+    let check = polywan::output_text(&f.cli_config(&["check-config"])?);
+    expect_code_in_log(&check, Code::GatewayNexthopGroup);
+    let refuse = f.dir.join("ra-refused");
+    std::fs::write(&refuse, "")?;
+    f.set_env("POLYWAN_TEST_RA_FAIL_FILE", &refuse.display().to_string());
+    f.set_env("POLYWAN_TEST_RA_RETRY_MS", "500");
+    f.set_env("POLYWAN_TEST_GATEWAY_WARNING_MS", "3000");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let x = appeared_after(&t, &f, 0, Code::RaObservationUnavailable, "polywan")?;
+    expect_code(&x, Code::RaObservationUnavailable);
+    let x = appeared_after(&t, &f, 0, Code::GatewayNexthopGroup, "a/ipv4")?;
+    expect_code(&x, Code::GatewayNexthopGroup);
+    let x = appeared_after(&t, &f, 0, Code::Ipv6GatewayMissing, "b/ipv6")?;
+    expect_code(&x, Code::Ipv6GatewayMissing);
+    let s = f.status()?;
+    assert_eq!(
+        path_row(&s, "a", "ipv4").map(|p| &p["ready"]),
+        Some(&Value::Bool(false))
+    );
+
+    ends(&t, &f, Code::RaObservationUnavailable, "polywan", || {
+        Ok(std::fs::remove_file(&refuse)?)
+    })?;
+    ends(&t, &f, Code::GatewayNexthopGroup, "a/ipv4", || {
+        r.ip("-4 route del default nhid 93")?;
+        r.ip(&format!("-4 route add {original}")).map(|_| ())
+    })?;
+    ends(&t, &f, Code::Ipv6GatewayMissing, "b/ipv6", || {
+        r.sysctl(&["net.ipv6.conf.wanb.accept_ra=2"])?;
+        t.router_link(Uplink::B, false)?;
+        t.router_link(Uplink::B, true)
+    })?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(20))?;
+    wait_members(&t, Family::V6, &["wana", "wanb"], Duration::from_secs(20))?;
+    two_level_texts()
+}
+
+/// AS-92 (FR-API-8: `external_ruleset_missing`, FR-FW-2): in external
+/// firewall mode without the administrator's ruleset, degraded from
+/// startup at the latest with its event; loading `export-nft`'s output
+/// ends it.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as92_external_ruleset_missing_appears_and_ends() -> Result<()> {
+    let t = build();
+    let f = t.start_polywan(&with("[firewall]\nmode = \"external\"\n"))?;
+    f.wait_log(&t, "applied", 1, Duration::from_secs(20))?;
+    let x = appeared_after(&t, &f, 0, Code::ExternalRulesetMissing, "polywan")?;
+    expect_code(&x, Code::ExternalRulesetMissing);
+    assert_eq!(x["severity"], "degraded", "{x:#}");
+    ends(&t, &f, Code::ExternalRulesetMissing, "polywan", || {
+        let out = f.cli_config(&["export-nft"])?;
+        t.router().nft(&String::from_utf8_lossy(&out.stdout)).map(|_| ())
+    })?;
+    two_level_texts()
+}
+
+/// AS-92 (FR-OFL-7, FR-API-6): bridge filtering on the bridge downlink
+/// `lan` while a second downlink, a veth, stays accelerated:
+/// `offload_bridge_filter` on `lan`'s row and in the findings, offload
+/// `active` with its flowtable; the filtering removed, it ends.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as92_a_bridge_suspension_leaves_offload_active() -> Result<()> {
+    let t = build_with(testbed::Options {
+        downlink: testbed::Downlink::Bridge,
+        ..testbed::Options::default()
+    });
+    let r = t.router();
+    for c in [
+        "link add lan2 type veth peer name lan2p",
+        "link set lan2 up",
+        "link set lan2p up",
+        "addr add 10.92.0.1/24 dev lan2",
+    ] {
+        r.ip(c)?;
+    }
+    let f = t.start_polywan(&with("[[downlink]]\ninterface = \"lan2\"\n"))?;
+    f.wait_installed(&t)?;
+    let row = |s: &Value, name: &str| {
+        s["downlinks"]
+            .as_array()
+            .and_then(|a| a.iter().find(|d| d["interface"] == name).cloned())
+            .unwrap_or_default()
+    };
+    let x = appears(&t, &f, Code::OffloadBridgeFilter, "lan", || {
+        r.sh("nft add table bridge t && nft add chain bridge t f '{ type filter hook forward priority 0; }' && nft add rule bridge t f ether type ip udp dport 9 drop")
+            .map(|_| ())
+    })?;
+    expect_code(&x, Code::OffloadBridgeFilter);
+    assert_eq!(x["object"]["name"], "lan", "{x:#}");
+    let s = f.status()?;
+    assert_eq!(s["offload"]["state"], "active", "{:#}", s["offload"]);
+    let lan = row(&s, "lan");
+    assert!(
+        lan["offload"]["suspended"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x["code"] == Code::OffloadBridgeFilter.as_str())),
+        "{lan:#}"
+    );
+    let lan2 = row(&s, "lan2");
+    assert!(
+        lan2["offload"]["eligible"] == true && lan2["offload"]["suspended"].as_array().is_none_or(Vec::is_empty),
+        "{lan2:#}"
+    );
+    assert!(flowtable_exists(&t)?, "the other interfaces stay accelerated");
+    ends(&t, &f, Code::OffloadBridgeFilter, "lan", || {
+        r.sh("nft delete table bridge t").map(|_| ())
+    })?;
+    two_level_texts()
+}
+
+/// The findings of `check-config --json` (FR-CFG-8), validated.
+fn checked(f: &Polywan) -> Result<(bool, Value)> {
+    let out = f.cli_config(&["check-config", "--json"])?;
+    let answer: Value = serde_json::from_slice(&out.stdout).with_context(|| polywan::output_text(&out))?;
+    validate("CheckAnswer", &answer)?;
+    Ok((out.status.success(), answer))
+}
+
+/// The finding of `code` in a `check-config` answer, with `severity`.
+fn check_has(answer: &Value, code: Code, severity: &str) -> Result<Value> {
+    expect_code(answer, code);
+    answer["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|x| x["code"] == code.as_str() && x["severity"] == severity)
+        .cloned()
+        .with_context(|| format!("no {} {severity}: {answer:#}", code.as_str()))
+}
+
+/// AS-92 (FR-API-8's Where column): the startup and `check-config` codes
+/// of other requirements where FR-API-8 places them. In online
+/// `check-config` only (C): `uid0_policy` (a local policy for uid 0),
+/// `notrack_rules`, `foreign_nat` (another table's source NAT to a fixed
+/// address where PolyWAN masquerades), warnings that refuse nothing. In
+/// `check-config` and the startup log (C, L): `sysctl_differs`, a warning;
+/// refusals: `platform_unsupported` (a kernel release the test hook
+/// reports, `POLYWAN_TEST_OSRELEASE`) and `networkd_manages_foreign` (a
+/// systemd-networkd process in the namespace, run as its account), each
+/// failing `check-config` and refusing `run` with status 1. In the startup
+/// log only (L): `listener_failed`, an occupied control socket path,
+/// refusing `run` with status 78.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as92_startup_and_check_config_codes() -> Result<()> {
+    let t = build();
+    let r = t.router();
+    let mut f = t.prepare_polywan(&with(&user_policy("root", 0, "a")))?;
+    r.sysctl(&["net.ipv4.conf.wanb.rp_filter=0"])?;
+    r.nft(
+        "table inet as92nt {\n  chain pre {\n    type filter hook prerouting priority -300; policy accept;\n    udp dport 5060 notrack\n  }\n}\n",
+    )?;
+    r.nft(
+        "table ip as92nat {\n  chain post {\n    type nat hook postrouting priority 100; policy accept;\n    oifname \"wana\" snat to 192.0.2.99\n  }\n}\n",
+    )?;
+    let (ok, answer) = checked(&f)?;
+    assert!(ok, "warnings refuse nothing: {answer:#}");
+    expect_code(&check_has(&answer, Code::Uid0Policy, "warning")?, Code::Uid0Policy);
+    expect_code(&check_has(&answer, Code::NotrackRules, "warning")?, Code::NotrackRules);
+    expect_code(&check_has(&answer, Code::ForeignNat, "warning")?, Code::ForeignNat);
+    expect_code(
+        &check_has(&answer, Code::SysctlDiffers, "warning")?,
+        Code::SysctlDiffers,
+    );
+    assert!(
+        answer["findings"].as_array().into_iter().flatten().any(|x| x["code"] == Code::SysctlDiffers.as_str()
+            && x["object"]["name"] == "net.ipv4.conf.wanb.rp_filter"),
+        "{answer:#}"
+    );
+    // The startup log: sysctl_differs, and none of the C-only codes.
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let log = f.log();
+    expect_code_in_log(&log, Code::SysctlDiffers);
+    for c in [Code::NotrackRules, Code::ForeignNat, Code::Uid0Policy] {
+        let s = f.status()?;
+        assert!(!has_code(&s, c), "{} is check-config's only", c.as_str());
+    }
+    f.stop()?;
+
+    // An occupied control socket path.
+    std::fs::write(f.control_socket(), "")?;
+    let out = f.run_refused(&[])?;
+    refused(&out, 78, "listener_failed")?;
+    expect_code_in_log(&polywan::output_text(&out), Code::ListenerFailed);
+    std::fs::remove_file(f.control_socket())?;
+
+    // systemd-networkd in the namespace, as its account.
+    let account = std::process::Command::new("id")
+        .args(["-u", "systemd-network"])
+        .output()?;
+    anyhow::ensure!(account.status.success(), "the account systemd-network is needed");
+    let program = t.exec_dir()?.join("systemd-networkd");
+    std::fs::copy("/bin/sleep", &program)?;
+    let mut networkd = r.spawn(
+        "setpriv",
+        [
+            "--reuid=systemd-network",
+            "--regid=systemd-network",
+            "--clear-groups",
+            &program.display().to_string(),
+            "300",
+        ],
+        &t.dir().join("networkd.log"),
+    )?;
+    t.wait_for("the networkd process", Duration::from_secs(5), || {
+        Ok(r.sh("pgrep -x systemd-network").is_ok())
+    })?;
+    let (ok, answer) = checked(&f)?;
+    assert!(!ok, "{answer:#}");
+    expect_code(
+        &check_has(&answer, Code::NetworkdManagesForeign, "error")?,
+        Code::NetworkdManagesForeign,
+    );
+    let out = f.run_refused(&[])?;
+    refused(&out, 1, "networkd_manages_foreign")?;
+    expect_code_in_log(&polywan::output_text(&out), Code::NetworkdManagesForeign);
+    let _ = networkd.kill();
+    let _ = networkd.wait();
+
+    // A kernel release below PLAT-1's floor.
+    f.set_env("POLYWAN_TEST_OSRELEASE", "5.15.0");
+    let (ok, answer) = checked(&f)?;
+    assert!(!ok, "{answer:#}");
+    expect_code(
+        &check_has(&answer, Code::PlatformUnsupported, "error")?,
+        Code::PlatformUnsupported,
+    );
+    let out = f.run_refused(&[])?;
+    refused(&out, 1, "platform_unsupported")?;
+    expect_code_in_log(&polywan::output_text(&out), Code::PlatformUnsupported);
+    Ok(())
+}
