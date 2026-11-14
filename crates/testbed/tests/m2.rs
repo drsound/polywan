@@ -327,12 +327,17 @@ fn fr_disc_5_lifetime_refreshed_without_a_notification() -> Result<()> {
             Ok(())
         });
         let watched = (|| -> Result<()> {
+            // The members are the same before the deletion and after the
+            // creation: waiting for them alone returned at the first read,
+            // before the refresher's first advertisement (measured on min,
+            // 15 of 15 with that advertisement delayed by 1 s; the gate of
+            // 2026-11-14 failed so under load). The route comes first.
+            t.wait_for(
+                "A's default route created again with the short lifetime",
+                Duration::from_secs(10),
+                || Ok(ra_expiry(&t, "wana")?.is_some_and(|s| s <= 6)),
+            )?;
             wait_members(&t, Family::V6, &["wana", "wanb"], Duration::from_secs(10))?;
-            let expiry = ra_expiry(&t, "wana")?;
-            anyhow::ensure!(
-                expiry.is_some_and(|s| s <= 6),
-                "A's default route not the refreshed one: expires in {expiry:?} s"
-            );
             let cursor = f.latest_event()?;
             // 15 s cross four expiries of 6 s.
             let start = Instant::now();
