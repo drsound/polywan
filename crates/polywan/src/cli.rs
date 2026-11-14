@@ -407,6 +407,8 @@ struct Page {
     reset: bool,
     #[serde(default)]
     truncated: bool,
+    #[serde(default)]
+    latest: u64,
     events: Vec<Box<serde_json::value::RawValue>>,
 }
 
@@ -416,6 +418,9 @@ struct Page {
 /// A follower outlives the daemon's stops and restarts: while the socket
 /// does not answer, it asks again every second.
 pub async fn events(socket: &Path, follow: bool, json: bool) -> Result<()> {
+    // Without `follow`, the history is what exists at the first answer:
+    // up to its newest event.
+    let mut history_end: Option<u64> = None;
     let mut instance: Option<String> = None;
     let mut after: Option<u64> = None;
     let mut waiting = false;
@@ -472,12 +477,20 @@ pub async fn events(socket: &Path, follow: bool, json: bool) -> Result<()> {
                 NoticeKind::Reset,
                 "the daemon restarted: events from the start of its history",
             );
+            // Without `follow`, the history read was the earlier run's.
+            if !follow {
+                return Ok(());
+            }
         }
         if page.truncated {
             notice(NoticeKind::Truncated, "older events were evicted from the history");
         }
+        let end = *history_end.get_or_insert(page.latest);
         for raw in &page.events {
             let e: Value = serde_json::from_str(raw.get()).unwrap_or_default();
+            if !follow && e["seq"].as_u64().is_some_and(|s| s > end) {
+                return Ok(());
+            }
             if json {
                 crate::say!("{}", raw.get());
             } else {
@@ -486,10 +499,11 @@ pub async fn events(socket: &Path, follow: bool, json: bool) -> Result<()> {
             after = e["seq"].as_u64().or(after);
         }
         // A page holds at most 1000 events and 4 MiB (FR-API-2): without
-        // `follow`, the history ends at the first empty page.
-        let empty = page.events.is_empty();
+        // `follow`, the history ends at its newest event at the first
+        // answer, or at an empty page (evicted meanwhile, or a restart).
+        let done = page.events.is_empty() || after.is_some_and(|a| a >= end);
         instance = Some(page.instance);
-        if !follow && empty {
+        if !follow && done {
             return Ok(());
         }
     }

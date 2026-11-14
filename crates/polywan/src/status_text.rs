@@ -176,15 +176,15 @@ fn render(s: &Value, details: bool, now: SystemTime) -> String {
     portal_login(&mut o, s);
     groups(&mut o, s);
     notifications(&mut o, s);
-    // `info` findings last.
-    for f in findings.iter().filter(|f| text(&f["severity"]) == "info") {
-        finding(&mut o, f, "");
-    }
     if details {
         bindings(&mut o, s);
         offload(&mut o, s);
         udp_recovery(&mut o, s);
         incidents(&mut o, s);
+    }
+    // `info` findings last.
+    for f in findings.iter().filter(|f| text(&f["severity"]) == "info") {
+        finding(&mut o, f, "");
     }
     o
 }
@@ -652,5 +652,6 @@ mod tests {
         ] {
             assert!(d.contains(needle), "{needle:?} missing in\n{d}");
         }
+        assert!(d.find("incidents").unwrap() < d.find("info: wifi").unwrap(), "{d}");
     }
 }

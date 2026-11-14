@@ -1848,6 +1848,12 @@
         "instance": {
           "type": "string"
         },
+        "latest": {
+          "description": "The sequence number of the newest event of the history (0 before\nthe first): a client reading the history up to now stops there.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "reset": {
           "type": "boolean"
         },
@@ -1859,6 +1865,7 @@
         "instance",
         "reset",
         "truncated",
+        "latest",
         "events"
       ],
       "type": "object"

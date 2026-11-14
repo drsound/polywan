@@ -25,6 +25,14 @@ use crate::model::Family;
 /// Bounds of the ring and of one response (FR-API-2).
 pub const RING_EVENTS: usize = 1000;
 pub const RING_BYTES: usize = 4 << 20;
+/// The bytes of an events page around its events: the instance, the flags
+/// and the punctuation; the separators are counted with the events, so
+/// that a response holds at most [`RING_BYTES`] (FR-API-2).
+pub const PAGE_ENVELOPE: usize = 256;
+/// The largest event the ring keeps: every page, even of one event, then
+/// fits its bound, and a page whose events leave this much room was not
+/// cut by its bytes. Events are far smaller (bounded strings and lists).
+pub const EVENT_BYTES: usize = 256 << 10;
 
 /// One event (FR-EV-2): the envelope of every type, and the type with its
 /// contents, the typed [`EventBody`] (FR-EV-1). Messages and reasons are
@@ -322,6 +330,11 @@ pub struct Ring {
     instance: String,
     events: VecDeque<(u64, StoredEvent)>,
     bytes: usize,
+    /// The ranges of events left out for their size, newest last, while
+    /// they reach into the history: a page that would include one says
+    /// `truncated`. A retained event separates two ranges, so they are
+    /// bounded with the history.
+    left_out: VecDeque<(u64, u64)>,
 }
 
 /// One response of `GET /v1/events` (FR-API-2).
@@ -331,6 +344,9 @@ pub struct EventsPage {
     pub instance: String,
     pub reset: bool,
     pub truncated: bool,
+    /// The sequence number of the newest event of the history (0 before
+    /// the first): a client reading the history up to now stops there.
+    pub latest: u64,
     /// Oldest first.
     pub events: Vec<StoredEvent>,
 }
@@ -341,10 +357,23 @@ impl Ring {
             instance,
             events: VecDeque::new(),
             bytes: 0,
+            left_out: VecDeque::new(),
         }
     }
 
     fn push(&mut self, seq: u64, json: StoredEvent) {
+        if json.len() > EVENT_BYTES {
+            tracing::warn!(
+                seq,
+                bytes = json.len(),
+                "an event too large for the API's history is left out of it"
+            );
+            match self.left_out.back_mut() {
+                Some((_, last)) if *last + 1 == seq => *last = seq,
+                _ => self.left_out.push_back((seq, seq)),
+            }
+            return;
+        }
         self.bytes += json.len();
         self.events.push_back((seq, json));
         while self.events.len() > RING_EVENTS || self.bytes > RING_BYTES {
@@ -352,6 +381,12 @@ impl Ring {
                 Some((_, old)) => self.bytes -= old.len(),
                 None => break,
             }
+        }
+        // Ranges wholly before the history are evictions now, reported as
+        // such.
+        let oldest = self.events.front().map_or(seq, |(s, _)| *s);
+        while self.left_out.front().is_some_and(|(_, last)| *last < oldest) {
+            self.left_out.pop_front();
         }
     }
 
@@ -368,26 +403,35 @@ impl Ring {
         let reset = instance.is_some_and(|i| i != self.instance) || after.is_some_and(|a| a > latest);
         let after = if reset { None } else { after };
         let oldest = self.events.front().map_or(latest + 1, |(s, _)| *s);
-        let truncated = after.is_some_and(|a| a + 1 < oldest);
+        let mut truncated = after.is_some_and(|a| a + 1 < oldest);
         let mut events = Vec::new();
         let mut bytes = 0;
+        let mut last = after;
+        let mut cut = false;
         for (seq, json) in &self.events {
             if after.is_some_and(|a| *seq <= a) {
                 continue;
             }
-            // At least one event, whatever its size, so that a client
-            // always advances.
-            // Each event with its separator in the array.
+            // At least one event (it fits: EVENT_BYTES), so that a client
+            // always advances; each event with its separator in the array.
             if events.len() >= limit.min(RING_EVENTS) || (!events.is_empty() && bytes + json.len() + 1 > max_bytes) {
+                cut = true;
                 break;
             }
             bytes += json.len() + 1;
             events.push(json.clone());
+            last = Some(*seq);
         }
+        // An event left out for its size within the events returned, or
+        // after them when the page reached the end of the history.
+        let end = if cut { last.unwrap_or(0) } else { u64::MAX };
+        let from = after.map_or(0, |a| a + 1);
+        truncated |= self.left_out.iter().any(|(first, last)| *last >= from && *first <= end);
         EventsPage {
             instance: self.instance.clone(),
             reset,
             truncated,
+            latest,
             events,
         }
     }
@@ -584,10 +628,38 @@ mod tests {
     fn the_ring_keeps_its_bounds() {
         let r = ring_of(1500, 10);
         assert_eq!((r.events.len(), r.latest()), (1000, 1500));
-        // Two events of 3 MiB do not fit in 4 MiB.
-        let r = ring_of(3, 3 << 20);
-        assert_eq!(r.events.len(), 1);
-        assert_eq!(r.bytes, 3 << 20);
+        // 4 MiB hold 20 events of 200 KiB, not 21.
+        let r = ring_of(30, 200 << 10);
+        assert_eq!(r.events.len(), 20);
+        assert_eq!(r.bytes, 20 * (200 << 10));
+        // An event over its own bound is left out, so that a page of it
+        // alone still fits the response's bound.
+        let mut r = ring_of(3, EVENT_BYTES + 1);
+        assert_eq!((r.events.len(), r.bytes), (0, 0));
+        // A page that would include it says `truncated`, one after it not.
+        r.push(4, StoredEvent::raw(10));
+        r.push(5, StoredEvent::raw(EVENT_BYTES + 1));
+        assert!(r.page(None, None, 10, RING_BYTES).truncated);
+        assert!(r.page(Some("i1"), Some(4), 10, RING_BYTES).truncated);
+        r.push(6, StoredEvent::raw(10));
+        assert!(!r.page(Some("i1"), Some(5), 10, RING_BYTES).truncated);
+        assert!(
+            !r.page(Some("i1"), None, 1, RING_BYTES).truncated,
+            "a page ending before it"
+        );
+        assert_eq!(r.page(None, None, 1, RING_BYTES).latest, 6);
+        // An interior gap stays known while later ranges come and go.
+        let mut r = Ring::new("i1".into());
+        r.push(1, StoredEvent::raw(10));
+        r.push(2, StoredEvent::raw(EVENT_BYTES + 1));
+        r.push(3, StoredEvent::raw(10));
+        for seq in 4..=1003 {
+            r.push(seq, StoredEvent::raw(EVENT_BYTES + 1));
+        }
+        r.push(1004, StoredEvent::raw(10));
+        let p = r.page(None, None, 2, RING_BYTES);
+        assert_eq!(p.events.len(), 2);
+        assert!(p.truncated, "2 lies between the events returned");
     }
 
     #[test]

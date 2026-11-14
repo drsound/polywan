@@ -608,6 +608,7 @@ Query parameters, all optional:
   "instance": "6f1d0c2b9a8e4f3d2c1b0a9f8e7d6c5b",
   "reset": false,
   "truncated": false,
+  "latest": 2,
   "events": [
     {
       "seq": 2,

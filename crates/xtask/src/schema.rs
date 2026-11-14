@@ -332,6 +332,7 @@ mod tests {
                 instance: "6f1d".into(),
                 reset: false,
                 truncated: false,
+                latest: 1,
                 events: vec![StoredEvent::new(&event)],
             }),
             doc(&event),
