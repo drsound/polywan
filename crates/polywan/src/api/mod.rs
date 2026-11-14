@@ -288,24 +288,37 @@ const BODY_BYTES: usize = 64 * 1024;
 
 /// Commands of the listener manager, which runs on the I/O runtime.
 enum Command {
-    /// Binds the sockets of new paths and addresses and, for a changed
-    /// access, a replacement socket (a reload, FR-API-1, FR-MET-1), each
-    /// published at its path by rename, a replaced socket kept aside until
-    /// the commit; connections are served by the old listeners until then.
+    /// Stages the sockets of new paths and, for a changed access, a
+    /// replacement socket, and binds new metrics addresses (a reload,
+    /// FR-API-1, FR-MET-1); nothing changes for clients until the commit.
     /// `id` names the preparation.
     Prepare {
         id: u64,
         endpoints: Vec<Endpoint>,
         reply: oneshot::Sender<Result<(), PrepareError>>,
     },
-    /// Serves preparation `id`: new and replacement sockets start, removed
-    /// and replaced ones close with their connections.
-    Commit { id: u64, reply: oneshot::Sender<()> },
-    /// Undoes preparation `id`: replaced sockets go back to their paths,
-    /// new ones are removed.
+    /// Publishes preparation `id` and serves it: new and replacement
+    /// sockets start, removed and replaced ones close with their
+    /// connections; a failed publication puts back what was published.
+    Commit {
+        id: u64,
+        reply: oneshot::Sender<Result<(), CommitError>>,
+    },
+    /// Discards preparation `id`.
     Rollback { id: u64 },
     /// Closes every listener and removes the published sockets.
     Shutdown(oneshot::Sender<()>),
+}
+
+/// Why a commit did not serve the new listeners.
+#[derive(Debug)]
+pub enum CommitError {
+    /// The manager is gone: the API is not served any more.
+    Stopped,
+    /// No preparation of that id is pending (a defect).
+    Stale,
+    /// A publication failed; what was published is put back.
+    Failed(PrepareError),
 }
 
 /// The handle the State task keeps.
@@ -346,18 +359,17 @@ impl Api {
         rx.await.map_err(|_| stopped())?
     }
 
-    /// Serves preparation `id`, once the manager has done it.
-    pub async fn commit(&self, id: u64) -> Result<(), String> {
-        let stopped = || "the API manager stopped".to_owned();
+    /// Publishes and serves preparation `id`, once the manager has done it.
+    pub async fn commit(&self, id: u64) -> Result<(), CommitError> {
         let (reply, rx) = oneshot::channel();
         self.commands
             .send(Command::Commit { id, reply })
             .await
-            .map_err(|_| stopped())?;
-        rx.await.map_err(|_| stopped())
+            .map_err(|_| CommitError::Stopped)?;
+        rx.await.map_err(|_| CommitError::Stopped)?
     }
 
-    /// Undoes preparation `id`.
+    /// Discards preparation `id`.
     pub async fn rollback(&self, id: u64) {
         let _ = self.commands.send(Command::Rollback { id }).await;
     }
@@ -370,13 +382,47 @@ impl Api {
     }
 }
 
-/// A bound listener, not served yet.
-struct Bound {
+/// A listener bound, not served yet: a socket staged, or a metrics
+/// address listening.
+enum Bound {
+    Unix {
+        endpoint: Endpoint,
+        staged: socket::Staged,
+    },
+    Tcp {
+        endpoint: Endpoint,
+        listener: std::net::TcpListener,
+    },
+}
+
+impl Bound {
+    fn endpoint(&self) -> &Endpoint {
+        match self {
+            Bound::Unix { endpoint, .. } | Bound::Tcp { endpoint, .. } => endpoint,
+        }
+    }
+
+    /// The socket file it will publish, which the record lists before the
+    /// publication.
+    fn published(&self) -> Option<&Published> {
+        match self {
+            Bound::Unix { staged, .. } => Some(&staged.published),
+            Bound::Tcp { .. } => None,
+        }
+    }
+
+    fn discard(self) {
+        if let Bound::Unix { staged, .. } = self {
+            socket::discard(staged);
+        }
+    }
+}
+
+/// A listener published, not served yet, with the socket it replaced.
+struct Ready {
     endpoint: Endpoint,
     listener: Accepting,
-    /// The socket file of a Unix endpoint.
     published: Option<Published>,
-    /// The socket it replaced, kept aside until the commit.
     previous: Option<socket::Previous>,
 }
 
@@ -405,13 +451,17 @@ async fn manager(
 ) {
     let mut serving: Vec<Listener> = Vec::new();
     let mut prepared: Option<Prepared> = None;
+    // Replacement sockets left at their paths when putting the old ones
+    // back failed: recorded and identified until replaced or removed.
+    let mut stranded: Vec<Published> = Vec::new();
     // At startup the record identifies the sockets of an earlier instance.
     let known = record.read();
     let mut started = Ok(());
+    let mut bound = Vec::new();
     for e in initial {
         let setting = e.role.setting();
-        match bind(e, &known, false).await {
-            Ok(b) => serving.push(serve(b, &shared)),
+        match bind(e, &known).await {
+            Ok(b) => bound.push(b),
             // FR-API-8: the startup log names the code and the setting.
             Err((err, occupied)) => {
                 started = Err(StartError {
@@ -422,27 +472,26 @@ async fn manager(
             }
         }
     }
-    let save = |serving: &[Listener], prepared: &Option<Prepared>| {
-        let list: Vec<Published> = serving
-            .iter()
-            .filter_map(|l| l.published.clone())
-            .chain(
-                prepared
-                    .iter()
-                    .flat_map(|p| p.bound.iter().filter_map(|b| b.published.clone())),
-            )
-            .collect();
-        if let Err(e) = record.write(&list) {
-            warn!("recording the API sockets: {e}");
-        }
-    };
     if started.is_err() {
-        for l in serving.drain(..) {
-            close(l);
+        bound.into_iter().for_each(Bound::discard);
+    } else {
+        // The earlier instance's sockets stay recorded until replaced.
+        match publish(bound, &serving, &record, &known).await {
+            Ok(ready) => serving.extend(ready.into_iter().map(|r| serve(r, &shared))),
+            Err(((role, err), _)) => {
+                started = Err(StartError {
+                    message: format!("{} {}: {err}", Code::ListenerFailed.as_str(), role.setting()),
+                    occupied: false,
+                });
+            }
         }
     }
-    save(&serving, &prepared);
+    // A refused start leaves the record as it was: it still identifies
+    // the earlier instance's sockets for the next start.
     let failed = started.is_err();
+    if !failed {
+        let _ = save(&record, &serving, &[]);
+    }
     let _ = ready.send(started);
     if failed {
         return;
@@ -450,26 +499,39 @@ async fn manager(
     while let Some(c) = rx.recv().await {
         match c {
             Command::Prepare { id, endpoints, reply } => {
-                // An earlier preparation that was neither committed nor
-                // rolled back is undone first.
+                // An earlier preparation neither committed nor rolled back
+                // is discarded first.
                 if let Some(p) = prepared.take() {
-                    undo(p.bound);
+                    p.bound.into_iter().for_each(Bound::discard);
                 }
-                let result = match prepare(&serving, &endpoints).await {
+                let result = match prepare(&serving, &stranded, &endpoints).await {
                     Ok(bound) => {
                         prepared = Some(Prepared { id, bound, endpoints });
                         Ok(())
                     }
                     Err(e) => Err(e),
                 };
-                save(&serving, &prepared);
                 let _ = reply.send(result);
             }
             Command::Commit { id, reply } => {
                 let Some(p) = prepared.take_if(|p| p.id == id) else {
-                    let _ = reply.send(());
+                    let _ = reply.send(Err(CommitError::Stale));
                     continue;
                 };
+                let published = match publish(p.bound, &serving, &record, &stranded).await {
+                    Ok(published) => published,
+                    Err(((role, err), left)) => {
+                        stranded.extend(left);
+                        let _ = save(&record, &serving, &stranded);
+                        let _ = reply.send(Err(CommitError::Failed((role, err))));
+                        continue;
+                    }
+                };
+                stranded.retain(|s| {
+                    !published
+                        .iter()
+                        .any(|r| r.published.as_ref().is_some_and(|p| p.path == s.path))
+                });
                 // Kept: the listeners of an unchanged endpoint. Replaced
                 // and removed ones close with their connections (FR-API-1).
                 let (kept, gone): (Vec<_>, Vec<_>) = serving.drain(..).partition(|l| p.endpoints.contains(&l.endpoint));
@@ -477,29 +539,31 @@ async fn manager(
                     close(l);
                 }
                 serving = kept;
-                for mut b in p.bound {
+                for mut b in published {
                     if let Some(previous) = b.previous.take() {
                         socket::release(previous);
                     }
                     serving.push(serve(b, &shared));
                 }
-                save(&serving, &prepared);
-                let _ = reply.send(());
+                let _ = save(&record, &serving, &stranded);
+                let _ = reply.send(Ok(()));
             }
             Command::Rollback { id } => {
                 if let Some(p) = prepared.take_if(|p| p.id == id) {
-                    undo(p.bound);
-                    save(&serving, &prepared);
+                    p.bound.into_iter().for_each(Bound::discard);
                 }
             }
             Command::Shutdown(done) => {
                 if let Some(p) = prepared.take() {
-                    undo(p.bound);
+                    p.bound.into_iter().for_each(Bound::discard);
                 }
                 for l in serving.drain(..) {
                     close(l);
                 }
-                save(&serving, &prepared);
+                for s in stranded.drain(..) {
+                    socket::unpublish(&s);
+                }
+                let _ = save(&record, &serving, &[]);
                 let _ = done.send(());
                 return;
             }
@@ -507,11 +571,34 @@ async fn manager(
     }
 }
 
-/// Binds what a reload's `endpoints` need beyond what is `serving`
-/// (FR-API-1, FR-MET-1): a new path or address, or a replacement socket
-/// for a changed access. A failure undoes what it bound.
-async fn prepare(serving: &[Listener], endpoints: &[Endpoint]) -> Result<Vec<Bound>, PrepareError> {
-    let known: Vec<Published> = serving.iter().filter_map(|l| l.published.clone()).collect();
+/// Writes the record of published sockets: those served and the `others`
+/// (about to be published, kept from an earlier instance, or stranded).
+fn save(record: &Record, serving: &[Listener], others: &[Published]) -> std::io::Result<()> {
+    let list: Vec<Published> = serving
+        .iter()
+        .filter_map(|l| l.published.clone())
+        .chain(others.iter().cloned())
+        .collect();
+    let written = record.write(&list);
+    if let Err(e) = &written {
+        warn!("recording the API sockets: {e}");
+    }
+    written
+}
+
+/// Stages or binds what a reload's `endpoints` need beyond what is
+/// `serving` (FR-API-1, FR-MET-1): a new path or address, or a replacement
+/// socket for a changed access. A failure discards what it bound.
+async fn prepare(
+    serving: &[Listener],
+    stranded: &[Published],
+    endpoints: &[Endpoint],
+) -> Result<Vec<Bound>, PrepareError> {
+    let known: Vec<Published> = serving
+        .iter()
+        .filter_map(|l| l.published.clone())
+        .chain(stranded.iter().cloned())
+        .collect();
     let mut bound = Vec::new();
     for e in endpoints {
         let result = match serving.iter().find(|l| l.endpoint.address.same_place(&e.address)) {
@@ -521,22 +608,79 @@ async fn prepare(serving: &[Listener], endpoints: &[Endpoint]) -> Result<Vec<Bou
                 e.address, l.endpoint.role, e.role
             )),
             Some(l) if l.endpoint == *e => continue,
-            // A changed access: a replacement socket with the new one,
-            // the current kept aside until the commit.
-            Some(_) => bind(e.clone(), &known, true).await.map_err(|(err, _)| err),
+            // A changed access: a replacement socket with the new one.
+            Some(_) => bind(e.clone(), &known).await.map_err(|(err, _)| err),
             // FR-MET-1: a new metrics address too is bound before the
             // commit; a bind failure rejects the reload.
-            None => bind(e.clone(), &[], false).await.map_err(|(err, _)| err),
+            None => bind(e.clone(), &[]).await.map_err(|(err, _)| err),
         };
         match result {
             Ok(b) => bound.push(b),
             Err(err) => {
-                undo(bound);
+                bound.into_iter().for_each(Bound::discard);
                 return Err((e.role, err));
             }
         }
     }
     Ok(bound)
+}
+
+/// Publishes what was bound (FR-API-1): the record first lists the staged
+/// sockets, beside those `serving` and those to `keep` recorded, so that a
+/// crash leaves only identified sockets at the paths; then each one by
+/// rename, a replaced socket kept aside. A failure puts back what was
+/// published and discards the rest; it returns the replacements left at
+/// their paths because putting the old socket back failed.
+async fn publish(
+    bound: Vec<Bound>,
+    serving: &[Listener],
+    record: &Record,
+    keep: &[Published],
+) -> Result<Vec<Ready>, (PrepareError, Vec<Published>)> {
+    let publishing: Vec<Published> = bound.iter().filter_map(Bound::published).chain(keep).cloned().collect();
+    if let Err(e) = save(record, serving, &publishing) {
+        let role = bound.first().map_or(Role::Control, |b| b.endpoint().role);
+        bound.into_iter().for_each(Bound::discard);
+        return Err((
+            (role, format!("the record of published sockets cannot be written: {e}")),
+            Vec::new(),
+        ));
+    }
+    let mut done: Vec<Ready> = Vec::new();
+    let mut rest = bound.into_iter();
+    while let Some(b) = rest.next() {
+        let result = match b {
+            Bound::Tcp { endpoint, listener } => Ok(Ready {
+                endpoint,
+                listener: Accepting::Tcp(listener),
+                published: None,
+                previous: None,
+            }),
+            Bound::Unix { endpoint, staged } => {
+                let role = endpoint.role;
+                let replaces = serving.iter().any(|l| l.endpoint.address.same_place(&endpoint.address));
+                tokio::task::spawn_blocking(move || socket::publish(staged, replaces))
+                    .await
+                    .map_err(|e| (role, e.to_string()))
+                    .and_then(|r| r.map_err(|e| (role, e.to_string())))
+                    .map(|(listener, published, previous)| Ready {
+                        endpoint,
+                        listener: Accepting::Unix(listener),
+                        published: Some(published),
+                        previous,
+                    })
+            }
+        };
+        match result {
+            Ok(p) => done.push(p),
+            Err(e) => {
+                let left = undo(done);
+                rest.for_each(Bound::discard);
+                return Err((e, left));
+            }
+        }
+    }
+    Ok(done)
 }
 
 fn close(l: Listener) {
@@ -546,43 +690,48 @@ fn close(l: Listener) {
     }
 }
 
-/// Undoes a preparation: replaced sockets go back to their paths, new
-/// ones are removed (FR-API-1).
-fn undo(bound: Vec<Bound>) {
-    for b in bound {
-        match (b.previous, &b.published) {
-            (Some(previous), Some(p)) => socket::restore(previous, p),
-            (None, Some(p)) => socket::unpublish(p),
+/// Undoes publications: replaced sockets go back to their paths, new ones
+/// are removed (FR-API-1). Returns the replacements left at their paths
+/// because putting the old socket back failed, which the record keeps.
+fn undo(done: Vec<Ready>) -> Vec<Published> {
+    let mut left = Vec::new();
+    for p in done {
+        match (p.previous, p.published) {
+            (Some(previous), Some(published)) => {
+                if !socket::restore(previous, &published) {
+                    left.push(published);
+                }
+            }
+            (None, Some(published)) => socket::unpublish(&published),
             _ => {}
         }
     }
+    left
 }
 
-/// The endpoint bound, or why not, with whether its path is occupied by
-/// a foreign or unidentifiable object.
-async fn bind(endpoint: Endpoint, known: &[Published], keep_previous: bool) -> Result<Bound, (String, bool)> {
+/// The endpoint staged or bound, or why not, with whether its path is
+/// occupied by a foreign or unidentifiable object.
+async fn bind(endpoint: Endpoint, known: &[Published]) -> Result<Bound, (String, bool)> {
     let address = endpoint.address.clone();
+    let slot = match endpoint.role {
+        Role::Status => 's',
+        Role::Control | Role::Metrics => 'c',
+    };
     let known = known.to_vec();
-    let (listener, published, previous) = tokio::task::spawn_blocking(move || match address {
-        Address::Unix { path, access } => socket::bind(&path, access, &known, keep_previous)
-            .map(|b| (Accepting::Unix(b.listener), Some(b.published), b.previous))
+    tokio::task::spawn_blocking(move || match address {
+        Address::Unix { path, access } => socket::stage(&path, access, &known, slot)
+            .map(|staged| Bound::Unix { endpoint, staged })
             .map_err(|err| (err.to_string(), err.kind() == std::io::ErrorKind::AlreadyExists)),
         Address::Tcp(addr) => std::net::TcpListener::bind(addr)
-            .map(|l| (Accepting::Tcp(l), None, None))
+            .map(|listener| Bound::Tcp { endpoint, listener })
             .map_err(|e| (format!("metrics.listen {addr}: {e}"), false)),
     })
     .await
-    .map_err(|err| (err.to_string(), false))??;
-    Ok(Bound {
-        endpoint,
-        listener,
-        published,
-        previous,
-    })
+    .map_err(|err| (err.to_string(), false))?
 }
 
-fn serve(b: Bound, shared: &Shared) -> Listener {
-    let Bound {
+fn serve(b: Ready, shared: &Shared) -> Listener {
+    let Ready {
         endpoint,
         listener,
         published,
@@ -1244,11 +1393,6 @@ fn status(shared: &Shared) -> Reply {
     document(StatusCode::OK, &reply)
 }
 
-/// The bytes of an events page around its events: the instance, the flags
-/// and the punctuation; the separators are counted with the events, so
-/// that a response holds at most 4 MiB (FR-API-2).
-const PAGE_ENVELOPE: usize = 256;
-
 /// Query parameters of `GET /v1/events`.
 #[derive(Debug, Default, PartialEq)]
 struct EventsQuery {
@@ -1292,7 +1436,7 @@ async fn events(query: &str, shared: &Shared, deadline: &watch::Sender<Instant>)
             q.instance.as_deref(),
             q.after,
             q.limit,
-            events::RING_BYTES - PAGE_ENVELOPE,
+            events::RING_BYTES - events::PAGE_ENVELOPE,
         )
     };
     let mut p = page(&q);

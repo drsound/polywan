@@ -12624,9 +12624,10 @@ impl Daemon {
         });
     }
 
-    /// The API manager serves the new listeners (A10): the reload commits;
-    /// a manager that stopped fails it.
-    fn api_committed(&mut self, seq: u64, result: std::result::Result<(), String>) {
+    /// The API manager published and serves the new listeners (A4, A10):
+    /// the reload commits; a failed publication, put back by the manager,
+    /// fails it, and a manager that stopped stops the daemon.
+    fn api_committed(&mut self, seq: u64, result: std::result::Result<(), crate::api::CommitError>) {
         let Some(ReloadPhase::Committing {
             api,
             config,
@@ -12639,11 +12640,23 @@ impl Daemon {
         else {
             return;
         };
-        if let Err(e) = result {
-            self.api_rollback(api);
-            return self.reload_failed(checked.digest, vec![Diagnostic::listener_failed("api.socket", e)]);
-        }
-        self.reload_commit(config, drained, checked);
+        use crate::api::CommitError;
+        let failure = match result {
+            Ok(()) => return self.reload_commit(config, drained, checked),
+            // A publication failed: what was published is back.
+            Err(CommitError::Failed((role, e))) => Diagnostic::listener_failed(role.setting(), e),
+            Err(CommitError::Stale) => {
+                self.api_rollback(api);
+                Diagnostic::invalid(None, "", "the API listeners' preparation was lost")
+            }
+            // The API is not served any more: an internal task ended
+            // (FR-REC-7).
+            Err(CommitError::Stopped) => {
+                self.lost();
+                Diagnostic::listener_failed("api.socket", "the API manager stopped")
+            }
+        };
+        self.reload_failed(checked.digest, vec![failure]);
     }
 
     /// The reload commits: the new configuration runs.

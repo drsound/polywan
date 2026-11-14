@@ -74,19 +74,46 @@ impl Access {
     }
 }
 
-/// The private directory a socket is staged in, next to its path, named
+/// The private directory sockets are staged in, next to their path, named
 /// after the process.
 const STAGING: &str = ".polywan-staging-";
-/// The socket's name in the staging directory.
-const STAGED: &str = "s";
+/// The longest name of a staged socket in the staging directory: one
+/// character per role ([`stage`]'s `slot`).
+const STAGED_MAX: usize = 1;
 
 /// The most that staging adds to the path of a socket's directory: the
 /// staging directory of the largest process id and the staged socket
 /// (FR-API-1: the staged path must fit `sun_path` too).
-pub const STAGING_SUFFIX_MAX: usize = 1 + STAGING.len() + (u32::MAX.ilog10() + 1) as usize + 1 + STAGED.len();
+pub const STAGING_SUFFIX_MAX: usize = 1 + STAGING.len() + (u32::MAX.ilog10() + 1) as usize + 1 + STAGED_MAX;
 
 fn staging(parent: &Path) -> PathBuf {
     parent.join(format!("{STAGING}{}", std::process::id()))
+}
+
+/// The private directory replaced sockets are kept in, next to their path.
+const ASIDE: &str = ".polywan-previous-";
+
+fn aside_dir(parent: &Path) -> PathBuf {
+    parent.join(format!("{ASIDE}{}", std::process::id()))
+}
+
+/// Removes the staging and aside directories that processes no longer
+/// running left in `parent` (a crash): root's, private, never served.
+fn sweep(parent: &Path) {
+    let Ok(dir) = fs::read_dir(parent) else { return };
+    for e in dir.flatten() {
+        let name = e.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(STAGING).or_else(|| n.strip_prefix(ASIDE)))
+            .and_then(|p| p.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid != std::process::id() && !Path::new(&format!("/proc/{pid}")).exists() {
+            let _ = fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 /// Gives a socket its owner, group and mode (FR-API-1).
@@ -104,26 +131,25 @@ pub struct Previous {
     published: Published,
 }
 
-/// The private directory replaced sockets are kept in, next to their path.
-const ASIDE: &str = ".polywan-previous-";
-
-fn aside_dir(parent: &Path) -> PathBuf {
-    parent.join(format!("{ASIDE}{}", std::process::id()))
-}
-
-/// A bound socket, published at its path.
-pub struct Bound {
+/// A socket bound in its staging directory with its final owner, group and
+/// mode, not published yet.
+#[derive(Debug)]
+pub struct Staged {
     pub listener: std::os::unix::net::UnixListener,
+    staged: PathBuf,
+    /// The path with the staged socket's device and inode, which the
+    /// rename keeps: recorded before the publication, so that a crash
+    /// after it leaves an identified socket (FR-API-1).
     pub published: Published,
-    /// The socket it replaced while serving it, with `keep_previous`.
-    pub previous: Option<Previous>,
+    /// The identified socket at the path when it was staged, if any.
+    current: Option<Published>,
 }
 
-/// Binds the listener of `path` with `access` (FR-API-1). `known` lists the
-/// sockets this instance or the record identifies as PolyWAN's; with
-/// `keep_previous`, one of them found at the path is kept aside
-/// ([`restore`], [`release`]).
-pub fn bind(path: &Path, access: Access, known: &[Published], keep_previous: bool) -> io::Result<Bound> {
+/// Stages the listener of `path` with `access` (FR-API-1) under the name
+/// `slot` (one character, distinct per socket of a directory). `known`
+/// lists the sockets this instance or the record identifies as PolyWAN's;
+/// any other object at the path refuses it.
+pub fn stage(path: &Path, access: Access, known: &[Published], slot: char) -> io::Result<Staged> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other(format!("{}: no parent directory", path.display())))?;
@@ -138,68 +164,111 @@ pub fn bind(path: &Path, access: Access, known: &[Published], keep_previous: boo
         Traversal::Uncertain(why) => tracing::warn!("{}: {why}", path.display()),
         Traversal::Allowed => {}
     }
-    let current = match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-        Ok(m) => {
-            let ours = known
-                .iter()
-                .find(|k| m.file_type().is_socket() && k.path == path && k.dev == m.dev() && k.ino == m.ino());
-            match ours {
-                Some(k) => Some(k.clone()),
-                // `AlreadyExists` marks it: the start is refused (§9, 78).
-                None => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        format!(
-                            "{} is occupied by an object PolyWAN cannot identify as its own; remove it if it is a stale socket (FR-API-1)",
-                            path.display()
-                        ),
-                    ));
-                }
-            }
-        }
-    };
+    let current = identified(path, known)?;
+    sweep(parent);
     let staging = staging(parent);
-    // A leftover of this process id (a crash) is root's and private.
-    let _ = fs::remove_dir_all(&staging);
-    fs::DirBuilder::new().mode(0o700).create(&staging)?;
-    let mut previous = None;
-    let result = (|| {
-        let staged = staging.join(STAGED);
+    match fs::DirBuilder::new().mode(0o700).create(&staging) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let staged = staging.join(slot.to_string());
+    let _ = fs::remove_file(&staged);
+    let bound = (|| {
         let listener = std::os::unix::net::UnixListener::bind(&staged)?;
         apply_access(&staged, access)?;
-        if let (true, Some(old)) = (keep_previous, current) {
-            previous = Some(keep_aside(parent, old)?);
-        }
-        crate::test_hooks::step(format!("api: publish {}", path.display())).map_err(io::Error::other)?;
-        fs::rename(&staged, path)?;
-        let m = fs::symlink_metadata(path)?;
-        Ok(Bound {
+        let m = fs::symlink_metadata(&staged)?;
+        Ok(Staged {
             listener,
+            staged: staged.clone(),
             published: Published {
                 path: path.to_owned(),
                 dev: m.dev(),
                 ino: m.ino(),
             },
-            previous: None,
+            current: current.clone(),
         })
     })();
-    // The staged socket is left there when a step after the bind failed.
-    let _ = fs::remove_dir_all(&staging);
-    match result {
-        Ok(b) => Ok(Bound { previous, ..b }),
-        Err(e) => {
-            if let Some(p) = previous {
-                release(p);
+    if bound.is_err() {
+        let _ = fs::remove_file(&staged);
+        let _ = fs::remove_dir(&staging);
+    }
+    bound
+}
+
+/// The socket at `path` that `known` identifies; `None` when the path is
+/// free; any other object is an error, `AlreadyExists` marking it (the
+/// start is refused, §9, 78).
+fn identified(path: &Path, known: &[Published]) -> io::Result<Option<Published>> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(m) => known
+            .iter()
+            .find(|k| m.file_type().is_socket() && k.path == path && (k.dev, k.ino) == (m.dev(), m.ino()))
+            .map(|k| Some(k.clone()))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "{} is occupied by an object PolyWAN cannot identify as its own; remove it if it is a stale socket (FR-API-1)",
+                        path.display()
+                    ),
+                )
+            }),
+    }
+}
+
+/// Publishes a staged socket by rename (FR-API-1), once the path still
+/// holds what it held when staged; with `keep_previous`, the socket it
+/// replaces is kept aside ([`restore`], [`release`]). A failure discards
+/// the staged socket.
+pub fn publish(
+    s: Staged,
+    keep_previous: bool,
+) -> io::Result<(std::os::unix::net::UnixListener, Published, Option<Previous>)> {
+    let path = s.published.path.clone();
+    let result = (|| {
+        let now = identified(&path, s.current.as_slice())?;
+        let previous = match (keep_previous, now) {
+            (true, Some(old)) => Some(keep_aside(old)?),
+            _ => None,
+        };
+        let renamed = crate::test_hooks::step(format!("api: publish {}", path.display()))
+            .map_err(io::Error::other)
+            .and_then(|()| fs::rename(&s.staged, &path));
+        match renamed {
+            Ok(()) => Ok(previous),
+            Err(e) => {
+                if let Some(p) = previous {
+                    release(p);
+                }
+                Err(e)
             }
-            Err(e)
         }
+    })();
+    remove_staging(&s.staged);
+    result.map(|previous| (s.listener, s.published, previous))
+}
+
+/// Removes a staged socket that is not published.
+pub fn discard(s: Staged) {
+    remove_staging(&s.staged);
+}
+
+/// The staged socket, if still there, and its directory once empty.
+fn remove_staging(staged: &Path) {
+    let _ = fs::remove_file(staged);
+    if let Some(dir) = staged.parent() {
+        let _ = fs::remove_dir(dir);
     }
 }
 
 /// A second link to the socket `old`, revalidated by device and inode.
-fn keep_aside(parent: &Path, old: Published) -> io::Result<Previous> {
+fn keep_aside(old: Published) -> io::Result<Previous> {
+    let parent = old
+        .path
+        .parent()
+        .ok_or_else(|| io::Error::other(format!("{}: no parent directory", old.path.display())))?;
     let dir = aside_dir(parent);
     match fs::DirBuilder::new().mode(0o700).create(&dir) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
@@ -224,15 +293,31 @@ fn keep_aside(parent: &Path, old: Published) -> io::Result<Previous> {
 }
 
 /// Puts a replaced socket back at its path while the path still holds
-/// `replacement` (a rolled back reload); otherwise forgets it.
-pub fn restore(previous: Previous, replacement: &Published) {
+/// `replacement` (a failed commit); a path that holds something else
+/// (replaced by the administrator) is left alone and the socket forgotten.
+/// `false` when the rename failed: the replacement stays at the path, to
+/// be recorded, and the second link is kept.
+pub fn restore(previous: Previous, replacement: &Published) -> bool {
     let holds = fs::symlink_metadata(&previous.published.path)
         .is_ok_and(|m| m.file_type().is_socket() && (m.dev(), m.ino()) == (replacement.dev, replacement.ino));
-    if holds && fs::rename(&previous.aside, &previous.published.path).is_ok() {
-        remove_aside_dir(&previous.aside);
-        return;
+    if !holds {
+        release(previous);
+        return true;
     }
-    release(previous);
+    match fs::rename(&previous.aside, &previous.published.path) {
+        Ok(()) => {
+            remove_aside_dir(&previous.aside);
+            true
+        }
+        Err(e) => {
+            tracing::error!(
+                "putting the API socket {} back failed ({e}): the replacement stays there, recorded, and the socket in service is kept at {}; restart PolyWAN",
+                previous.published.path.display(),
+                previous.aside.display()
+            );
+            false
+        }
+    }
 }
 
 /// Forgets a replaced socket (a committed reload): its second link goes.
@@ -307,19 +392,28 @@ enum Search {
 }
 
 /// [`Search`] of one directory with `mode` and group `gid`, for the
-/// clients of `client_gid` (every local process without one).
+/// clients of `client_gid` (every local process without one). A process
+/// in the directory's group gets the group class, never the others'. ACLs
+/// are not read (no dependency offers them): with one, the group class is
+/// its mask, so the refusals hold, while an entry denying the search
+/// beyond what the mode bits show is not seen (documented).
 fn search(mode: u32, gid: u32, client_gid: Option<u32>) -> Search {
-    if mode & 0o001 != 0 {
-        return Search::Allowed;
-    }
-    let Some(client) = client_gid else {
-        return Search::Refused;
-    };
-    match (mode & 0o010 != 0, gid == client) {
-        // With an ACL, the group class is its mask: nothing grants more.
-        (false, _) => Search::Refused,
-        (true, true) => Search::Allowed,
-        (true, false) => Search::Uncertain,
+    let (group, other) = (mode & 0o010 != 0, mode & 0o001 != 0);
+    match client_gid {
+        Some(client) if client == gid => {
+            if group {
+                Search::Allowed
+            } else {
+                Search::Refused
+            }
+        }
+        // Another group: a named entry of an ACL may grant it.
+        Some(_) if !other && group => Search::Uncertain,
+        // Every local process: the directory's group's members get the
+        // group class.
+        None if other && !group => Search::Uncertain,
+        _ if other => Search::Allowed,
+        _ => Search::Refused,
     }
 }
 
@@ -347,11 +441,18 @@ mod tests {
         // The status socket for every local process needs others' search.
         assert_eq!(search(0o750, 5, None), Refused);
         // A group's socket: the group class decides for the directory's
-        // own group; an ACL can grant no more than that class.
+        // own group, whatever the others' bits; an ACL can grant no more
+        // than that class.
         assert_eq!(search(0o750, 5, Some(5)), Allowed);
+        assert_eq!(search(0o701, 5, Some(5)), Refused);
         assert_eq!(search(0o700, 5, Some(5)), Refused);
         assert_eq!(search(0o700, 0, Some(5)), Refused);
         assert_eq!(search(0o750, 0, Some(5)), Uncertain);
+        // Every local process: the members of a group other than root's
+        // get its class.
+        assert_eq!(search(0o711, 0, None), Allowed);
+        assert_eq!(search(0o701, 0, None), Uncertain);
+        assert_eq!(search(0o701, 4, None), Uncertain);
     }
 
     #[test]
@@ -364,7 +465,7 @@ mod tests {
     fn staging_suffix_bound() {
         assert_eq!(STAGING_SUFFIX_MAX, "/.polywan-staging-4294967295/s".len());
         let parent = Path::new("/run/polywan");
-        let staged = staging(parent).join(STAGED);
+        let staged = staging(parent).join("c");
         assert!(staged.as_os_str().len() <= parent.as_os_str().len() + STAGING_SUFFIX_MAX);
     }
 }

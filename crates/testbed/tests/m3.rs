@@ -904,7 +904,8 @@ fn api_status_and_events_through_the_sockets() -> Result<()> {
 /// in effect when it commits, disables it (removed), and is refused when it
 /// would swap the roles of the existing paths, when a socket's directory
 /// does not let its clients search it, and when the second of two
-/// replacements fails (A4: the first one is put back, the old access kept).
+/// replacements fails (A4: the first one is put back, the old access kept);
+/// a crash between the two publications leaves identified sockets.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn api_socket_lifecycle() -> Result<()> {
@@ -1000,12 +1001,26 @@ fn api_socket_lifecycle() -> Result<()> {
         "the status socket kept"
     );
     assert_eq!(t.http(&control, "GET", "/v1/status")?.0, 200);
-    let leftovers: Vec<_> = std::fs::read_dir(&f.dir)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with(".polywan-"))
-        .collect();
-    assert!(leftovers.is_empty(), "{leftovers:?}");
+    let leftovers = |dir: &std::path::Path| -> Result<Vec<String>> {
+        Ok(std::fs::read_dir(dir)?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".polywan-"))
+            .collect())
+    };
+    assert_eq!(leftovers(&f.dir)?, Vec::<String>::new());
+    // A crash between the two publications: the record lists the staged
+    // sockets before they are published, so that the restart identifies
+    // both paths, and the crashed process's directories are removed.
+    std::fs::write(&faults, format!("crash:api: publish {}", status.display()))?;
+    f.reload()?;
+    f.wait_exit(&t, Duration::from_secs(10))?;
+    std::fs::remove_file(&faults)?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let m = std::fs::metadata(&control)?;
+    assert_eq!((m.gid(), m.mode() & 0o7777), (daemon_gid, 0o660), "the new access");
+    assert_eq!(leftovers(&f.dir)?, Vec::<String>::new());
     f.write_config(&restricted)?;
     // Swapping the roles of the existing paths is refused.
     let mut swapped = polywan::ipv4(&ab());
@@ -1016,12 +1031,12 @@ fn api_socket_lifecycle() -> Result<()> {
     );
     f.write_config(&swapped)?;
     f.reload()?;
-    f.wait_log(&t, "reload_failed", 3, Duration::from_secs(10))?;
+    f.wait_log(&t, "reload_failed", 1, Duration::from_secs(10))?;
     assert!(f.log().contains("cannot change from the"), "{}", f.log());
     // Disabled: removed.
     f.write_config(&api("status_socket = \"\"\n"))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 2, Duration::from_secs(10))?;
+    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(10))?;
     t.wait_for("the status socket removed", Duration::from_secs(5), || {
         Ok(!status.exists())
     })?;
@@ -1960,7 +1975,10 @@ fn as25_notification_tests() -> Result<()> {
         "email and both hooks: {text}"
     );
     let refused = polywan::output_text(&second);
-    assert!(!second.status.success() && refused.contains("429"), "{refused}");
+    assert!(
+        !second.status.success() && refused.contains("test_running"),
+        "{refused}"
+    );
     // The synthetic event, outside the history.
     let event: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out.join("stdin"))?)?;
     assert_eq!(

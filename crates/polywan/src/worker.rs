@@ -412,7 +412,7 @@ pub enum Done {
     /// The API manager serves them (A10).
     ApiCommitted {
         seq: u64,
-        result: Result<(), String>,
+        result: Result<(), crate::api::CommitError>,
     },
     /// A WireGuard device read (design note 9 D3).
     Wireguard {
