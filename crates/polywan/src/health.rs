@@ -31,6 +31,25 @@ impl Reason {
     pub fn as_str(self) -> &'static str {
         crate::doc::TransitionReason::from(self).as_str()
     }
+
+    /// The readiness reason it is, if it is one (FR-HEALTH-4).
+    pub fn readiness(self) -> Option<crate::doc::ReadinessReason> {
+        use crate::doc::ReadinessReason as R;
+        Some(match self {
+            Reason::CarrierLost => R::CarrierLost,
+            Reason::InterfaceRemoved => R::InterfaceRemoved,
+            Reason::IdentityConflict => R::IdentityConflict,
+            Reason::AddressLost => R::AddressLost,
+            Reason::AddressConflict => R::AddressConflict,
+            Reason::GatewayLost => R::GatewayLost,
+            Reason::RouteInstallFailed => R::RouteInstallFailed,
+            Reason::ProbeFailed
+            | Reason::Degraded
+            | Reason::ProbesRecovered
+            | Reason::CarrierRestored
+            | Reason::Startup => return None,
+        })
+    }
 }
 
 impl From<State> for crate::doc::HealthState {

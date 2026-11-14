@@ -135,7 +135,13 @@ fn only_the_finding_waits_for_the_grace() {
     assert!(t.inputs()[0].derived.is_none(), "the refusal withdraws at once");
     let (events, changed) = t.observe(&c, now, &BTreeSet::new());
     assert!(!changed && t.findings.is_empty());
-    assert_eq!(t.published("wg0").unwrap().derivation, "pending");
+    assert_eq!(
+        (
+            t.published("wg0").unwrap().derivation,
+            t.published("wg0").unwrap().finding
+        ),
+        ("not_derived", None)
+    );
     assert_eq!(events.len(), 1);
     assert_eq!(t.next_wake(), Some(now + GRACE));
     let (events, changed) = t.observe(&c, now + GRACE, &BTreeSet::new());

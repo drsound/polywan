@@ -368,8 +368,7 @@ pub struct Published {
     /// While `in_use`: the interface and the prefixes copied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub prefixes: Vec<String>,
+    pub prefixes: crate::doc::BoundedList<String, { crate::status::bound::PREFIXES }>,
     /// While `not_used`: the codes of the findings that say why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<Code>,
@@ -523,7 +522,7 @@ pub fn outcome(system: &System, f: Family, d: &FamilyDefault, kill_switch: bool)
     let published = Published {
         state,
         interface: used.then_some(who),
-        prefixes: if used { prefixes } else { Vec::new() },
+        prefixes: if used { prefixes } else { Vec::new() }.into_iter().collect(),
         findings,
     };
     Outcome {
@@ -648,7 +647,7 @@ fn event_message(f: Family, p: &Published) -> String {
         VpnDefaultState::InUse => format!(
             "{fam} VPN default in use through {} ({})",
             p.interface.as_deref().unwrap_or_default(),
-            p.prefixes.join(", ")
+            p.prefixes.entries().join(", ")
         ),
         VpnDefaultState::None => format!("{fam} VPN default: none"),
         VpnDefaultState::NotUsed => format!(

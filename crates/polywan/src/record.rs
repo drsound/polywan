@@ -25,7 +25,7 @@ use crate::doc::{Code, Finding, Object, ObjectKind, Severity};
 use crate::events::{EventBody, NewEvent, rfc3339};
 use crate::localnet::Local;
 use crate::model::{Family, UplinkId};
-use crate::status::{BLOCKED_SHOWN, BlockedStatus, KillSwitchStatus};
+use crate::status::{BlockedStatus, KillSwitchStatus};
 
 /// How long a destination stays in the record after its last packet,
 /// whatever the kernel's sets hold (FR-KS-12's findings clear after it).
@@ -799,10 +799,8 @@ impl Tracker {
             .collect();
         let mut blocked: Vec<(&Key, &Entry)> = self.record.entries().collect();
         blocked.sort_by(|a, b| b.1.last.cmp(&a.1.last).then_with(|| a.0.cmp(b.0)));
-        let omitted = blocked.len().saturating_sub(BLOCKED_SHOWN);
         let blocked = blocked
             .into_iter()
-            .take(BLOCKED_SHOWN)
             .map(|(k, e)| {
                 let report = self.reports.get(k);
                 BlockedStatus {
@@ -827,7 +825,6 @@ impl Tracker {
             state: "on",
             stages,
             blocked,
-            blocked_omitted: omitted,
             not_recorded,
             local_networks: Vec::new(),
             bootstrap: Vec::new(),

@@ -148,7 +148,7 @@ fn attached(s: &serde_json::Value, key: &str) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter(|g| g["key"] == key)
-        .flat_map(|g| g["attached"].as_array().cloned().unwrap_or_default())
+        .flat_map(|g| g["attached"]["entries"].as_array().cloned().unwrap_or_default())
         .filter_map(|a| a["cgroup"].as_str().map(str::to_owned))
         .collect()
 }
@@ -554,7 +554,7 @@ fn as88_31_group_numbers() -> Result<()> {
 
 /// The `attachment` the status shows for the registered service `unit`.
 fn service_attachment(s: &serde_json::Value, unit: &str) -> Option<String> {
-    s["groups"]["services"]
+    s["groups"]["services"]["entries"]
         .as_array()?
         .iter()
         .find(|v| v["unit"] == unit)
@@ -691,7 +691,7 @@ fn unit_policy_with(name: &str, unit: &str, uplink: &str, fallback: &str) -> Str
 
 /// The `handshake` the status shows for the registered service `unit`.
 fn service_handshake(s: &serde_json::Value, unit: &str) -> Option<String> {
-    s["groups"]["services"]
+    s["groups"]["services"]["entries"]
         .as_array()?
         .iter()
         .find(|v| v["unit"] == unit)
@@ -1362,7 +1362,7 @@ fn as90_attach_pid_within_the_callers_own_manager() -> Result<()> {
         .as_array()
         .into_iter()
         .flatten()
-        .flat_map(|g| g["attached"].as_array().cloned().unwrap_or_default())
+        .flat_map(|g| g["attached"]["entries"].as_array().cloned().unwrap_or_default())
         .any(|a| a["cgroup"] == scope.as_str() && a["in_place"] == true);
     assert!(in_place, "attached in place: {}", s["groups"]);
     refused(
@@ -1960,7 +1960,7 @@ fn as91_moved_scopes_are_followed() -> Result<()> {
     c.args(["-c", &mv("app-u-$$.scope")]);
     let unrelated = Running(c.spawn()?);
     let unmatched = |s: &serde_json::Value, part: &str| {
-        s["groups"]["unmatched_scopes"].as_array().is_some_and(|a| {
+        s["groups"]["unmatched_scopes"]["entries"].as_array().is_some_and(|a| {
             a.iter()
                 .any(|u| u["scope"].as_str().is_some_and(|x| x.contains(part)) && u["uid"] == uid)
         })
@@ -1974,7 +1974,7 @@ fn as91_moved_scopes_are_followed() -> Result<()> {
     .with_context(|| log_tail(f))?;
     let s = f.status()?;
     anyhow::ensure!(
-        s["groups"]["launches_not_followed"]
+        s["groups"]["launches_not_followed"]["entries"]
             .as_array()
             .is_some_and(Vec::is_empty),
         "an unproven chain is never a launch's: {}",
@@ -2058,11 +2058,14 @@ fn as91_a_launch_whose_record_cannot_be_written_is_acknowledged() -> Result<()> 
             "the user's launch listed as not followable",
             Duration::from_secs(10),
             |s| {
-                s["groups"]["launches_not_followable"].as_array().is_some_and(|a| {
-                    a.iter().any(|n| {
-                        n["launch"] == scope.as_str() && n["reason"] == "unrecorded" && n["group"] == "launcher:web"
+                s["groups"]["launches_not_followable"]["entries"]
+                    .as_array()
+                    .is_some_and(|a| {
+                        a.iter().any(|n| {
+                            n["launch"] == scope.as_str() && n["reason"] == "unrecorded" && n["group"] == "launcher:web"
+                        })
                     })
-                }) && has_finding(s, "launch_not_followable")
+                    && has_finding(s, "launch_not_followable")
             },
         )
         .with_context(|| log_tail(f))?;

@@ -329,12 +329,14 @@ Status and event requests are served from snapshots and never wait for the routi
       "uplink": "fiber",
       "family": "ipv4",
       "state": "up",
-      "ready": true,
       "reason": "probes_recovered",
       "since": "2026-10-06T07:02:11.408Z",
+      "ready": true,
+      "readiness_reason": null,
+      "active": true,
       "source": "203.0.113.10",
       "gateway": "203.0.113.1",
-      "addresses": ["203.0.113.10"],
+      "addresses": { "entries": ["203.0.113.10"], "omitted": 0 },
       "statistics": { "samples": 48, "loss": 0.0, "rtt_seconds": 0.0081, "jitter_seconds": 0.0004 },
       "probing": {
         "role": "in_use",
@@ -346,7 +348,9 @@ Status and event requests are served from snapshots and never wait for the routi
         "failed_rounds": 0,
         "passed_rounds": 12,
         "suspected": false
-      }
+      },
+      "violated": [],
+      "udp_recovery": null
     }
   ],
   "active_sets": { "ipv4": ["fiber"], "ipv6": [] },
@@ -388,17 +392,22 @@ Status and event requests are served from snapshots and never wait for the routi
       "selector": "0xca6c/0x00ffffff",
       "table": 51820,
       "families": {
-        "ipv4": { "coverage": "whole_family", "default_route": "present" }
+        "ipv4": {
+          "coverage": "whole_family",
+          "default_route": "present",
+          "rejecting": { "entries": [], "omitted": 0 }
+        }
       }
     }
   ],
   "vpn_default": {
-    "ipv4": { "state": "none" }
+    "ipv4": { "state": "none", "prefixes": { "entries": [], "omitted": 0 } }
   },
   "kill_switch": {
     "state": "on",
     "stages": { "final": 0, "forward": 12, "output": 3 },
-    "blocked": [
+    "blocked": {
+      "entries": [
       {
         "address": "192.0.2.7",
         "port": 1194,
@@ -411,19 +420,22 @@ Status and event requests are served from snapshots and never wait for the routi
         "last": "2026-10-06T10:01:42Z",
         "report": "undeclared_vpn"
       }
-    ],
-    "blocked_omitted": 0,
+      ],
+      "omitted": 0
+    },
     "not_recorded": { "forward": 12, "output": 0 },
     "local_networks": [
       {
         "uplink": "wana",
         "families": {
           "ipv4": {
-            "allowed": [],
-            "excluded": [{ "prefix": "203.0.113.0/24", "reason": "public" }],
-            "excluded_omitted": 0
+            "allowed": { "entries": [], "omitted": 0 },
+            "excluded": { "entries": [{ "prefix": "203.0.113.0/24", "reason": "public" }], "omitted": 0 }
           },
-          "ipv6": { "allowed": ["fe80::/10"], "excluded": [], "excluded_omitted": 0 }
+          "ipv6": {
+            "allowed": { "entries": ["fe80::/10"], "omitted": 0 },
+            "excluded": { "entries": [], "omitted": 0 }
+          }
         }
       }
     ],
@@ -440,7 +452,7 @@ Status and event requests are served from snapshots and never wait for the routi
   "offload": {
     "state": "active",
     "reason": null,
-    "reasons": [],
+    "reasons": { "entries": [], "omitted": 0 },
     "retirements": {
       "by_cause": { "startup": 1, "foreign_routing": 6, "neighbour": 2 },
       "last": { "cause": "foreign_routing", "at": "2026-10-06T09:58:03Z", "succeeded": true },
@@ -483,25 +495,31 @@ Status and event requests are served from snapshots and never wait for the routi
         "key": "unit:backup.service",
         "number": 1,
         "unit": "backup.service",
-        "attached": [
-          {
-            "cgroup": "/system.slice/backup.service",
-            "unit": "backup.service",
-            "in_place": false,
-            "coverage_unknown": false,
-            "since": "2026-10-06T07:00:02.415Z"
-          }
-        ],
-        "pending": [],
-        "failed": []
+        "attached": {
+          "entries": [
+            {
+              "cgroup": "/system.slice/backup.service",
+              "unit": "backup.service",
+              "in_place": false,
+              "coverage_unknown": false,
+              "since": "2026-10-06T07:00:02.415Z"
+            }
+          ],
+          "omitted": 0
+        },
+        "pending": { "entries": [], "omitted": 0 },
+        "failed": { "entries": [], "omitted": 0 }
       }
     ],
-    "services": [
-      { "unit": "backup.service", "group": "unit:backup.service", "handshake": "effective", "attachment": "attached" }
-    ],
-    "launches_not_followed": [],
-    "launches_not_followable": [],
-    "unmatched_scopes": []
+    "services": {
+      "entries": [
+        { "unit": "backup.service", "group": "unit:backup.service", "handshake": "effective", "attachment": "attached" }
+      ],
+      "omitted": 0
+    },
+    "launches_not_followed": { "entries": [], "omitted": 0 },
+    "launches_not_followable": { "entries": [], "omitted": 0 },
+    "unmatched_scopes": { "entries": [], "omitted": 0 }
   }
 }
 ```

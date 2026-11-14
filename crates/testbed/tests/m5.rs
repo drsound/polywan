@@ -353,7 +353,8 @@ fn as64_wireguard_refusals_name_their_remedy() -> Result<()> {
     // A blackhole /24 beside the tunnel's default is accepted and listed.
     r.ip(&format!("route add blackhole 10.95.0.0/24 table {TABLE}"))?;
     f.wait_status(&t, "the rejecting prefix listed", Duration::from_secs(2), |s| {
-        overlay(s)["derivation"] == "derived" && overlay(s)["families"]["ipv4"]["rejecting"][0] == "10.95.0.0/24"
+        overlay(s)["derivation"] == "derived"
+            && overlay(s)["families"]["ipv4"]["rejecting"]["entries"][0] == "10.95.0.0/24"
     })?;
     assert!(
         finding(&f.status()?, Code::OverlayNotDerived).is_none(),
@@ -529,7 +530,10 @@ fn as69_the_kill_switch_waits_for_the_transport_then_the_tunnel() -> Result<()> 
 
 /// The kill switch's blocked destinations in the status.
 fn blocked(s: &serde_json::Value) -> Vec<serde_json::Value> {
-    s["kill_switch"]["blocked"].as_array().cloned().unwrap_or_default()
+    s["kill_switch"]["blocked"]["entries"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// A blocked destination of the status as `ADDRESS:PORT/PROTOCOL`.
@@ -828,7 +832,7 @@ fn tailscale_under_the_kill_switch(port: u16) -> Result<()> {
             "== tailscaled\n{}\n== status\n{}",
             dials(),
             f.status()
-                .map(|s| format!("{}\n{}", s["overlays"], s["kill_switch"]["blocked"]))
+                .map(|s| format!("{}\n{}", s["overlays"], s["kill_switch"]["blocked"]["entries"]))
                 .unwrap_or_default()
         ) + &format!(
             "\n== links\n{}\n== rules\n{}\n== record\n{}",
@@ -1216,22 +1220,29 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
     f.start(&t)?;
     f.wait_installed(&t)?;
     f.wait_status(&t, "the local networks", Duration::from_secs(5), |s| {
-        lists(&local_of(s, "a", Family::V4)["allowed"], "10.71.0.0/24", None)
-            && lists(&local_of(s, "a", Family::V6)["allowed"], "fd71::/64", None)
+        lists(
+            &local_of(s, "a", Family::V4)["allowed"]["entries"],
+            "10.71.0.0/24",
+            None,
+        ) && lists(&local_of(s, "a", Family::V6)["allowed"]["entries"], "fd71::/64", None)
     })?;
     let s = f.status()?;
     assert!(
         lists(
-            &local_of(&s, "a", Family::V4)["excluded"],
+            &local_of(&s, "a", Family::V4)["excluded"]["entries"],
             "192.0.2.0/24",
             Some("public")
         ),
         "{s}"
     );
-    assert!(lists(&local_of(&s, "a", Family::V6)["allowed"], "fe80::/10", None));
+    assert!(lists(
+        &local_of(&s, "a", Family::V6)["allowed"]["entries"],
+        "fe80::/10",
+        None
+    ));
     assert!(
         lists(
-            &local_of(&s, "a", Family::V6)["excluded"],
+            &local_of(&s, "a", Family::V6)["excluded"]["entries"],
             "2001:db8:a:ffff::/64",
             Some("public")
         ),
@@ -1287,7 +1298,7 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
     assert!(
         blocked(&s).iter().all(|b| b["report"] != "undeclared_vpn"),
         "{}",
-        s["kill_switch"]["blocked"]
+        s["kill_switch"]["blocked"]["entries"]
     );
     t.router().ip("route del 0.0.0.0/2 dev wana")?;
     t.router().ip("route del 8.8.8.0/24 dev wana")?;
@@ -1297,10 +1308,14 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
         .ip(&format!("route add 10.71.0.128/25 dev wg0 table {TABLE}"))?;
     f.wait_status(&t, "wg0's prefix cut out", Duration::from_secs(10), |s| {
         lists(
-            &local_of(s, "a", Family::V4)["excluded"],
+            &local_of(s, "a", Family::V4)["excluded"]["entries"],
             "10.71.0.128/25",
             Some("overlay_routes"),
-        ) && lists(&local_of(s, "a", Family::V4)["allowed"], "10.71.0.0/25", None)
+        ) && lists(
+            &local_of(s, "a", Family::V4)["allowed"]["entries"],
+            "10.71.0.0/25",
+            None,
+        )
     })?;
     // The kernel's set follows in its own transaction.
     t.wait_for("the set without the /25", Duration::from_secs(5), || {
@@ -1338,7 +1353,7 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
         let s = f.status().unwrap_or_default();
         format!(
             "blocked: {}\nfindings: {}\nkernel:\n{}\nlog tail:\n{}",
-            s["kill_switch"]["blocked"],
+            s["kill_switch"]["blocked"]["entries"],
             s["findings"]["entries"],
             t.router()
                 .sh("nft list chain inet polywan ks_output; nft list sets inet | grep -v '^ *ofl_' | grep -A12 'set rejected_'; ip route get 10.71.0.200 oif wana")
@@ -1365,10 +1380,13 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
     })?;
     std::fs::write(&faults, "")?;
     f.wait_status(&t, "retried", Duration::from_secs(30), |s| {
-        lists(&local_of(s, "a", Family::V4)["allowed"], "10.72.0.0/24", None)
-            && !s["status"]["reasons"]
-                .as_array()
-                .is_some_and(|r| r.iter().any(|x| x == "apply_failed"))
+        lists(
+            &local_of(s, "a", Family::V4)["allowed"]["entries"],
+            "10.72.0.0/24",
+            None,
+        ) && !s["status"]["reasons"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|x| x == "apply_failed"))
     })?;
     // The key off: the private host is blocked, and said so.
     f.write_config(&config(false))?;
@@ -2021,7 +2039,7 @@ fn as69_tailscale_beside_wireguard_resolves_its_control_server_through_it() -> R
                 std::fs::read_to_string(&dns.log).unwrap_or_default(),
                 tailscaled_dials(&ts.daemon.log),
                 f.status()
-                    .map(|s| s["kill_switch"]["blocked"].to_string())
+                    .map(|s| s["kill_switch"]["blocked"]["entries"].to_string())
                     .unwrap_or_default(),
                 t.router()
                     .sh("ip rule; ip -br addr show dev tailscale0; ip route show table 52")
@@ -2533,7 +2551,7 @@ fn as65_an_openvpn_full_tunnel_is_the_vpn_default(fam: Family) -> Result<()> {
     let s = f.status()?;
     let v = vpn_default(&s, fam);
     assert_eq!(v["interface"], "vpn0");
-    let prefixes: BTreeSet<String> = v["prefixes"]
+    let prefixes: BTreeSet<String> = v["prefixes"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -3932,7 +3950,7 @@ fn as97_on_link_shapes_and_their_changes() -> Result<()> {
     let mut egress = t.capture_uplinks()?;
     let allowed = |fam: Family, prefix: &str| -> Result<bool> {
         let s = f.status()?;
-        Ok(lists(&local_of(&s, "a", fam)["allowed"], prefix, None))
+        Ok(lists(&local_of(&s, "a", fam)["allowed"]["entries"], prefix, None))
     };
     // The status, then the kernel's set in its own transaction.
     let wait_allowed = |fam: Family, prefix: &str, yes: bool, within: Duration| {
@@ -4061,7 +4079,7 @@ fn as97_discovery_and_broadcasts_with_the_key_on_and_off() -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     f.wait_status(&t, "the local network", Duration::from_secs(5), |s| {
-        lists(&local_of(s, "a", fam)["allowed"], "10.71.0.0/24", None)
+        lists(&local_of(s, "a", fam)["allowed"]["entries"], "10.71.0.0/24", None)
     })?;
     let targets = [
         ("224.0.0.251", 5353),
@@ -4135,7 +4153,7 @@ fn as97_a_local_session_survives_restarts_with_keep() -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     f.wait_status(&t, "the local network", Duration::from_secs(5), |s| {
-        lists(&local_of(s, "a", fam)["allowed"], "10.71.0.0/24", None)
+        lists(&local_of(s, "a", fam)["allowed"]["entries"], "10.71.0.0/24", None)
     })?;
     let session = t.start_flow(Node::Router, "10.71.0.1".parse()?, Duration::from_millis(100))?;
     for _ in ["restart", "upgrade"] {
@@ -4188,7 +4206,11 @@ fn as97_a_ppp_peer_is_an_on_link_prefix() -> Result<()> {
     f.wait_installed(&t)?;
     wait_members(&t, fam, &["ppp0", "wana", "wanb"], Duration::from_secs(30))?;
     f.wait_status(&t, "the peer left out", Duration::from_secs(5), |s| {
-        lists(&local_of(s, "c", fam)["excluded"], "203.0.113.1/32", Some("public"))
+        lists(
+            &local_of(s, "c", fam)["excluded"]["entries"],
+            "203.0.113.1/32",
+            Some("public"),
+        )
     })?;
     assert_eq!(router_tcp(&t, "203.0.113.1:8080")?, Outcome::Refused);
     f.wait_status(&t, "local_network_not_covered", Duration::from_secs(25), |s| {
@@ -4198,7 +4220,7 @@ fn as97_a_ppp_peer_is_an_on_link_prefix() -> Result<()> {
     assert!(
         blocked(&s).iter().all(|b| b["report"] != "undeclared_vpn"),
         "{}",
-        s["kill_switch"]["blocked"]
+        s["kill_switch"]["blocked"]["entries"]
     );
     Ok(())
 }
@@ -4283,14 +4305,14 @@ fn as97_an_absent_overlay_keeps_its_cut() -> Result<()> {
     t.router().ip("route add 10.20.0.0/24 dev wg0")?;
     let cut = |s: &serde_json::Value| {
         lists(
-            &local_of(s, "a", fam)["excluded"],
+            &local_of(s, "a", fam)["excluded"]["entries"],
             "10.20.0.0/24",
             Some("overlay_routes"),
         )
     };
     let wait_cut = |f: &polywan::Polywan, what: &str| {
         f.wait_status(&t, what, Duration::from_secs(10), |s| {
-            cut(s) && !lists(&local_of(s, "a", fam)["allowed"], "10.20.0.0/24", None)
+            cut(s) && !lists(&local_of(s, "a", fam)["allowed"]["entries"], "10.20.0.0/24", None)
         })
     };
     // Present: wg0's route; the hostile on-link prefix beside it.

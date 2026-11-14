@@ -134,7 +134,7 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
         "polywan_path_up",
         "gauge",
         "1 while the path's health is up.",
-        per_path(&|p| Some(flag(p.state == "up"))),
+        per_path(&|p| Some(flag(p.state == crate::doc::HealthState::Up))),
     );
     family(
         "polywan_path_ready",
@@ -319,7 +319,7 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
             .groups
             .groups
             .iter()
-            .map(|g| (format!("group=\"{}\"", label(&g.key)), g.attached.len().to_string()))
+            .map(|g| (format!("group=\"{}\"", label(&g.key)), g.attached.total().to_string()))
             .collect(),
     );
     family(
@@ -481,18 +481,22 @@ mod tests {
     use crate::status::{IdentityStatus, PathStatus, Statistics, UplinkStatus};
 
     fn status() -> Status {
-        let path = |uplink: &str, state: &'static str, rtt: Option<f64>| PathStatus {
+        let path = |uplink: &str, state: crate::doc::HealthState, rtt: Option<f64>| PathStatus {
             uplink: uplink.into(),
             family: "ipv4",
             state,
-            ready: true,
-            reason: "probe",
+            reason: crate::doc::TransitionReason::ProbesRecovered,
             since: String::new(),
+            ready: true,
+            readiness_reason: None,
+            active: false,
+            violated: Vec::new(),
+            udp_recovery: None,
             source: None,
             gateway: None,
             gateway_origin: None,
             retained_beside: None,
-            addresses: Vec::new(),
+            addresses: Default::default(),
             statistics: Statistics {
                 samples: 4,
                 loss: Some(0.25),
@@ -553,13 +557,17 @@ mod tests {
                     offload: None,
                 },
             ],
-            paths: vec![path("a", "down", None), path("b\"x", "up", Some(0.02))],
+            paths: vec![
+                path("a", crate::doc::HealthState::Down, None),
+                path("b\"x", crate::doc::HealthState::Up, Some(0.02)),
+            ],
             active_sets: [("ipv4", vec!["b\"x".to_owned()])].into_iter().collect(),
             overlays: vec![crate::status::OverlayStatus {
                 interface: "wg0".into(),
                 kind: Some("wireguard"),
                 id: 3,
                 derivation: "derived",
+                finding: None,
                 reason: None,
                 selector: Some("0xca6c/0x00ffffff".into()),
                 table: Some(51820),
@@ -568,7 +576,7 @@ mod tests {
                     crate::status::OverlayFamily {
                         coverage: "partial",
                         default_route: "never_present",
-                        rejecting: Vec::new(),
+                        rejecting: Default::default(),
                     },
                 )]
                 .into_iter()
@@ -580,7 +588,7 @@ mod tests {
                 crate::vpn::Published {
                     state: crate::doc::VpnDefaultState::InUse,
                     interface: Some("tun0".into()),
-                    prefixes: vec!["default".into()],
+                    prefixes: ["default".to_owned()].into_iter().collect(),
                     findings: Vec::new(),
                 },
             )]
@@ -591,15 +599,17 @@ mod tests {
                     key: "unit:backup.service".into(),
                     number: 1,
                     unit: Some(Some("backup.service".into())),
-                    attached: vec![crate::status::AttachedCgroup {
+                    attached: [crate::status::AttachedCgroup {
                         cgroup: "/system.slice/backup.service".into(),
                         unit: Some("backup.service".into()),
                         in_place: false,
                         coverage_unknown: false,
                         since: String::new(),
-                    }],
-                    pending: Vec::new(),
-                    failed: Vec::new(),
+                    }]
+                    .into_iter()
+                    .collect(),
+                    pending: Default::default(),
+                    failed: Default::default(),
                 }],
                 ..crate::status::GroupsStatus::default()
             },

@@ -49,7 +49,7 @@ pub fn published(rt: &Runtime, cfg: &Resolved, applied: Option<&crate::nft::Flow
         section: OffloadStatus {
             state: shown.as_str(),
             reason: inactive.as_ref().map(Inactive::code),
-            reasons: reasons.clone(),
+            reasons: reasons.iter().cloned().collect(),
             retirements: retirements(rt),
             evidence: evidence(rt, applied),
             flowtable: flowtable(rt, applied),

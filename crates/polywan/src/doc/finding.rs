@@ -51,9 +51,15 @@ impl Object {
         Object::new(ObjectKind::Group, key)
     }
 
-    /// A registered service, by its unit's name.
+    /// A service of the system manager, `system/NAME` (FR-API-7: a
+    /// service's name carries its manager).
     pub fn service(unit: &str) -> Object {
-        Object::new(ObjectKind::Service, unit)
+        Object::new(ObjectKind::Service, &format!("system/{unit}"))
+    }
+
+    /// A scope of user `uid`'s manager, `UID/NAME`.
+    pub fn scope(uid: u32, unit: &str) -> Object {
+        Object::new(ObjectKind::Scope, &format!("{uid}/{unit}"))
     }
 
     /// A path, `UPLINK/FAMILY`, with its uplink and family.

@@ -94,7 +94,7 @@ impl Reason {
     /// The reason's word in the status.
     pub fn code(&self) -> &'static str {
         match self {
-            Reason::Disabled => "disabled",
+            Reason::Disabled => "opt_out",
             Reason::Absent => "absent",
             Reason::Unsupported(_) => "unsupported_device",
             Reason::PppUnidentified => "ppp_unidentified",

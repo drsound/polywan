@@ -102,6 +102,11 @@ struct PathRuntime {
     window: quality::Window,
     stats: quality::Stats,
     violating: bool,
+    /// The gates the last completed round violated, when it passed
+    /// reachability (FR-PROBE-5).
+    violated: Vec<status::QualityGate>,
+    /// UDP recovery's last evaluation of the path (FR-API-6).
+    recovery_last: Option<status::PathRecovery>,
     /// Since when an automatic IPv6 gateway is awaited on a usable link,
     /// and whether the FR-SYS-3 warning was given.
     gateway_wait: Option<(Instant, bool)>,
@@ -141,6 +146,8 @@ impl PathRuntime {
             window: quality::Window::default(),
             stats: quality::Stats::default(),
             violating: false,
+            violated: Vec::new(),
+            recovery_last: None,
             gateway_wait: None,
             failing_since: machine.failing().then(Instant::now),
             hold: None,
@@ -5413,6 +5420,11 @@ impl Daemon {
                 debug!(uplink = r.path.uplink.get(), family = %r.path.family, passed = r.passed, reachable = r.reachable, loss = ?p.stats.loss, rtt = ?p.stats.rtt, jitter = ?p.stats.jitter, "probe round");
                 p.last_round = Some(r.ended);
                 p.last_passed = Some(round == Round::Passed);
+                p.violated = if round == Round::Degraded {
+                    violations.iter().map(status::QualityGate::from).collect()
+                } else {
+                    Vec::new()
+                };
                 if round == Round::Passed {
                     // FR-MAIL-3, FR-MAIL-5: the first passed round of the
                     // run; an outage's end.
@@ -6441,6 +6453,21 @@ impl Daemon {
                 )
                 .path(&r.uplink, key.family),
             );
+            // FR-API-6: the last evaluation; the candidates without
+            // provenance as a complete one counted them.
+            if let Some(p) = self.paths.get_mut(key) {
+                let without_provenance = if complete {
+                    done.unlabelled
+                } else {
+                    p.recovery_last.as_ref().map_or(0, |l| l.without_provenance)
+                };
+                p.recovery_last = Some(status::PathRecovery {
+                    at: events::rfc3339(std::time::SystemTime::now()),
+                    counts: c.clone(),
+                    without_provenance,
+                });
+                self.status_dirty = true;
+            }
             // A cancelled evaluation judged inputs that changed: what it
             // did is counted above, the next one judges again (PK10-R8).
             let Some(f) = self.recovery.failed.get_mut(key).filter(|_| !cancelled) else {
@@ -7198,6 +7225,7 @@ impl Daemon {
         }
         let kill_switch = self.kill_switch_status();
         let udp_recovery = self.recovery_status();
+        let udp_in_effect = udp_recovery.state == "active";
         let features = status::features(&findings, |feature| match feature {
             Feature::Offload => offload.section.state == "inactive",
             Feature::UdpRecovery => udp_recovery.state == "inactive",
@@ -7288,10 +7316,14 @@ impl Daemon {
                     Some(status::PathStatus {
                         uplink: u.name.clone(),
                         family: k.family.key(),
-                        state: state_name(p.machine.state()),
-                        ready: p.machine.is_ready(),
-                        reason: p.machine.reason().as_str(),
+                        state: p.machine.state().into(),
+                        reason: p.machine.reason().into(),
                         since: since(p.since_ms),
+                        ready: p.machine.is_ready(),
+                        readiness_reason: (!p.machine.is_ready())
+                            .then(|| p.machine.reason().readiness())
+                            .flatten(),
+                        active: self.active.get(&k.family).is_some_and(|set| set.contains(&k.uplink)),
                         source: ready.map(|r| r.source),
                         gateway: ready.and_then(|r| r.gateway),
                         gateway_origin: ready.and_then(|r| r.gateway).map(|_| {
@@ -7331,6 +7363,8 @@ impl Daemon {
                                 suspected: in_use && suspected(&p.machine),
                             }
                         },
+                        violated: p.violated.clone(),
+                        udp_recovery: p.recovery_last.clone().filter(|_| udp_in_effect),
                     })
                 })
                 .collect(),
@@ -7393,6 +7427,7 @@ impl Daemon {
                     kind: o.outcome.kind().map(crate::overlay::Kind::as_str),
                     id: o.id.get(),
                     derivation: p.derivation,
+                    finding: p.finding,
                     reason: p.reason,
                     selector: p.selector.clone(),
                     table: p.table,
@@ -7877,8 +7912,12 @@ impl Daemon {
             st.tailscale = Some(status::TailscaleStatus {
                 rejected: self.ks.overlay_rejections(&overlay, None).0,
                 overlay,
-                state: state.backend.clone(),
-                health: state.health.clone(),
+                state: crate::doc::Bounded::new(crate::doc::printable(&state.backend, usize::MAX)),
+                health: state
+                    .health
+                    .iter()
+                    .map(|h| crate::doc::Bounded::new(crate::doc::printable(h, usize::MAX)))
+                    .collect(),
             });
         }
         st

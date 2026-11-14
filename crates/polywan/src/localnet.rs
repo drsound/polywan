@@ -32,7 +32,7 @@ const PRIVATE: [&str; 6] = [
 ];
 
 /// The on-link prefixes left out that the status and `check-config` list.
-const EXCLUDED_SHOWN: usize = 64;
+const EXCLUDED_SHOWN: usize = crate::status::bound::EXCLUDED;
 
 /// The link-local range, local on every uplink.
 const LINK_LOCAL: &str = "fe80::/10";
@@ -475,11 +475,9 @@ pub fn status(
                         f.key(),
                         LocalFamilyStatus {
                             allowed: l.allowed.iter().map(ToString::to_string).collect(),
-                            excluded_omitted: l.excluded.len().saturating_sub(EXCLUDED_SHOWN),
                             excluded: l
                                 .excluded
                                 .iter()
-                                .take(EXCLUDED_SHOWN)
                                 .map(|(n, why)| ExcludedPrefix {
                                     prefix: n.to_string(),
                                     reason: why.reason(),

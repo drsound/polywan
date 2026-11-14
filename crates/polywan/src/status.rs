@@ -11,6 +11,45 @@ use serde::Serialize;
 use crate::config::BindingKind;
 use crate::doc::{Bounded, BoundedList, Finding};
 
+/// The bounds of the status's lists whose length depends on the running
+/// system rather than on the configuration (FR-API-6), and of its free
+/// texts.
+pub mod bound {
+    /// Active findings.
+    pub const FINDINGS: usize = 256;
+    /// Groups of ended degraded findings.
+    pub const INCIDENTS: usize = 32;
+    /// Control groups attached to one group.
+    pub const ATTACHED: usize = 256;
+    /// Pending, and failed, attachments of one group.
+    pub const PENDING: usize = 64;
+    /// Registered services.
+    pub const SERVICES: usize = 256;
+    /// Each list of the launches and scopes followed (FR-GRP-5).
+    pub const FOLLOWING: usize = 64;
+    /// Offload's reasons.
+    pub const OFFLOAD_REASONS: usize = 64;
+    /// A path's local addresses.
+    pub const ADDRESSES: usize = 32;
+    /// Prefixes: an overlay's rejecting routes, the VPN default's copies,
+    /// an uplink's local networks.
+    pub const PREFIXES: usize = 64;
+    /// Destinations the kill switch blocked (the most recent kept).
+    pub const BLOCKED: usize = 64;
+    /// On-link prefixes the local-network exception left out.
+    pub const EXCLUDED: usize = 64;
+    /// tailscaled's health messages.
+    pub const HEALTH: usize = 8;
+    /// A free text: a control group's path, a unit's name.
+    pub const TEXT: usize = 1024;
+}
+
+/// A free text of the status (a control group, a scope): printable, and
+/// cut with an indication beyond [`bound::TEXT`] bytes.
+pub fn text(s: &str) -> Bounded<{ bound::TEXT }> {
+    Bounded::new(crate::doc::printable(s, usize::MAX))
+}
+
 /// The status document's sections, in FR-API-6's order.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -245,11 +284,8 @@ pub fn features(findings: &[Finding], off: impl Fn(crate::doc::Feature) -> bool)
     out
 }
 
-/// At most this many active findings are listed.
-pub const FINDINGS_SHOWN: usize = 256;
-
 /// At most this many groups of ended degraded findings are kept.
-pub const INCIDENTS_KEPT: usize = 32;
+pub const INCIDENTS_KEPT: usize = bound::INCIDENTS;
 
 /// FR-API-6's `findings`: the active findings, degraded ones first
 /// (FR-API-6's order), and the incidents.
@@ -257,7 +293,7 @@ pub const INCIDENTS_KEPT: usize = 32;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FindingsSection {
     #[serde(flatten)]
-    pub active: BoundedList<Finding, FINDINGS_SHOWN>,
+    pub active: BoundedList<Finding, { bound::FINDINGS }>,
     pub incidents: Incidents,
 }
 
@@ -421,12 +457,12 @@ pub struct GroupsStatus {
     pub availability: GroupsAvailability,
     pub groups: Vec<GroupStatus>,
     /// The registered services (FR-GRP-2).
-    pub services: Vec<ServiceStatus>,
+    pub services: BoundedList<ServiceStatus, { bound::SERVICES }>,
     /// The launches not followed and not followable, and the unmatched
     /// scopes (FR-GRP-5).
-    pub launches_not_followed: Vec<LaunchNotFollowed>,
-    pub launches_not_followable: Vec<LaunchNotFollowable>,
-    pub unmatched_scopes: Vec<UnmatchedScope>,
+    pub launches_not_followed: BoundedList<LaunchNotFollowed, { bound::FOLLOWING }>,
+    pub launches_not_followable: BoundedList<LaunchNotFollowable, { bound::FOLLOWING }>,
+    pub unmatched_scopes: BoundedList<UnmatchedScope, { bound::FOLLOWING }>,
 }
 
 /// A scope proven a launch's that PolyWAN could not attach to the
@@ -438,13 +474,14 @@ pub struct LaunchNotFollowed {
     pub group: String,
     pub uid: u32,
     /// The launch scope's control group.
-    pub launch: String,
+    pub launch: Bounded<{ bound::TEXT }>,
     /// The scope the launched program moved to.
-    pub scope: String,
+    pub scope: Bounded<{ bound::TEXT }>,
     /// The process to attach by hand (`polywan attach NAME --pid PID`).
     pub pid: u32,
+    /// The reason; the kernel's error is in the finding's detail and the
+    /// log (FR-API-2).
     pub reason: crate::doc::AttachmentFailure,
-    pub detail: String,
 }
 
 /// A launch whose moved programs are not followed now
@@ -456,7 +493,7 @@ pub struct LaunchNotFollowable {
     /// The launcher group's key.
     pub group: String,
     /// The launch scope's control group.
-    pub launch: String,
+    pub launch: Bounded<{ bound::TEXT }>,
     /// `unrecorded`, `record_missing` or `bound`.
     pub reason: &'static str,
 }
@@ -468,7 +505,7 @@ pub struct LaunchNotFollowable {
 pub struct UnmatchedScope {
     pub uid: u32,
     /// Its control group.
-    pub scope: String,
+    pub scope: Bounded<{ bound::TEXT }>,
     /// The PID its name gives (absent for a Snap scope).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -479,6 +516,7 @@ pub struct UnmatchedScope {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct GroupsAvailability {
     /// `available`, `unavailable` or `not_tested`.
+    #[cfg_attr(feature = "schema", schemars(extend("enum" = ["available", "unavailable", "not_tested"])))]
     pub state: &'static str,
     /// Why unavailable, with the remedy.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -506,15 +544,15 @@ pub struct GroupStatus {
     /// kinds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<Option<String>>,
-    pub attached: Vec<AttachedCgroup>,
-    pub pending: Vec<String>,
-    pub failed: Vec<String>,
+    pub attached: BoundedList<AttachedCgroup, { bound::ATTACHED }>,
+    pub pending: BoundedList<Bounded<{ bound::TEXT }>, { bound::PENDING }>,
+    pub failed: BoundedList<Bounded<{ bound::TEXT }>, { bound::PENDING }>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AttachedCgroup {
-    pub cgroup: String,
+    pub cgroup: Bounded<{ bound::TEXT }>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
     /// Attached while it ran: its older sockets are not marked.
@@ -532,6 +570,7 @@ pub struct ServiceStatus {
     pub group: String,
     /// `attached`, `attached_in_place`, `coverage_unknown`, `unattached`,
     /// `kept_from_starting` or `stopped`.
+    #[cfg_attr(feature = "schema", schemars(extend("enum" = ["attached", "attached_in_place", "coverage_unknown", "unattached", "kept_from_starting", "stopped"])))]
     pub attachment: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<crate::doc::UnattachedReason>,
@@ -539,6 +578,7 @@ pub struct ServiceStatus {
     /// `ignored` or `wrong_arguments`; absent until read, and for a service
     /// the system manager does not know.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("enum" = ["effective", "missing", "shadowed", "ignored", "wrong_arguments"])))]
     pub handshake: Option<&'static str>,
 }
 
@@ -601,13 +641,15 @@ pub struct PortalStatus {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct OffloadStatus {
     /// `active`, `suspended`, `inactive` or `removal_failed`.
+    #[cfg_attr(feature = "schema", schemars(extend("enum" = ["active", "suspended", "inactive", "removal_failed"])))]
     pub state: &'static str,
     /// Why inactive: the first that holds of `off`, `external_mode`,
     /// `host_mode` and `kernel`; `null` otherwise.
+    #[cfg_attr(feature = "schema", schemars(extend("enum" = ["off", "external_mode", "host_mode", "kernel", null])))]
     pub reason: Option<&'static str>,
     /// Every reason it is suspended or warned about, with since when; those
     /// of one interface are also in its row of `uplinks` or `downlinks`.
-    pub reasons: Vec<OffloadReason>,
+    pub reasons: BoundedList<OffloadReason, { bound::OFFLOAD_REASONS }>,
     pub retirements: OffloadRetirements,
     /// The evidence sets of the flowtable installed (FR-OFL-4).
     pub evidence: OffloadEvidence,
@@ -716,9 +758,10 @@ pub struct LastRetirement {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct InterfaceOffload {
     pub eligible: bool,
-    /// `disabled`, `absent`, `unsupported_device`, `ppp_unidentified`,
+    /// `opt_out`, `absent`, `unsupported_device`, `ppp_unidentified`,
     /// `ppp_not_pppoe`, `kernel_pppoe` or `kernel_tagged_vlan`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("enum" = ["opt_out", "absent", "unsupported_device", "ppp_unidentified", "ppp_not_pppoe", "kernel_pppoe", "kernel_tagged_vlan"])))]
     pub reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
@@ -748,8 +791,10 @@ pub const RECOVERY_NOTE: &str = "UDP recovery is a best-effort reselection based
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct UdpRecoveryStatus {
     /// `active` or `inactive`.
+    #[cfg_attr(feature = "schema", schemars(extend("enum" = ["active", "inactive"])))]
     pub state: &'static str,
     /// Why inactive: `off` or `host_mode`; `null` while active.
+    #[cfg_attr(feature = "schema", schemars(extend("enum" = ["off", "host_mode", null])))]
     pub reason: Option<&'static str>,
     pub note: &'static str,
     /// Per failed path, the entries refused as accelerated and retried at
@@ -771,15 +816,13 @@ pub struct RefusedStatus {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct KillSwitchStatus {
     /// `on` or `off`.
+    #[cfg_attr(feature = "schema", schemars(extend("enum" = ["on", "off"])))]
     pub state: &'static str,
     /// Per stage (`forward`, `output`, `final`), the packets it rejected or
     /// dropped since the table was last replaced (FR-KS-2).
     pub stages: BTreeMap<&'static str, u64>,
-    /// The destinations it blocked, most recent first (FR-KS-9), at most
-    /// [`BLOCKED_SHOWN`].
-    pub blocked: Vec<BlockedStatus>,
-    /// The blocked destinations left out of `blocked`.
-    pub blocked_omitted: usize,
+    /// The destinations it blocked, most recent first (FR-KS-9).
+    pub blocked: BoundedList<BlockedStatus, { bound::BLOCKED }>,
     /// Per rejecting stage (`forward`, `output`), the rejected packets not
     /// represented in the current record: the stage's counters less the
     /// record's elements' counters, of the same table, approximate (a full
@@ -814,15 +857,12 @@ pub struct KillSwitchPortal {
 pub struct TailscaleStatus {
     pub overlay: String,
     /// tailscaled's `BackendState`.
-    pub state: String,
+    pub state: Bounded<64>,
     /// Its own health messages.
-    pub health: Vec<String>,
+    pub health: BoundedList<Bounded<256>, { bound::HEALTH }>,
     /// The packets of its connections the kill switch rejected.
     pub rejected: u64,
 }
-
-/// At most this many blocked destinations are shown.
-pub const BLOCKED_SHOWN: usize = 64;
 
 /// A destination the kill switch blocked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -874,11 +914,10 @@ pub struct LocalNetworkStatus {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct LocalFamilyStatus {
     /// The local networks: allowed with the key on.
-    pub allowed: Vec<String>,
-    /// The on-link prefixes left out, at most 64 (a hostile network can
-    /// announce many), and how many more.
-    pub excluded: Vec<ExcludedPrefix>,
-    pub excluded_omitted: usize,
+    pub allowed: BoundedList<String, { bound::PREFIXES }>,
+    /// The on-link prefixes left out (a hostile network can announce
+    /// many).
+    pub excluded: BoundedList<ExcludedPrefix, { bound::EXCLUDED }>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -902,9 +941,12 @@ pub struct OverlayStatus {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub kind: Option<&'static str>,
     pub id: u8,
-    /// `derived`, `interface_absent`, `pending` or `not_derived` (with the
-    /// finding `overlay_not_derived`).
+    /// `derived`, `interface_absent` or `not_derived`.
+    #[cfg_attr(feature = "schema", schemars(extend("enum" = ["derived", "interface_absent", "not_derived"])))]
     pub derivation: &'static str,
+    /// With `not_derived`: the finding that explains why, once reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finding: Option<crate::doc::Code>,
     /// The sub-reason of a refusal (FR-API-8).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
@@ -930,8 +972,7 @@ pub struct OverlayFamily {
     pub default_route: &'static str,
     /// The prefixes of the table's reject routes, rejected at the overlay
     /// bypass when a lookup selects them.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub rejecting: Vec<String>,
+    pub rejecting: BoundedList<String, { bound::PREFIXES }>,
 }
 
 /// A selection with a number and its outcome per managed family.
@@ -1231,12 +1272,18 @@ pub struct UplinkStatus {
 pub struct PathStatus {
     pub uplink: String,
     pub family: &'static str,
-    /// `up` or `down`.
-    pub state: &'static str,
-    pub ready: bool,
-    pub reason: &'static str,
+    pub state: crate::doc::HealthState,
+    /// The reason of its last transition; while the path stays not ready,
+    /// the current cause (FR-HEALTH-4).
+    pub reason: crate::doc::TransitionReason,
     /// Since when the path is in its state (RFC 3339, UTC).
     pub since: String,
+    pub ready: bool,
+    /// Why it is not ready, following the current cause; `null` while
+    /// ready.
+    pub readiness_reason: Option<crate::doc::ReadinessReason>,
+    /// Whether it is in its family's active set.
+    pub active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<IpAddr>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1250,12 +1297,50 @@ pub struct PathStatus {
     /// route replaced the line's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retained_beside: Option<String>,
-    pub addresses: Vec<IpAddr>,
+    pub addresses: BoundedList<IpAddr, { bound::ADDRESSES }>,
     /// Of the samples of the quality window (FR-PROBE-5); `None` without
     /// the inputs a statistic needs.
     pub statistics: Statistics,
     /// Probe scheduling (FR-PROBE-4).
     pub probing: Probing,
+    /// The quality gates the last round violated when it passed
+    /// reachability (FR-PROBE-5); empty otherwise.
+    pub violated: Vec<QualityGate>,
+    /// With UDP recovery in effect: its last evaluation on this path
+    /// (FR-UDP-4, FR-UDP-5); `null` before one, and otherwise.
+    pub udp_recovery: Option<PathRecovery>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum QualityGate {
+    Loss,
+    Rtt,
+    Jitter,
+}
+
+impl From<&crate::quality::Violation> for QualityGate {
+    fn from(v: &crate::quality::Violation) -> QualityGate {
+        match v {
+            crate::quality::Violation::Loss { .. } => QualityGate::Loss,
+            crate::quality::Violation::Rtt { .. } => QualityGate::Rtt,
+            crate::quality::Violation::Jitter { .. } => QualityGate::Jitter,
+        }
+    }
+}
+
+/// A path's last UDP recovery evaluation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PathRecovery {
+    /// When it ended (RFC 3339, UTC).
+    pub at: String,
+    pub counts: crate::doc::event::RecoveryCounts,
+    /// The candidates without provenance it counted (entries created
+    /// before PolyWAN's label rules, never recovered until reset), as of
+    /// the last complete evaluation.
+    pub without_provenance: u64,
 }
 
 /// A path's probe scheduling (FR-PROBE-4, FR-API-6).

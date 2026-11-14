@@ -166,9 +166,14 @@ pub struct FamilyState {
 /// (FR-EV-1, FR-API-6).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Published {
-    /// `derived`, `interface_absent`, `pending` (not read yet, or refused
-    /// within the grace) or `not_derived`.
+    /// `derived`, `interface_absent` or `not_derived` (FR-API-6).
     pub derivation: &'static str,
+    /// With `not_derived`: the finding that explains why, once reported
+    /// (`null` while the interface is not read yet, or refused within the
+    /// grace).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finding: Option<Code>,
+    /// The refusal's sub-reason (FR-API-8).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -657,16 +662,17 @@ impl Tracker {
 
     /// The published state of a derived overlay.
     fn state_of(&self, cfg: &Resolved, o: &Overlay, reported: bool) -> Published {
-        let (derivation, reason) = match &o.outcome {
-            Outcome::Derived(..) => ("derived", None),
-            Outcome::Absent => ("interface_absent", None),
-            Outcome::Waiting => ("pending", None),
-            Outcome::Refused(_, r) if reported => ("not_derived", Some(r.reason())),
-            Outcome::Refused(_, r) => ("pending", Some(r.reason())),
+        let (derivation, finding, reason) = match &o.outcome {
+            Outcome::Derived(..) => ("derived", None, None),
+            Outcome::Absent => ("interface_absent", None, None),
+            Outcome::Waiting => ("not_derived", None, None),
+            Outcome::Refused(_, r) if reported => ("not_derived", Some(Code::OverlayNotDerived), Some(r.reason())),
+            Outcome::Refused(_, r) => ("not_derived", None, Some(r.reason())),
         };
         let d = o.outcome.derived();
         Published {
             derivation,
+            finding,
             reason,
             selector: d.map(|d| format!("{:#x}/{:#010x}", d.transport.0, d.transport.1)),
             table: d.map(|d| d.table),

@@ -67,15 +67,15 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
                     .map(|a| AttachedCgroup {
                         // A user names a slice of their manager anything (C3,
                         // L1).
-                        cgroup: shown(&a.cgroup),
+                        cgroup: crate::status::text(&a.cgroup),
                         unit: a.unit.clone(),
                         in_place: a.in_place,
                         coverage_unknown: a.coverage_unknown,
                         since: a.since.clone(),
                     })
                     .collect(),
-                pending: g.pending.clone(),
-                failed: g.failed.clone(),
+                pending: g.pending.iter().map(|c| crate::status::text(c)).collect(),
+                failed: g.failed.iter().map(|c| crate::status::text(c)).collect(),
             })
             .collect(),
         services: s
@@ -102,17 +102,13 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
         launches_not_followed: s
             .not_followed
             .iter()
-            .map(|n| {
-                let (reason, detail) = failure_of(&n.reason);
-                LaunchNotFollowed {
-                    group: n.group.to_string(),
-                    uid: n.uid,
-                    launch: shown(&n.launch),
-                    scope: shown(&n.scope),
-                    pid: n.pid,
-                    reason,
-                    detail: shown(&detail),
-                }
+            .map(|n| LaunchNotFollowed {
+                group: n.group.to_string(),
+                uid: n.uid,
+                launch: crate::status::text(&n.launch),
+                scope: crate::status::text(&n.scope),
+                pid: n.pid,
+                reason: failure_of(&n.reason).0,
             })
             .collect(),
         launches_not_followable: s
@@ -120,7 +116,7 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
             .iter()
             .map(|n| LaunchNotFollowable {
                 group: n.group.to_string(),
-                launch: shown(&n.cgroup),
+                launch: crate::status::text(&n.cgroup),
                 reason: match n.reason {
                     NotFollowableReason::Unrecorded => "unrecorded",
                     NotFollowableReason::RecordMissing => "record_missing",
@@ -133,7 +129,7 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
             .iter()
             .map(|u| UnmatchedScope {
                 uid: u.uid,
-                scope: shown(&u.scope),
+                scope: crate::status::text(&u.scope),
                 pid: u.pid,
             })
             .collect(),
@@ -481,7 +477,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
         v.extend(logged(Finding::new(
             Code::UnmatchedScope,
             Severity::Info,
-            Object::new(ObjectKind::Scope, &scope),
+            Object::scope(u.uid, &scope),
             format!(
                 "{scope} of user {} appeared within a minute of a launch of that user, and no launch explains it",
                 u.uid
@@ -812,11 +808,11 @@ mod tests {
         assert!(f.iter().all(|x| !DEGRADING.contains(&x.code())), "none degrades");
 
         let st = serde_json::to_value(status(&s)).unwrap();
-        assert_eq!(st["launches_not_followed"][0]["reason"], "group_conflict");
-        assert_eq!(st["launches_not_followed"][0]["pid"], 42);
-        assert_eq!(st["launches_not_followable"][1]["reason"], "record_missing");
-        assert_eq!(st["unmatched_scopes"][0]["pid"], 7);
-        assert!(st["unmatched_scopes"][1].get("pid").is_none());
+        assert_eq!(st["launches_not_followed"]["entries"][0]["reason"], "group_conflict");
+        assert_eq!(st["launches_not_followed"]["entries"][0]["pid"], 42);
+        assert_eq!(st["launches_not_followable"]["entries"][1]["reason"], "record_missing");
+        assert_eq!(st["unmatched_scopes"]["entries"][0]["pid"], 7);
+        assert!(st["unmatched_scopes"]["entries"][1].get("pid").is_none());
 
         // One event when the scope is first reported, none while it stays.
         let none = Snapshot::default();
@@ -837,7 +833,7 @@ mod tests {
             }],
             ..Snapshot::default()
         };
-        assert!(!status(&odd).unmatched_scopes[0].scope.contains('\u{1b}'));
+        assert!(!status(&odd).unmatched_scopes[0].scope.as_str().contains('\u{1b}'));
         assert!(
             findings(&odd, "")
                 .iter()

@@ -167,7 +167,7 @@ fn a_tunnel_default_below_the_uplinks_is_copied() {
     );
     assert_eq!(o.published.state, VpnDefaultState::InUse);
     assert_eq!(o.published.interface.as_deref(), Some("tun0"));
-    assert_eq!(o.published.prefixes, ["default"]);
+    assert_eq!(o.published.prefixes.entries(), ["default"]);
     assert_eq!(codes(&o), [Code::VpnDefaultInUse], "tun0 has its own address");
     let d = &o.detections[0];
     assert!(d.summary.contains("go through tun0's VPN (default)"), "{}", d.summary);
@@ -188,7 +188,7 @@ fn openvpn_def1_split_routes_are_copied_together_with_their_gateway() {
     // A /0 through the same tunnel too: copied together.
     routes.push(route(None, &[(TUN0, Some("10.8.0.1"))], 10));
     let (_, o) = eval(&cfg, routes);
-    assert_eq!(o.published.prefixes, ["default", "0.0.0.0/1", "128.0.0.0/1"]);
+    assert_eq!(o.published.prefixes.entries(), ["default", "0.0.0.0/1", "128.0.0.0/1"]);
     assert!(
         o.copies
             .iter()
@@ -210,7 +210,10 @@ fn ipv6_split_prefixes_up_to_7_are_candidates() {
         .remove(&Family::V6)
         .unwrap();
     let o = outcome(&s, Family::V6, &d, false);
-    assert_eq!(o.published.prefixes, ["::/3", "2000::/4", "3000::/4", "fc00::/7"]);
+    assert_eq!(
+        o.published.prefixes.entries(),
+        ["::/3", "2000::/4", "3000::/4", "fc00::/7"]
+    );
 }
 
 #[test]
@@ -287,7 +290,7 @@ fn a_tie_between_the_uplinks_alone_changes_nothing() {
     routes.push(route(Some("0.0.0.0/1"), &[(TUN0, None)], 0));
     let (d, o) = eval(&cfg, routes);
     assert!(d.refusal.is_none());
-    assert_eq!(o.published.prefixes, ["0.0.0.0/1"]);
+    assert_eq!(o.published.prefixes.entries(), ["0.0.0.0/1"]);
     assert_eq!(codes(&o), [Code::VpnDefaultInUse]);
 }
 

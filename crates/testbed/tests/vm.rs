@@ -2163,7 +2163,7 @@ fn offload_verdict(m: &Machine) -> Result<(String, Vec<String>, Vec<String>)> {
             }
         }
     }
-    let reasons = s["offload"]["reasons"]
+    let reasons = s["offload"]["reasons"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -2195,7 +2195,7 @@ fn offload_clean(m: &Machine, downlinks: &[&str], when: &str) -> Result<()> {
             let done = s["offload"]["state"] == "active"
                 && eligible("uplinks", "wana")
                 && downlinks.iter().all(|d| eligible("downlinks", d));
-            last = serde_json::json!({ "offload": s["offload"]["state"], "reasons": s["offload"]["reasons"],
+            last = serde_json::json!({ "offload": s["offload"]["state"], "reasons": s["offload"]["reasons"]["entries"],
                 "uplinks": s["uplinks"], "downlinks": s["downlinks"] });
             Ok(done.then_some(()))
         },
@@ -5093,7 +5093,7 @@ fn unit_policy(name: &str, unit: &str, fallback: &str) -> String {
 
 /// The status's entry for the registered service `unit`.
 fn service_entry(s: &serde_json::Value, unit: &str) -> serde_json::Value {
-    s["groups"]["services"]
+    s["groups"]["services"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -5356,7 +5356,8 @@ fn as89_registered_services_under_the_packaged_unit() {
             let s = guest_status(m)?;
             let al = group_entry(&s, "unit:pwt-al.service");
             ensure!(
-                al["attached"][0]["cgroup"] == "/system.slice/pwt-real.service" && al["unit"] == "pwt-real.service",
+                al["attached"]["entries"][0]["cgroup"] == "/system.slice/pwt-real.service"
+                    && al["unit"] == "pwt-real.service",
                 "the alias's group: {al}"
             );
             // The alias is an info finding of check-config and the log.
@@ -5366,7 +5367,7 @@ fn as89_registered_services_under_the_packaged_unit() {
             ensure!(
                 findings_with(&check, "unit_alias")
                     .iter()
-                    .any(|f| f["object"]["name"] == "pwt-al.service"),
+                    .any(|f| f["object"]["name"] == "system/pwt-al.service"),
                 "check-config: {check}"
             );
 
@@ -5433,11 +5434,12 @@ fn as89_registered_services_under_the_packaged_unit() {
                  systemctl enable pwt-other.service && systemctl daemon-reload",
             )?;
             let s = wait_status(m, "the alias's group on pwt-other", Duration::from_secs(30), |s| {
-                group_entry(s, "unit:pwt-al.service")["attached"][0]["cgroup"] == "/system.slice/pwt-other.service"
+                group_entry(s, "unit:pwt-al.service")["attached"]["entries"][0]["cgroup"]
+                    == "/system.slice/pwt-other.service"
                     && group_entry(s, "unit:pwt-al.service")["unit"] == "pwt-other.service"
             })?;
             ensure!(
-                group_entry(&s, "unit:pwt-al.service")["attached"]
+                group_entry(&s, "unit:pwt-al.service")["attached"]["entries"]
                     .as_array()
                     .map(Vec::len)
                     == Some(1),
@@ -5455,7 +5457,7 @@ fn as89_registered_services_under_the_packaged_unit() {
                     let check: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
                     Ok(findings_with(&check, "unknown_service")
                         .into_iter()
-                        .find(|f| f["object"]["name"] == "pwt-al.service"))
+                        .find(|f| f["object"]["name"] == "system/pwt-al.service"))
                 },
             )?;
             ensure!(
@@ -5488,7 +5490,7 @@ fn as89_registered_services_under_the_packaged_unit() {
                     .join(" | ")
             );
             let s = wait_status(m, "the loop's attachments released", Duration::from_secs(30), |s| {
-                group_entry(s, "unit:pwt-loop.service")["attached"]
+                group_entry(s, "unit:pwt-loop.service")["attached"]["entries"]
                     .as_array()
                     .is_none_or(Vec::is_empty)
             })?;
@@ -5892,7 +5894,7 @@ fn as88_full_control_group_ids_on_the_32_bit_kernel() {
             m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
             m.sh("systemctl start pwt-s.service pwt-a.service")?;
             let s = wait_status(m, "the slice attached", Duration::from_secs(120), |s| {
-                group_entry(s, "unit:pwt.slice")["attached"][0]["cgroup"] == "/pwt.slice"
+                group_entry(s, "unit:pwt.slice")["attached"]["entries"][0]["cgroup"] == "/pwt.slice"
             })?;
             wait_service(m, "pwt-a.service", "attachment", "attached")?;
             let n = group_entry(&s, "unit:pwt.slice")["number"]
@@ -5906,7 +5908,7 @@ fn as88_full_control_group_ids_on_the_32_bit_kernel() {
             let inode = m.sh(&format!("stat -c %i /sys/fs/bpf/polywan/{pin}"))?;
             m.sh("systemctl restart polywan")?;
             let s = wait_status(m, "the slice adopted", Duration::from_secs(120), |s| {
-                group_entry(s, "unit:pwt.slice")["attached"][0]["cgroup"] == "/pwt.slice"
+                group_entry(s, "unit:pwt.slice")["attached"]["entries"][0]["cgroup"] == "/pwt.slice"
             })?;
             let after = m.sh(&format!("stat -c %i /sys/fs/bpf/polywan/{pin}"))?;
             ensure!(after == inode, "the pin was replaced: inode {inode} then {after}");
@@ -5919,7 +5921,7 @@ fn as88_full_control_group_ids_on_the_32_bit_kernel() {
                 "the slice's pins after the restart: {ours:?}"
             );
             ensure!(
-                group_entry(&s, "unit:pwt.slice")["attached"][0]["coverage_unknown"] == false,
+                group_entry(&s, "unit:pwt.slice")["attached"]["entries"][0]["coverage_unknown"] == false,
                 "{}",
                 group_entry(&s, "unit:pwt.slice")
             );
@@ -6225,7 +6227,7 @@ fn wait_marks(m: &Machine, from: &str) -> Result<Vec<u64>> {
 
 /// The control groups the status shows attached to the group `key`.
 fn attached_to(s: &serde_json::Value, key: &str) -> Vec<String> {
-    group_entry(s, key)["attached"]
+    group_entry(s, key)["attached"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
@@ -6468,7 +6470,7 @@ fn as91_applications_and_following_on_desktops() {
                 // Launched while the application policy claims the scope.
                 as_user_ok(m, "alice", &firefox("polywan launch work -- firefox"))?;
                 let s = wait_status(m, "the launch not followed", Duration::from_secs(45), |s| {
-                    s["groups"]["launches_not_followed"]
+                    s["groups"]["launches_not_followed"]["entries"]
                         .as_array()
                         .into_iter()
                         .flatten()
@@ -6491,7 +6493,7 @@ fn as91_applications_and_following_on_desktops() {
                 let followed = wait_attached_to(m, "launcher:work", "/snap.firefox.firefox-")?;
                 let s = guest_status(m)?;
                 ensure!(
-                    s["groups"]["launches_not_followed"]
+                    s["groups"]["launches_not_followed"]["entries"]
                         .as_array()
                         .is_none_or(Vec::is_empty),
                     "still not followed: {}",
@@ -6620,7 +6622,7 @@ fn as91_applications_and_following_on_desktops() {
                         "polywan launch work -- pwt-wrap chromium --no-first-run --user-data-dir=/home/ftr/pwt-cr2 about:blank",
                     )?;
                     let s = wait_status(m, "the unmatched scope", Duration::from_secs(45), |s| {
-                        s["groups"]["unmatched_scopes"]
+                        s["groups"]["unmatched_scopes"]["entries"]
                             .as_array()
                             .into_iter()
                             .flatten()

@@ -122,12 +122,35 @@ impl<T, const N: usize> BoundedList<T, N> {
         self.omitted
     }
 
+    /// The entries shown and those left out.
+    pub fn total(&self) -> usize {
+        self.entries.len() + self.omitted
+    }
+
     /// The first `N` of `entries`, with `omitted` more already left out
     /// (a list kept bounded, whose evicted entries are only counted).
     pub fn with_omitted(entries: Vec<T>, omitted: usize) -> BoundedList<T, N> {
         let mut list: BoundedList<T, N> = entries.into_iter().collect();
         list.omitted += omitted;
         list
+    }
+}
+
+/// The entries shown.
+impl<T, const N: usize> std::ops::Deref for BoundedList<T, N> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.entries
+    }
+}
+
+impl<T, const N: usize> Default for BoundedList<T, N> {
+    fn default() -> BoundedList<T, N> {
+        BoundedList {
+            entries: Vec::new(),
+            omitted: 0,
+        }
     }
 }
 

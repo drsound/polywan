@@ -677,7 +677,10 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
     // interfaces' rows.
     let s = f.status()?;
     assert_eq!(s["offload"]["state"], "suspended", "{}", s["offload"]);
-    assert_eq!(s["offload"]["reasons"][0]["code"], "offload_retirement_failed");
+    assert_eq!(
+        s["offload"]["reasons"]["entries"][0]["code"],
+        "offload_retirement_failed"
+    );
     assert!(
         common::finding(&s, Code::OffloadRetirementFailed).is_some(),
         "{}",
@@ -840,7 +843,7 @@ fn as74_a_short_udp_timeout_suspends_before_6_14() -> Result<()> {
     f.wait_installed(&t)?;
     if !before {
         f.wait_log(&t, "offload_changed: offload active", 1, Duration::from_secs(5))?;
-        assert_eq!(f.status()?["offload"]["reasons"], serde_json::json!([]));
+        assert_eq!(f.status()?["offload"]["reasons"]["entries"], serde_json::json!([]));
         stream(120)?;
         return Ok(());
     }
@@ -2212,7 +2215,10 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
         Duration::from_secs(45),
         |s| {
             last = s.clone();
-            let reasons = s["offload"]["reasons"].as_array().cloned().unwrap_or_default();
+            let reasons = s["offload"]["reasons"]["entries"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             row(s).is_some_and(|r| {
                 r["elements"].as_u64() == Some(1)
                     && r["capacity"].as_u64() == Some(1)
@@ -3959,7 +3965,7 @@ fn as72_ineligible_interfaces_are_named_in_the_status() -> Result<()> {
         ("gre72", "unsupported_device", "gre"),
         ("tun72", "unsupported_device", "a device of kind tun"),
         ("wg72", "unsupported_device", "a device of kind wireguard"),
-        ("lan.9", "disabled", "offload = false"),
+        ("lan.9", "opt_out", "offload = false"),
     ] {
         let row = status_row(&s, "downlinks", "interface", ifc);
         assert_eq!(row["offload"]["eligible"], false, "{ifc}: {row:#}");
@@ -4760,7 +4766,7 @@ fn suspends_and_resumes(t: &Topology, f: &Polywan, c: &Cause, on: bool, check: b
     let reached = f.wait_status(t, c.name, timeout, |s| {
         last = s["offload"].clone();
         s["offload"]["state"] == state
-            && s["offload"]["reasons"]
+            && s["offload"]["reasons"]["entries"]
                 .as_array()
                 .is_some_and(|r| r.iter().any(|x| x["code"] == c.code.as_str()))
     });
@@ -4804,7 +4810,7 @@ fn suspends_and_resumes(t: &Topology, f: &Polywan, c: &Cause, on: bool, check: b
     t.router().sh(c.remove).with_context(|| c.name)?;
     f.wait_status(t, &format!("{} gone", c.name), timeout, |s| {
         last = s["offload"].clone();
-        s["offload"]["state"] == "active" && s["offload"]["reasons"] == serde_json::json!([])
+        s["offload"]["state"] == "active" && s["offload"]["reasons"]["entries"] == serde_json::json!([])
     })
     .with_context(|| format!("{} (on: {on}): {last:#}", c.name))?;
     t.wait_for("the flowtable", Duration::from_secs(5), || flowtable_exists(t))?;
@@ -4901,7 +4907,8 @@ fn as74_bridge_filtering_suspends_its_bridge() -> Result<()> {
         t.router().sh("nft delete table bridge t")?;
         f.wait_status(&t, "the bridge's reason cleared", Duration::from_secs(5), |s| {
             last = row(s);
-            last["suspended"].as_array().is_none_or(Vec::is_empty) && s["offload"]["reasons"] == serde_json::json!([])
+            last["suspended"].as_array().is_none_or(Vec::is_empty)
+                && s["offload"]["reasons"]["entries"] == serde_json::json!([])
         })
         .with_context(|| format!("{mode}: {last:#}"))?;
         t.wait_for("the flowtable again", Duration::from_secs(5), || flowtable_exists(&t))?;
@@ -4934,7 +4941,7 @@ fn as74_a_retirement_storm_suspends_until_a_quiet_minute() -> Result<()> {
     f.wait_status(&t, "a storm", Duration::from_secs(5), |s| {
         last = s["offload"].clone();
         s["offload"]["state"] == "suspended"
-            && s["offload"]["reasons"]
+            && s["offload"]["reasons"]["entries"]
                 .as_array()
                 .is_some_and(|r| r.iter().any(|x| x["code"] == "offload_retirement_storm"))
     })
@@ -5305,7 +5312,7 @@ fn settle_after(f: &Polywan, toggle: &mut Toggle, secs: u64) -> Result<(Instant,
     let mut since = (Instant::now(), String::new());
     loop {
         let s = f.status()?;
-        let view = offload_view(&s["offload"]["state"], &s["offload"]["reasons"]);
+        let view = offload_view(&s["offload"]["state"], &s["offload"]["reasons"]["entries"]);
         if view != since.1 {
             since = (Instant::now(), view);
         }
@@ -5390,7 +5397,7 @@ fn as87_offload_changed_is_damped() -> Result<()> {
     let mut toggle = Toggle::start(&t, cause.add, cause.remove, 60)?;
     let (reached, status) = settle_after(&f, &mut toggle, 60)?;
     toggle.wait()?;
-    let state = offload_view(&status["offload"]["state"], &status["offload"]["reasons"]);
+    let state = offload_view(&status["offload"]["state"], &status["offload"]["reasons"]["entries"]);
     // The events once nothing is held any more: the last one is the final
     // state, emitted at most 12 s after the status reached it.
     let reached_wall = std::time::SystemTime::now() - reached.elapsed();
@@ -5442,7 +5449,7 @@ fn as87_offload_changed_is_damped() -> Result<()> {
     // after the first event, with its count.
     let has_cause = |s: &serde_json::Value| {
         s["offload"]["state"] == "suspended"
-            && s["offload"]["reasons"]
+            && s["offload"]["reasons"]["entries"]
                 .as_array()
                 .is_some_and(|r| r.iter().any(|x| x["code"] == cause.code.as_str()))
     };
@@ -5467,7 +5474,7 @@ fn as87_offload_changed_is_damped() -> Result<()> {
     let first_seq = first[0]["seq"].as_u64().context("seq")?;
     t.router().sh(cause.remove)?;
     f.wait_status(&t, "active again", Duration::from_secs(2), |s| {
-        s["offload"]["state"] == "active" && s["offload"]["reasons"] == serde_json::json!([])
+        s["offload"]["state"] == "active" && s["offload"]["reasons"]["entries"] == serde_json::json!([])
     })?;
     let shown = std::time::SystemTime::now().duration_since(event_time(&first[0])?)?;
     assert!(
