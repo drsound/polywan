@@ -216,8 +216,16 @@ const EVENTS: &[EventClass] = &[
     },
     EventClass {
         types: &["config_reloaded"],
-        reasons: Reasons::Row("ReloadOutcome", &["applied", "partial"]),
-        other: &["old", "new", "reason"],
+        reasons: Reasons::Row("ReloadOutcome", &["applied", "partial", "superseded"]),
+        other: &[
+            "old",
+            "new",
+            "reason",
+            "failed_steps",
+            "added",
+            "removed",
+            "handed_back",
+        ],
         ..NONE
     },
     EventClass {
@@ -228,16 +236,31 @@ const EVENTS: &[EventClass] = &[
         types: &["path_state_changed"],
         reasons: Reasons::Transitions,
         values: &[("HealthState", &["up", "down"])],
-        other: &["old", "new", "reason", "route_install_failed"],
+        other: &[
+            "old",
+            "new",
+            "reason",
+            "link",
+            "path_link_changed",
+            "route_install_failed",
+            "failure",
+        ],
     },
     EventClass {
         types: &["path_link_changed"],
-        other: &["old", "new", "route_install_failed"],
+        other: &[
+            "old",
+            "new",
+            "null",
+            "route_install_failed",
+            "failure",
+            "path_state_changed",
+        ],
         ..NONE
     },
     EventClass {
         types: &["path_address_changed"],
-        other: &["old", "new"],
+        other: &["old", "new", "local_addresses"],
         ..NONE
     },
     EventClass {
@@ -264,6 +287,7 @@ const EVENTS: &[EventClass] = &[
     EventClass {
         types: &["apply_failed"],
         values: &[("StepKind", &["route", "rule", "nftables", "sysctl", "systemd"])],
+        other: &["null"],
         ..NONE
     },
     EventClass {
@@ -285,7 +309,7 @@ const EVENTS: &[EventClass] = &[
     EventClass {
         types: &["vpn_default_changed"],
         values: &[("VpnDefaultState", &["in_use", "none", "not_used"])],
-        other: &["old", "new", "vpn_default"],
+        other: &["old", "new", "vpn_default", "null"],
         ..NONE
     },
     EventClass {
@@ -313,7 +337,7 @@ const EVENTS: &[EventClass] = &[
         types: &["bootstrap_window_changed"],
         reasons: Reasons::Row("BootstrapWindowReason", &["complete", "expired", "config", "stopped"]),
         values: &[("WindowState", &["open", "closed"])],
-        other: &["new", "reason"],
+        other: &["new", "end", "reason"],
     },
     EventClass {
         types: &["portal_login_started"],

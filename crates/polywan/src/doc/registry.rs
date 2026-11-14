@@ -2888,12 +2888,15 @@ pub enum ReloadOutcome {
     Applied,
     #[serde(rename = "partial")]
     Partial,
+    #[serde(rename = "superseded")]
+    Superseded,
 }
 
 impl ReloadOutcome {
-    pub const ALL: [ReloadOutcome; 2] = [
+    pub const ALL: [ReloadOutcome; 3] = [
         ReloadOutcome::Applied,
         ReloadOutcome::Partial,
+        ReloadOutcome::Superseded,
     ];
 
     /// The word as SPEC.md writes it.
@@ -2901,6 +2904,7 @@ impl ReloadOutcome {
         match self {
             ReloadOutcome::Applied => "applied",
             ReloadOutcome::Partial => "partial",
+            ReloadOutcome::Superseded => "superseded",
         }
     }
 }
@@ -3261,7 +3265,7 @@ pub const ENUMERATIONS: &[(&str, &[&str])] = &[
     ("PortalStartReason", &["started", "extended"]),
     ("PreviousRun", &["clean", "watchdog", "signal", "exit", "unclean", "unknown"]),
     ("ReadinessReason", &["carrier_lost", "interface_removed", "identity_conflict", "address_lost", "address_conflict", "gateway_lost", "route_install_failed"]),
-    ("ReloadOutcome", &["applied", "partial"]),
+    ("ReloadOutcome", &["applied", "partial", "superseded"]),
     ("ReloadResult", &["applied", "partial", "rejected", "unknown"]),
     ("RepairedKind", &["route", "rule", "nftables", "sysctl"]),
     ("SelectionReason", &["healthy", "last_resort_ready", "empty"]),

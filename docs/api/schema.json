@@ -5487,7 +5487,8 @@
       "description": "Values of `ReloadOutcome` (SPEC.md).",
       "enum": [
         "applied",
-        "partial"
+        "partial",
+        "superseded"
       ],
       "type": "string"
     },
