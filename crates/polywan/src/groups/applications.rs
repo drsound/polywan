@@ -131,7 +131,7 @@ pub fn walk(root: &Path) -> Listing {
                         _ => l.unparsed.push(unit),
                     }
                 }
-                Child::Not => {}
+                Child::Deep(_) | Child::Not => {}
             }
         }
     }
@@ -149,14 +149,17 @@ fn user_name(uid: u32) -> Option<String> {
         .map(|u| shown(&u.name))
 }
 
-/// Fills each unit's group from a status document (FR-API-6's `groups`).
+/// Fills each unit's group from a status document (FR-API-6's `groups`),
+/// by exact path: the tree's names are unit names (no character the status
+/// would alter), so equal paths are the same control group, unless it was
+/// made again since the status was published (C10).
 pub fn correlate(l: &mut Listing, status: &serde_json::Value) {
     let mut by_cgroup: BTreeMap<String, String> = BTreeMap::new();
     for g in status["groups"]["groups"].as_array().into_iter().flatten() {
         let Some(key) = g["key"].as_str() else { continue };
         for a in g["attached"].as_array().into_iter().flatten() {
             if let Some(c) = a["cgroup"].as_str() {
-                by_cgroup.insert(shown(c), shown(key));
+                by_cgroup.insert(c.to_owned(), shown(key));
             }
         }
     }
@@ -305,7 +308,6 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                ("esc", "systemd"),
                 ("foo-bar", "systemd"),
                 ("org.gnome.Nautilus", "systemd"),
                 ("org.gnome.Nautilus", "systemd"),
@@ -318,8 +320,8 @@ mod tests {
         assert_eq!(l.unparsed.len(), 1, "{:?}", l.unparsed);
         assert_eq!(l.unparsed[0].unit, "app-a-b-c-d-e.scope");
         assert!(
-            l.applications.iter().all(|u| !u.cgroup.contains('\u{1b}')),
-            "printable paths"
+            l.applications.iter().all(|u| !u.cgroup.contains("x\u{1b}")),
+            "a slice no unit name could be is not looked into (security H1)"
         );
         assert!(l.truncated.is_empty() && l.unreadable.is_empty());
         let nautilus = format!("/{m}/app.slice/app-org.gnome.Nautilus-4242.scope");
@@ -339,7 +341,7 @@ mod tests {
         assert!(t.contains("Not an application id"), "{t}");
         let v = serde_json::to_value(&l).unwrap();
         assert_eq!(v["groups_known"], true);
-        assert_eq!(v["applications"][2]["group"], "application:org.gnome.Nautilus");
+        assert_eq!(v["applications"][1]["group"], "application:org.gnome.Nautilus");
         assert!(v["unparsed"][0].get("id").is_none());
         let _ = std::fs::remove_dir_all(&root);
     }

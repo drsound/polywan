@@ -42,6 +42,16 @@ pub const TREE_BOUND: usize = 1024;
 pub const PER_MANAGER: usize = 64;
 /// A walk visits at most this many directories of one user (C2).
 pub const WALK_PER_UID: usize = 4096;
+/// Created directories remembered between passes, at most.
+const CREATED: usize = 4096;
+/// Slices nested below `app.slice` or `app-graphical.slice`, at most: an
+/// implementation bound (FR-GRP-4) far beyond systemd's own slices (one
+/// level per `-` of a slice's name; desktops make one or two), which keeps
+/// a path within about 4 KiB.
+pub const NESTED: u8 = 16;
+/// Directories refused (not watched) remembered per user; the walk of what
+/// is not watched runs while any is.
+pub const REFUSED_PER_UID: usize = 64;
 /// The walk of what cannot be watched (D2).
 pub const FALLBACK: Duration = Duration::from_secs(30);
 const REWALK_MIN: Duration = Duration::from_secs(1);
@@ -58,8 +68,9 @@ pub enum Place {
     User(u32),
     /// `user@UID.service`.
     Manager(u32),
-    /// `app.slice`, `app-graphical.slice` and the slices below them.
-    Apps(u32),
+    /// `app.slice`, `app-graphical.slice` (depth 0) and the slices below
+    /// them, at most [`NESTED`] levels deep.
+    Apps(u32, u8),
 }
 
 /// What a directory below a tree directory is.
@@ -68,20 +79,24 @@ pub enum Child {
     Node(Place),
     /// A scope or service of this uid's manager, below a watched slice.
     Unit(u32),
+    /// A slice nested deeper than [`NESTED`] below `app.slice` or
+    /// `app-graphical.slice`: neither watched nor walked (systemd nests a
+    /// slice one level per `-` of its name; deeper ones are made by hand).
+    Deep(u32),
     Not,
 }
 
 impl Place {
     pub fn uid(self) -> Option<u32> {
         match self {
-            Place::User(u) | Place::Manager(u) | Place::Apps(u) => Some(u),
+            Place::User(u) | Place::Manager(u) | Place::Apps(u, _) => Some(u),
             Place::Root | Place::Users => None,
         }
     }
 
     /// Counted in its manager's quota.
     fn managed(self) -> bool {
-        matches!(self, Place::Manager(_) | Place::Apps(_))
+        matches!(self, Place::Manager(_) | Place::Apps(..))
     }
 
     pub fn child(self, name: &str) -> Child {
@@ -89,12 +104,25 @@ impl Place {
             Place::Root if name == "user.slice" => Child::Node(Place::Users),
             Place::Users => uid_in(name, "user-", ".slice").map_or(Child::Not, |u| Child::Node(Place::User(u))),
             Place::User(u) if uid_in(name, "user@", ".service") == Some(u) => Child::Node(Place::Manager(u)),
-            Place::Manager(u) if name == "app.slice" || name == "app-graphical.slice" => Child::Node(Place::Apps(u)),
-            Place::Apps(u) if name.ends_with(".slice") => Child::Node(Place::Apps(u)),
-            Place::Apps(u) if name.ends_with(".scope") || name.ends_with(".service") => Child::Unit(u),
+            Place::Manager(u) if name == "app.slice" || name == "app-graphical.slice" => Child::Node(Place::Apps(u, 0)),
+            // Below them only names systemd can give a unit: any other was
+            // made by hand (`mkdir`), never by the user's manager.
+            Place::Apps(..) if !unit_name(name) => Child::Not,
+            Place::Apps(u, d) if name.ends_with(".slice") && d >= NESTED => Child::Deep(u),
+            Place::Apps(u, d) if name.ends_with(".slice") => Child::Node(Place::Apps(u, d + 1)),
+            Place::Apps(u, _) if name.ends_with(".scope") || name.ends_with(".service") => Child::Unit(u),
             _ => Child::Not,
         }
     }
+}
+
+/// Whether `name` is made of the characters systemd allows in a unit name
+/// (`A–Z a–z 0–9 : - _ . \\ @`) and fits its length (255 bytes).
+pub fn unit_name(name: &str) -> bool {
+    (1..=255).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-' | b'_' | b'.' | b'\\' | b'@'))
 }
 
 /// The path of `name` below `parent`.
@@ -177,6 +205,8 @@ pub struct Watching {
     last_walk: Option<Instant>,
     rewalk: Duration,
     last_overflow: Option<Instant>,
+    /// Users whose too deeply nested slices were logged.
+    deep: BTreeSet<u32>,
 }
 
 impl Watching {
@@ -282,19 +312,15 @@ struct Walked {
     cursors: BTreeMap<u32, Option<Vec<String>>>,
     /// Directories that could not be read (EACCES included).
     unreadable: usize,
+    /// Users with a slice nested deeper than [`NESTED`].
+    deep: BTreeSet<u32>,
 }
 
 /// A manager's structural nodes (the manager, its `app.slice` and
 /// `app-graphical.slice`): watched whatever its quota, so that slices a
 /// user nests never take their place (C2).
-fn structural(place: Place, path: &str) -> bool {
-    match place {
-        Place::Manager(_) => true,
-        // Reached only through the canonical path: four components are
-        // `user.slice/user-U.slice/user@U.service/SLICE`.
-        Place::Apps(_) => cgroup::components(path).is_some_and(|c| c.len() == 4),
-        _ => false,
-    }
+fn structural(place: Place) -> bool {
+    matches!(place, Place::Manager(_) | Place::Apps(_, 0))
 }
 
 /// Whether the directory at `path` and its whole subtree sort before the
@@ -308,15 +334,31 @@ fn before(path: &str, cursor: &[String]) -> bool {
     c.as_slice() < cursor && !cursor.starts_with(&c)
 }
 
+/// What a walk visits, in the order of the paths: a directory of the tree,
+/// or a unit found below a watched slice.
+enum Visit {
+    Dir(String, Place),
+    Unit(u32, String),
+}
+
 fn walk<K: Kernel>(k: &mut K, mut plan: Plan) -> Walked {
     let mut out = Walked::default();
     let mut visits: BTreeMap<u32, usize> = BTreeMap::new();
     let mut truncated = BTreeSet::new();
-    let mut stack: Vec<(String, Place)> = plan.starts.drain(..).rev().collect();
+    let mut stack: Vec<Visit> = plan.starts.drain(..).rev().map(|(p, pl)| Visit::Dir(p, pl)).collect();
     let mut visited = BTreeSet::new();
-    while let Some((path, place)) = stack.pop() {
-        visited.insert(path.clone());
-        if let Some(u) = place.uid() {
+    while let Some(v) = stack.pop() {
+        let (path, uid) = match &v {
+            Visit::Dir(p, place) => {
+                visited.insert(p.clone());
+                (p.clone(), place.uid())
+            }
+            Visit::Unit(u, p) => (p.clone(), Some(*u)),
+        };
+        // Units count in their user's bound like directories (a slice can
+        // hold any number of them), in the same order, so that a resumed
+        // walk skips exactly what the truncated one saw (C2).
+        if let Some(u) = uid {
             if truncated.contains(&u) {
                 continue;
             }
@@ -339,6 +381,13 @@ fn walk<K: Kernel>(k: &mut K, mut plan: Plan) -> Walked {
                 continue;
             }
         }
+        let place = match v {
+            Visit::Unit(u, p) => {
+                out.units.push((u, p));
+                continue;
+            }
+            Visit::Dir(_, place) => place,
+        };
         let opened = if place == Place::Root {
             k.open_root()
         } else {
@@ -366,7 +415,7 @@ fn walk<K: Kernel>(k: &mut K, mut plan: Plan) -> Walked {
                 // Watched before it is enumerated (N1).
                 if plan.watch {
                     let quota = place.managed()
-                        && !structural(place, &path)
+                        && !structural(place)
                         && place
                             .uid()
                             .is_some_and(|u| plan.per.get(&u).copied().unwrap_or(0) >= PER_MANAGER);
@@ -404,8 +453,11 @@ fn walk<K: Kernel>(k: &mut K, mut plan: Plan) -> Walked {
         };
         for name in names.iter().rev() {
             match place.child(name) {
-                Child::Node(p) => stack.push((join(&path, name), p)),
-                Child::Unit(u) => out.units.push((u, join(&path, name))),
+                Child::Node(p) => stack.push(Visit::Dir(join(&path, name), p)),
+                Child::Unit(u) => stack.push(Visit::Unit(u, join(&path, name))),
+                Child::Deep(u) => {
+                    out.deep.insert(u);
+                }
                 Child::Not => {}
             }
         }
@@ -426,8 +478,6 @@ fn walk<K: Kernel>(k: &mut K, mut plan: Plan) -> Walked {
             }
         }
     }
-    // Units in the order of their paths.
-    out.units.sort();
     out
 }
 
@@ -449,6 +499,7 @@ impl<K: Kernel> Task<K> {
         (usize, usize, usize, bool),
         Option<Instant>,
         (usize, usize),
+        usize,
     ) {
         (
             self.launch_all,
@@ -456,6 +507,8 @@ impl<K: Kernel> Task<K> {
             self.watch.pending(),
             self.watch.walk_at,
             self.follow.pending(),
+            // A wanted unit announced removed (F14).
+            self.apps.wants.values().filter(|w| w.fresh).count(),
         )
     }
 
@@ -486,6 +539,8 @@ impl<K: Kernel> Task<K> {
                 tracing::info!("the control group watcher's queue overflowed: the scopes are checked and walked again");
                 self.launch_all = true;
                 self.watch.overflowed();
+                // A lost `cgroup.events` change: every candidate judged again.
+                self.follow_overflowed();
                 true
             }
             Some(WatchEvent::Ignored(wd)) => {
@@ -498,6 +553,8 @@ impl<K: Kernel> Task<K> {
                     return true;
                 }
                 if self.follow_ignored(wd) {
+                    // Forgotten by the watcher too (F14).
+                    self.watch.ended.push(wd);
                     return true;
                 }
                 // Its directory is gone (7.1), and what was below it.
@@ -536,10 +593,16 @@ impl<K: Kernel> Task<K> {
                         Some(app) => self.app_group(&app.id).is_some() || self.follows(u, &app),
                         None => false,
                     },
-                    Child::Not => false,
+                    Child::Deep(_) | Child::Not => false,
                 };
                 if wanted {
-                    self.watch.created.push((wd, name));
+                    // Bounded while passes are held back: a walk finds them
+                    // instead (F3).
+                    if self.watch.created.len() < CREATED {
+                        self.watch.created.push((wd, name));
+                    } else {
+                        self.watch.walk = true;
+                    }
                 }
                 true
             }
@@ -628,6 +691,7 @@ impl<K: Kernel> Task<K> {
                 self.deactivate_tree().await;
             }
             self.clear_apps();
+            self.refound.clear();
             if !self.follow.empty() {
                 self.follow_clear().await;
             }
@@ -663,7 +727,10 @@ impl<K: Kernel> Task<K> {
             }
         }
         let mut starts = Vec::new();
-        let mut units = Vec::new();
+        let mut units: Vec<(u32, String, bool)> = std::mem::take(&mut self.refound)
+            .into_iter()
+            .map(|(u, p)| (u, p, false))
+            .collect();
         for (wd, name) in std::mem::take(&mut self.watch.created) {
             let Some(n) = self.watch.nodes.get(&wd) else {
                 continue;
@@ -675,7 +742,7 @@ impl<K: Kernel> Task<K> {
             match place.child(&name) {
                 Child::Node(p) => starts.push((path, p)),
                 Child::Unit(u) => units.push((u, path, true)),
-                Child::Not => {}
+                Child::Deep(_) | Child::Not => {}
             }
         }
         let full = std::mem::take(&mut self.watch.walk) || self.watch.walk_at.is_some_and(|t| t <= Instant::now());
@@ -764,15 +831,46 @@ impl<K: Kernel> Task<K> {
                 .filter(|(_, c)| c.is_some())
                 .map(|(u, _)| *u)
                 .collect();
-            self.watch
-                .refused
-                .retain(|p, (place, _)| again.contains(p) || place.uid().is_some_and(|u| truncated.contains(&u)));
+            // A resumed walk skipped what sorts before its user's cursor:
+            // those entries stand (F4).
+            let cursors = &self.watch.cursors;
+            self.watch.refused.retain(|p, (place, _)| {
+                again.contains(p)
+                    || place
+                        .uid()
+                        .is_some_and(|u| truncated.contains(&u) || cursors.get(&u).is_some_and(|c| before(p, c)))
+            });
         }
         for (path, place, why) in walked.refused {
-            if !self.watch.refused.contains_key(&path) {
+            if let Some(r) = self.watch.refused.get_mut(&path) {
+                *r = (place, why);
+                continue;
+            }
+            // Logged once per user and cause while it lasts, and at most
+            // [`REFUSED_PER_UID`] remembered per user: the status names the
+            // user and the cause, and one is enough to keep the walk of
+            // what is not watched (F4, C2).
+            let same = |r: &Refused| std::mem::discriminant(r) == std::mem::discriminant(&why);
+            let mine: Vec<&Refused> = self
+                .watch
+                .refused
+                .values()
+                .filter(|(p, _)| p.uid() == place.uid())
+                .map(|(_, r)| r)
+                .collect();
+            if !mine.iter().any(|r| same(r)) {
                 tracing::warn!("{}", refused_text(&path, &why));
             }
-            self.watch.refused.insert(path, (place, why));
+            if mine.len() < REFUSED_PER_UID {
+                self.watch.refused.insert(path, (place, why));
+            }
+        }
+        for u in walked.deep {
+            if self.watch.deep.insert(u) {
+                tracing::warn!(
+                    "user {u} has slices nested more than {NESTED} levels below app.slice or app-graphical.slice: PolyWAN looks for applications at most {NESTED} levels deep, not below them"
+                );
+            }
         }
         for (u, c) in walked.cursors {
             match c {
@@ -804,6 +902,7 @@ impl<K: Kernel> Task<K> {
         w.check.clear();
         w.refused.clear();
         w.cursors.clear();
+        w.deep.clear();
         w.walk = false;
         w.walk_at = None;
     }
@@ -849,7 +948,9 @@ fn refused_text(path: &str, why: &Refused) -> String {
         }
         Refused::Kernel(_, d) => d.clone(),
     };
-    format!("{path} cannot be watched ({what}): the applications below it are found by a walk every 30 s")
+    format!(
+        "{path} cannot be watched ({what}), nor other slices of this user's for the same reason: the applications below them are found by a walk every 30 s"
+    )
 }
 
 #[cfg(test)]
@@ -867,14 +968,23 @@ mod tests {
         assert_eq!(User(1000).child("user@1000.service"), Node(Manager(1000)));
         assert_eq!(User(1000).child("user@1001.service"), Not);
         assert_eq!(User(1000).child("session-3.scope"), Not);
-        assert_eq!(Manager(7).child("app.slice"), Node(Apps(7)));
-        assert_eq!(Manager(7).child("app-graphical.slice"), Node(Apps(7)));
+        assert_eq!(Manager(7).child("app.slice"), Node(Apps(7, 0)));
+        assert_eq!(Manager(7).child("app-graphical.slice"), Node(Apps(7, 0)));
         assert_eq!(Manager(7).child("session.slice"), Not);
         assert_eq!(Manager(7).child("init.scope"), Not);
-        assert_eq!(Apps(7).child(r"app-dbus\x2d:1.9.slice"), Node(Apps(7)));
-        assert_eq!(Apps(7).child("app-x-1.scope"), Unit(7));
-        assert_eq!(Apps(7).child("dbus-:1.9-x@0.service"), Unit(7));
-        assert_eq!(Apps(7).child("cgroup.procs"), Not);
+        assert_eq!(Apps(7, 0).child(r"app-dbus\x2d:1.9.slice"), Node(Apps(7, 1)));
+        assert_eq!(Apps(7, 0).child("app-x-1.scope"), Unit(7));
+        assert_eq!(Apps(7, 0).child("dbus-:1.9-x@0.service"), Unit(7));
+        assert_eq!(Apps(7, 0).child("cgroup.procs"), Not);
+        // H1, M1: slices nested at most NESTED deep, names of unit
+        // characters only.
+        assert_eq!(Apps(7, NESTED - 1).child("a.slice"), Node(Apps(7, NESTED)));
+        assert_eq!(Apps(7, NESTED).child("a.slice"), Deep(7));
+        assert_eq!(Apps(7, NESTED).child("app-x-1.scope"), Unit(7));
+        assert_eq!(Apps(7, 0).child("a b.slice"), Not);
+        assert_eq!(Apps(7, 0).child("app-x\u{1b}[2A-1.scope"), Not);
+        assert_eq!(Apps(7, 0).child(&format!("{}.slice", "a".repeat(250))), Not);
+        assert!(unit_name(r"app-org.gnome.Nautilus@x\x2dy.service"));
         assert_eq!(join("/", "user.slice"), "/user.slice");
         assert_eq!(join("/user.slice", "user-1.slice"), "/user.slice/user-1.slice");
     }

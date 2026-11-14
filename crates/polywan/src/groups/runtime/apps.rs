@@ -26,6 +26,8 @@ use crate::doc::ErrorCode;
 
 /// Application attachments per uid (C2).
 pub const PER_UID: usize = 256;
+/// Launch, `--pid` and followed attachments per uid (L2).
+pub const LAUNCHES_PER_UID: usize = 256;
 /// Launch, `--pid`, followed and application attachments together (R2-3).
 pub const DYNAMIC: usize = CAPACITY - 512;
 /// Wanted units kept per uid (C2): the others are found again by a walk
@@ -258,7 +260,7 @@ impl<K: Kernel> Task<K> {
             return self.fail(&g, path, AttachmentFailure::GroupConflict, None, detail);
         }
         if let Some(detail) = self
-            .dynamic_capacity(Some(want.uid), !std::mem::replace(reclaimed, true))
+            .dynamic_capacity(path, true, !std::mem::replace(reclaimed, true))
             .await
         {
             return self.fail(&g, path, AttachmentFailure::Capacity, None, detail);
@@ -302,6 +304,13 @@ impl<K: Kernel> Task<K> {
     /// Whether a pin found at the start and not judged yet may designate
     /// the control group at `path` or one around it.
     pub(super) async fn waiting_around(&mut self, path: &str) -> Result<bool, OpenError> {
+        self.waiting_around_held(path, None).await
+    }
+
+    /// [`Self::waiting_around`], the control group at `path` being `held`
+    /// (its inode) when the caller holds it open: a request's own
+    /// descriptor, never what is at the path now (15's stale requests).
+    pub(super) async fn waiting_around_held(&mut self, path: &str, held: Option<u64>) -> Result<bool, OpenError> {
         let waiting: Vec<u64> = self
             .waiting
             .values()
@@ -310,10 +319,19 @@ impl<K: Kernel> Task<K> {
                 _ => None,
             })
             .collect();
+        // A request holds its control group: nothing to open when no pin
+        // waits. Otherwise the control group is opened anyway, which also
+        // says whether it still exists.
+        if waiting.is_empty() && held.is_some() {
+            return Ok(false);
+        }
         let p = path.to_owned();
         let inodes = self
             .k(move |k| {
-                let mut v = vec![k.open(&p)?.inode];
+                let mut v = vec![match held {
+                    Some(i) => i,
+                    None => k.open(&p)?.inode,
+                }];
                 for a in launch::ancestors(&p) {
                     v.push(k.open(&a)?.inode);
                 }
@@ -325,10 +343,13 @@ impl<K: Kernel> Task<K> {
             .any(|id| inodes.iter().any(|i| cgroup::designates(*i, *id))))
     }
 
-    /// The dynamic attachments' bounds (R2-3, C2): `None` while another
-    /// fits (for `uid`'s applications also its own bound); with `reclaim`,
-    /// ended dynamic attachments free their place first.
-    pub(super) async fn dynamic_capacity(&mut self, app_uid: Option<u32>, reclaim: bool) -> Option<String> {
+    /// The dynamic attachments' bounds (R2-3, C2) for one more at `path`
+    /// (`app`: an application's): `None` while it fits, also within its
+    /// user's bound ([`PER_UID`] application scopes, [`LAUNCHES_PER_UID`]
+    /// launch, `--pid` and followed ones, L2); with `reclaim`, ended dynamic
+    /// attachments free their place first.
+    pub(super) async fn dynamic_capacity(&mut self, path: &str, app: bool, reclaim: bool) -> Option<String> {
+        let uid = launch::place_uid(path).filter(|u| app || *u != 0);
         let over = |t: &Self| {
             let dynamic = t.attachments.values().filter(|a| a.dynamic()).count();
             if t.attachments.len() >= CAPACITY {
@@ -339,13 +360,22 @@ impl<K: Kernel> Task<K> {
                     "at most {DYNAMIC} scopes of launches and applications are attached at once"
                 ));
             }
-            let uid = app_uid?;
+            let uid = uid?;
             let mine = t
                 .attachments
                 .values()
-                .filter(|a| matches!(a.key, GroupKey::Application(_)) && launch::place_uid(&a.cgroup) == Some(uid))
+                .filter(|a| {
+                    a.dynamic()
+                        && matches!(a.key, GroupKey::Application(_)) == app
+                        && launch::place_uid(&a.cgroup) == Some(uid)
+                })
                 .count();
-            (mine >= PER_UID).then(|| format!("user {uid} has {PER_UID} application scopes attached"))
+            if app {
+                (mine >= PER_UID).then(|| format!("user {uid} has {PER_UID} application scopes attached"))
+            } else {
+                (mine >= LAUNCHES_PER_UID)
+                    .then(|| format!("user {uid} has {LAUNCHES_PER_UID} scopes of launches attached"))
+            }
         };
         // Fits: `None` at once; otherwise the ended ones verified first.
         over(self)?;

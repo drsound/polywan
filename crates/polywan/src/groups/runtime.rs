@@ -681,6 +681,9 @@ pub trait Kernel: Send + 'static {
     fn unwatch(&mut self, wd: i32) -> bool;
     /// A process now (16 D5); `Ok(None)` when it does not exist.
     fn process(&mut self, pid: u32) -> io::Result<Option<cgroup::ProcInfo>>;
+    /// A process's parent and start time now (its `stat` alone); `Ok(None)`
+    /// when it does not exist.
+    fn stat(&mut self, pid: u32) -> io::Result<Option<(u32, u64)>>;
     /// The processes of the opened control group, at most `max`.
     fn procs(&mut self, dir: &Opened, max: usize) -> io::Result<Vec<u32>>;
     /// The watcher's events; the error when it cannot be created.
@@ -884,6 +887,10 @@ impl Kernel for Real {
 
     fn process(&mut self, pid: u32) -> io::Result<Option<cgroup::ProcInfo>> {
         cgroup::proc_info(pid)
+    }
+
+    fn stat(&mut self, pid: u32) -> io::Result<Option<(u32, u64)>> {
+        cgroup::proc_stat(pid)
     }
 
     fn procs(&mut self, dir: &Opened, max: usize) -> io::Result<Vec<u32>> {
@@ -1091,6 +1098,12 @@ struct Task<K: Kernel> {
     failures: BTreeMap<(Number, String), Failure>,
     reported: BTreeSet<(Number, String, String)>,
     new_failures: Vec<Failure>,
+    /// Another pass is due at once (work a pass found after its turn).
+    again: bool,
+    /// Dynamic units whose former incarnation's attachment ended while
+    /// they exist again at the same path: found again by the next pass
+    /// (C4, F5).
+    refound: Vec<(u32, String)>,
     failures_total: BTreeMap<String, u64>,
     backoff: Duration,
     retry: Option<Instant>,
@@ -1114,6 +1127,14 @@ fn now() -> String {
 }
 
 /// Each failure's identity: once per control group and cause.
+/// `reported`'s place for an application's failures of user `uid` (never a
+/// control group path, which starts with `/`).
+const APP_MARKER: &str = "user ";
+
+fn app_marker(uid: u32) -> String {
+    format!("{APP_MARKER}{uid}")
+}
+
 fn cause(f: &Failure) -> String {
     match f.reason {
         AttachmentFailure::KernelError => format!("kernel_error:{}", f.errno.unwrap_or(0)),
@@ -1162,6 +1183,8 @@ impl<K: Kernel> Task<K> {
             failures: BTreeMap::new(),
             reported: BTreeSet::new(),
             new_failures: Vec::new(),
+            again: false,
+            refound: Vec::new(),
             failures_total: BTreeMap::new(),
             backoff: BACKOFF_MIN,
             retry: None,
@@ -1215,7 +1238,16 @@ impl<K: Kernel> Task<K> {
         // of a busy parent such as `app.slice` removed) changes nothing:
         // no pass after it.
         let mut quiet = false;
+        // Following's own timers (rechecks, the reconciliation) need only
+        // the launch part of a pass, not the verification of every `unit`
+        // attachment (item 14).
+        let mut light = false;
         loop {
+            if events.is_none() && !self.watcher_needed() {
+                // Not needed any more: no retry pending, no limit shown (F2).
+                self.watch.retry = None;
+                self.watch.error = None;
+            }
             if events.is_none() && self.watch.retry.is_none_or(|t| t <= Instant::now()) && self.watcher_needed() {
                 match self.kernel.as_mut().map(K::events) {
                     Some(Ok(s)) => {
@@ -1234,7 +1266,15 @@ impl<K: Kernel> Task<K> {
                     None => {}
                 }
             }
-            if !std::mem::take(&mut quiet) {
+            if std::mem::take(&mut light) && !quiet && self.light_ok() {
+                self.launch_pass().await;
+                self.write_record().await;
+                if let Some(p) = self.publish()
+                    && out.send(wrap(p)).await.is_err()
+                {
+                    return;
+                }
+            } else if !std::mem::take(&mut quiet) {
                 self.pass().await;
                 self.check_effective().await;
                 if let Some(p) = self.publish()
@@ -1242,6 +1282,9 @@ impl<K: Kernel> Task<K> {
                 {
                     return;
                 }
+            }
+            if std::mem::take(&mut self.again) {
+                continue;
             }
             let far = Instant::now() + Duration::from_secs(3600);
             // Biased: a reload first, then the manager's latest snapshot,
@@ -1319,6 +1362,7 @@ impl<K: Kernel> Task<K> {
                 }
                 () = tokio::time::sleep_until(self.follow.next_at().unwrap_or(far)), if self.follow.next_at().is_some() => {
                     self.follow.fire();
+                    light = true;
                 }
                 () = tokio::time::sleep_until(self.retry.unwrap_or(far)), if self.retry.is_some() => {
                     self.retry = None;
@@ -1482,6 +1526,12 @@ impl<K: Kernel> Task<K> {
         }
     }
 
+    /// Whether a pass would reach its launch part with nothing else to
+    /// do first: started, the groups available and one of them usable.
+    fn light_ok(&self) -> bool {
+        self.started && self.setup.available() && self.setup.groups.iter().any(|g| self.setup.usable(g))
+    }
+
     async fn pass(&mut self) {
         if self.setup.groups.is_empty() && self.attachments.is_empty() && self.waiting.is_empty() && self.started {
             // The tree's watches released.
@@ -1545,6 +1595,10 @@ impl<K: Kernel> Task<K> {
             self.write_record().await;
             if self.waiting.keys().any(|p| self.launch_pin(p)) {
                 self.schedule_retry();
+            } else if self.failures.is_empty() && self.retry.is_none() {
+                // Nothing failing (a configuration without `unit` groups
+                // never connects): the next failure retried soon (F11).
+                self.backoff = BACKOFF_MIN;
             }
             return;
         }
@@ -1893,7 +1947,22 @@ impl<K: Kernel> Task<K> {
     /// Attaches `g`'s program to the control group at `path`, pinned and
     /// recorded (`in_place` when its processes ran before); a kernel
     /// failure is recorded and its text returned.
-    async fn attach_at(&mut self, g: &GroupSpec, path: &str, in_place: bool) -> Result<(), String> {
+    async fn attach_at(&mut self, g: &GroupSpec, path: &str, in_place: bool) -> Result<(Number, u64), String> {
+        let r = self.try_attach_at(g, path, in_place).await;
+        if let Err((errno, detail)) = &r {
+            self.fail(g, path, AttachmentFailure::KernelError, *errno, detail.clone());
+        }
+        r.map_err(|e| e.1)
+    }
+
+    /// [`Self::attach_at`] without recording a failure (following reports
+    /// its own, item 18): the attachment's key, or the errno and text.
+    pub(super) async fn try_attach_at(
+        &mut self,
+        g: &GroupSpec,
+        path: &str,
+        in_place: bool,
+    ) -> Result<(Number, u64), (Option<i32>, String)> {
         let (value, number, p) = (g.value(), g.number, path.to_owned());
         let r = self
             .k(move |k| match k.open(&p) {
@@ -1924,13 +1993,9 @@ impl<K: Kernel> Task<K> {
                         origin: None,
                     },
                 );
-                Ok(())
+                Ok((g.number, cgroup_id))
             }
-            Err(e) => {
-                let detail = e.detail.clone();
-                self.fail(g, path, AttachmentFailure::KernelError, e.errno, e.detail);
-                Err(detail)
-            }
+            Err(e) => Err((e.errno, e.detail)),
         }
     }
 
@@ -2294,11 +2359,32 @@ impl<K: Kernel> Task<K> {
             errno,
             detail,
         };
-        if self.reported.insert((g.number, cgroup.to_owned(), cause(&f))) {
+        // An application's failures are reported once per user and cause
+        // while any lasts, not once per scope: a user's programs choose
+        // their scopes' names and can make new ones at will (M2, F3).
+        let at = match (&g.key, launch::place_uid(cgroup)) {
+            (GroupKey::Application(_), Some(u)) => app_marker(u),
+            _ => cgroup.to_owned(),
+        };
+        if self.reported.insert((g.number, at, cause(&f))) {
             *self.failures_total.entry(g.key.to_string()).or_default() += 1;
             self.new_failures.push(f.clone());
         }
         f
+    }
+
+    /// The application markers of `reported` whose user has no failure of
+    /// that cause left are dropped, at the periodic pruning only: a user
+    /// making and removing failing scopes in a loop is reported at most
+    /// once per pruning interval (M2).
+    pub(super) fn prune_app_markers(&mut self) {
+        let live: BTreeSet<(Number, String, String)> = self
+            .failures
+            .iter()
+            .filter_map(|((n, path), f)| Some((*n, app_marker(launch::place_uid(path)?), cause(f))))
+            .collect();
+        self.reported
+            .retain(|(n, at, c)| !at.starts_with(APP_MARKER) || live.contains(&(*n, at.clone(), c.clone())));
     }
 
     /// Writes the record when it changed; `false` when it could not be

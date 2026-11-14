@@ -2,6 +2,8 @@
 //! FR-GRP-2): the status section of FR-API-6, the findings of FR-API-8,
 //! the `group_attachment_failed` events and the metrics' numbers.
 
+use std::collections::BTreeMap;
+
 use crate::doc::AttachmentFailure;
 use crate::doc::finding::logged;
 use crate::doc::{Code, Finding, Object, ObjectKind, Severity, UnattachedReason};
@@ -63,7 +65,9 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
                     .attached
                     .iter()
                     .map(|a| AttachedCgroup {
-                        cgroup: a.cgroup.clone(),
+                        // A user names a slice of their manager anything (C3,
+                        // L1).
+                        cgroup: shown(&a.cgroup),
                         unit: a.unit.clone(),
                         in_place: a.in_place,
                         coverage_unknown: a.coverage_unknown,
@@ -238,10 +242,10 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             Severity::Degraded,
             Object::group(&c.group.to_string()),
             format!("group {} is not attached: its control group nests with group {}'s", c.group, c.with),
-            format!(
+            shown(&format!(
                 "Keep the policies of one of the two groups, or move the unit out of the other's slice (Slice= in its unit). {} ({}) is the same as, or inside or around, {} ({}), already attached; a program on a nested control group would mark its sockets before the other's, so PolyWAN keeps the existing attachment and does not make this one.",
                 c.cgroup, c.group, c.with_cgroup, c.with
-            ),
+            )),
             since.clone(),
         )));
     }
@@ -272,11 +276,11 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             Code::GroupAttachmentFailed,
             Severity::Warning,
             Object::group(&f.key.to_string()),
-            format!("group {} cannot be attached to {}", f.key, f.cgroup),
-            format!(
+            format!("group {} cannot be attached to {}", f.key, shown(&f.cgroup)),
+            shown(&format!(
                 "PolyWAN retries it with growing intervals up to a minute; check the kernel log if it lasts. The attachment failed: {}",
                 f.detail
-            ),
+            )),
             since.clone(),
         )));
     }
@@ -424,32 +428,49 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             since.clone(),
         )));
     }
+    // One finding per launch, naming its scopes (F13: a finding is one
+    // object, the launch).
+    let mut by_launch: BTreeMap<&str, Vec<&NotFollowed>> = BTreeMap::new();
     for n in &s.not_followed {
-        let launch = unit_of(&n.launch);
-        let scope = unit_of(&n.scope);
-        let remedy = attach_remedy(&n.group, Some(n.pid));
-        let why = match &n.reason {
-            NotFollowedReason::Conflict { with, with_cgroup } => format!(
-                "its scope {with_cgroup} is already in group {with}, which stays (one control group, one group): keep one of the two policies if the program must follow this group's, then"
-            ),
-            NotFollowedReason::Capacity(d) => {
-                format!("PolyWAN's bound on attachments is reached ({d}): end some launches, then")
-            }
-            NotFollowedReason::Failed(d) => {
-                format!("the kernel refused the attachment ({d}): check the kernel log, then")
-            }
-        };
+        by_launch.entry(n.launch.as_str()).or_default().push(n);
+    }
+    for (launch_path, ns) in by_launch {
+        let n = ns[0];
+        let launch = unit_of(launch_path);
+        let scopes = ns.iter().map(|n| unit_of(&n.scope)).collect::<Vec<_>>().join(", ");
+        let pids = ns.iter().map(|n| n.pid.to_string()).collect::<Vec<_>>().join(", ");
+        // One sentence per scope, its remedy fitting its cause (F12, Fable
+        // N4): a conflict is ended by removing one of the two policies;
+        // `attach` would be refused the same way.
+        let what = ns
+            .iter()
+            .map(|n| {
+                let scope = unit_of(&n.scope);
+                let remedy = attach_remedy(&n.group, Some(n.pid));
+                match &n.reason {
+                    NotFollowedReason::Conflict { with, with_cgroup } => format!(
+                        "For {scope}, keep only one of the two policies, then run polywan reload: PolyWAN then follows it within a minute; it is already in group {with} ({with_cgroup}), which stays (one control group, one group)."
+                    ),
+                    NotFollowedReason::Capacity(d) => format!(
+                        "For {scope}, end some launches, or attach it by hand: run {remedy}; PolyWAN's bound on attachments is reached ({d})."
+                    ),
+                    NotFollowedReason::Failed(d) => format!(
+                        "For {scope}, check the kernel log, or attach it by hand: run {remedy}; the kernel refused the attachment ({d})."
+                    ),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         v.extend(logged(Finding::new(
             Code::LaunchNotFollowed,
             Severity::Warning,
             Object::new(ObjectKind::Launch, &launch),
             format!(
-                "a program of launch {launch} moved to {scope} and is not in group {}: its connections do not follow the group's policies",
+                "a program of launch {launch} moved to {scopes} and is not in group {}: its connections do not follow the group's policies",
                 n.group
             ),
             shown(&format!(
-                "Attach it by hand if it must: {why} run {remedy}. The program (PID {}) moved out of its launch scope to a scope of its own, as Chromium, Electron, Snap and Flatpak applications do; PolyWAN proved it comes from the launch but could not attach {}. PolyWAN keeps trying with growing intervals up to a minute while the scope lives.",
-                n.pid, n.scope
+                "{what} The program (PID {pids}) moved out of its launch scope to a scope of its own, as Chromium, Electron, Snap and Flatpak applications do; PolyWAN proved it comes from the launch. PolyWAN tries again with growing intervals up to a minute while the launch can still be followed (its launched process lives, or a minute after the launch)."
             )),
             since.clone(),
         )));
@@ -530,13 +551,13 @@ pub fn failed_step(f: &super::effective::Failed) -> Option<crate::doc::CheckFind
 
 /// The `group_attachment_failed` event of a new failure (FR-EV-1).
 pub fn event(f: &Failure) -> NewEvent {
-    let mut message = format!("group {} cannot be attached to {}", f.key, f.cgroup);
+    let mut message = format!("group {} cannot be attached to {}", f.key, shown(&f.cgroup));
     if let Some(e) = f.errno {
         message += &format!(" (errno {e})");
     }
     NewEvent::new(
         EventBody::GroupAttachmentFailed {
-            cgroup: Some(f.cgroup.clone()),
+            cgroup: Some(shown(&f.cgroup)),
             unit: f.unit.clone(),
             reason: Some(f.reason),
             errno: f.errno,
@@ -566,12 +587,16 @@ pub fn not_followed_events(old: &Snapshot, new: &Snapshot) -> Vec<NewEvent> {
                     scope: Some(shown(&n.scope)),
                 },
                 shown(&format!(
-                    "the scope {} of launch {} in group {} is not followed ({}); attach it with {}",
+                    "the scope {} of launch {} in group {} is not followed ({}); {}",
                     unit_of(&n.scope),
                     unit_of(&n.launch),
                     n.group,
                     n.reason,
-                    attach_remedy(&n.group, Some(n.pid))
+                    match n.reason {
+                        NotFollowedReason::Conflict { .. } =>
+                            "keep only one of the two policies and reload, PolyWAN then follows it".to_owned(),
+                        _ => format!("attach it with {}", attach_remedy(&n.group, Some(n.pid))),
+                    }
                 )),
             )
             .object(Object::new(ObjectKind::Launch, &unit_of(&n.launch)))
@@ -771,12 +796,11 @@ mod tests {
         assert!(json[0]["detail"].as_str().unwrap().contains("(user 1000)"));
         assert_eq!(json[1]["object"]["kind"], "launch");
         assert_eq!(json[1]["object"]["name"], "polywan-launch-web-1.scope");
-        assert!(
-            json[3]["detail"]
-                .as_str()
-                .unwrap()
-                .contains("polywan attach web --pid 42")
-        );
+        // A conflict's remedy is to keep one policy: `attach` would be
+        // refused the same way (F12).
+        let d = json[3]["detail"].as_str().unwrap();
+        assert!(d.contains("keep only one of the two policies"), "{d}");
+        assert!(!d.contains("polywan attach"), "{d}");
         assert_eq!(json[4]["object"]["kind"], "scope");
         assert_eq!(json[4]["severity"], "info");
         assert!(

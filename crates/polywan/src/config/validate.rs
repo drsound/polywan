@@ -1189,7 +1189,7 @@ fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) ->
         }
     }
     if let Some(a) = p.application {
-        if a.is_empty() || a.len() > 255 || a.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        if !crate::groups::apps::selectable(&a) {
             cx.err(
                 s,
                 k("application"),

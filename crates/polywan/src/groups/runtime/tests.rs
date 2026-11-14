@@ -256,6 +256,10 @@ impl Kernel for Fake {
         Ok(w.procs.get(&pid).cloned())
     }
 
+    fn stat(&mut self, pid: u32) -> io::Result<Option<(u32, u64)>> {
+        Ok(self.process(pid)?.map(|p| (p.ppid, p.start)))
+    }
+
     fn procs(&mut self, dir: &Opened, max: usize) -> io::Result<Vec<u32>> {
         let w = self.0.lock().unwrap();
         Ok(w.procs
@@ -2486,6 +2490,33 @@ async fn c2_a_users_walk_is_bounded_and_resumed() {
     t.watch.walk = true;
     t.pass().await;
     assert!(t.watch.cursors_of(1000).is_none(), "the resumed walk completed");
+    // F4: what the first segment refused stands after the resumed walk,
+    // remembered within its bound.
+    assert!(!t.snapshot().watch_limits.is_empty());
+    assert!(t.watch.refused.len() <= super::tree::REFUSED_PER_UID);
+    assert!(t.watch.walk_at.is_some(), "still walked every 30 s");
+}
+
+#[tokio::test]
+async fn c2_units_count_in_a_users_walk() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    {
+        let mut w = fake.0.lock().unwrap();
+        for i in 0..(WALK_PER_UID as u64 + 10) {
+            w.cgroups
+                .insert(format!("{MGR}/app.slice/app-y-{i:05}.scope"), 10_000 + i);
+        }
+    }
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    assert!(
+        t.watch.cursors_of(1000).is_some(),
+        "one slice's units truncate the walk"
+    );
+    t.watch.walk = true;
+    t.pass().await;
+    assert!(t.watch.cursors_of(1000).is_none(), "and the resumed walk completes");
 }
 
 // Applications (FR-GRP-4, design note 16 D4).
@@ -3355,14 +3386,14 @@ async fn d6_retained_launches_are_bounded_and_pruned() {
         .checked_sub(follow::AWAIT + Duration::from_secs(1))
         .unwrap();
     l.gone = Some(Instant::now().checked_sub(Duration::from_secs(6)).unwrap());
-    t.prune_launches().await;
+    t.prune_launches(false).await;
     assert!(t.follow.launches.contains_key(&launch_key()), "its process lives");
     let path = format!("{APPS}/app-chromium-{LP}.scope");
     proc_(&fake, LP, LS, 1, 1000, &path);
     created(&mut t, &fake, &format!("app-chromium-{LP}.scope"), 160).await;
     assert!(followed(&t, &path).is_some(), "followed again on a later move");
     fake.0.lock().unwrap().procs.remove(&LP);
-    t.prune_launches().await;
+    t.prune_launches(false).await;
     assert!(t.follow.launches.is_empty());
 }
 
@@ -3528,4 +3559,508 @@ async fn d6_following_ends_with_its_launcher_group() {
     t.pass().await;
     assert!(t.follow.empty() && t.follow.candidates.is_empty());
     assert!(!watched(&fake).contains(&file));
+}
+
+// The package review (16b, third part): triage
+// `.reviews/2026-11-14-impl16-triage.md`.
+
+/// Two nested launches: `term`'s scope holds a shell whose `polywan launch`
+/// of `vpn` runs in `vpn`'s scope; group numbers `outer` and `inner`.
+async fn nested_task(fake: &Fake, outer: u8, inner: u8) -> Task<Fake> {
+    const INNER: &str = "/user.slice/user-1000.slice/user@1000.service/app.slice/polywan-vpn-0a1b2c3e.scope";
+    desktop(fake, 1000, 100);
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert(SCOPE.into(), 150);
+        w.cgroups.insert(INNER.into(), 170);
+        w.pins.insert(pin_path(outer, 150), Some(facts(150, TAG)));
+        w.pins.insert(pin_path(inner, 170), Some(facts(170, TAG)));
+    }
+    // The terminal (LP) and its shell in `term`'s scope; `vpn`'s launched
+    // process 4500 (the browser) started by the shell.
+    proc_(fake, LP, LS, 1, 1000, SCOPE);
+    proc_(fake, 4400, LS + 5, LP, 1000, SCOPE);
+    proc_(fake, 4500, LS + 10, 4400, 1000, INNER);
+    let mut t = launch_task(fake, vec![launcher(outer, "term"), launcher(inner, "vpn")]);
+    t.watch.started();
+    t.started = true;
+    for (n, name, cgroup, id, pid, start) in [
+        (outer, "term", SCOPE, 150, LP, LS),
+        (inner, "vpn", INNER, 170, 4500, LS + 10),
+    ] {
+        t.attachments.insert(
+            (Number::new(n).unwrap(), id),
+            Attachment {
+                group: Number::new(n).unwrap(),
+                key: GroupKey::Launcher(name.into()),
+                cgroup: cgroup.into(),
+                cgroup_id: id,
+                pin: pin_path(n, id),
+                in_place: false,
+                coverage_unknown: false,
+                since: now(),
+                origin: Some(Origin::Launch {
+                    uid: 1000,
+                    manager: MGR.into(),
+                    pid,
+                    start_time: start,
+                }),
+            },
+        );
+        t.follow_admit((Number::new(n).unwrap(), id)).await;
+    }
+    t.pass().await;
+    t
+}
+
+fn group_of(t: &Task<Fake>, path: &str) -> Option<GroupKey> {
+    t.attachments.values().find(|a| a.cgroup == path).map(|a| a.key.clone())
+}
+
+#[tokio::test]
+async fn f1_nested_launches_follow_the_nearest_launch_whatever_the_numbers() {
+    for (outer, inner) in [(1, 2), (2, 1)] {
+        let fake = Fake::default();
+        let mut t = nested_task(&fake, outer, inner).await;
+        // `vpn`'s launched process moves (its identity proves `vpn`).
+        let path = format!("{APPS}/app-chromium-4500.scope");
+        proc_(&fake, 4500, LS + 10, 4400, 1000, &path);
+        created(&mut t, &fake, "app-chromium-4500.scope", 180).await;
+        assert_eq!(
+            group_of(&t, &path),
+            Some(GroupKey::Launcher("vpn".into())),
+            "numbers {outer}/{inner}"
+        );
+        // A child of `vpn`'s launched process moving: its nearest ancestor
+        // in a launch scope is in `vpn`'s.
+        proc_(
+            &fake,
+            4500,
+            LS + 10,
+            4400,
+            1000,
+            "/user.slice/user-1000.slice/user@1000.service/app.slice/polywan-vpn-0a1b2c3e.scope",
+        );
+        let child = format!("{APPS}/app-helper-4600.scope");
+        proc_(&fake, 4600, LS + 12, 4500, 1000, &child);
+        created(&mut t, &fake, "app-helper-4600.scope", 181).await;
+        assert_eq!(
+            group_of(&t, &child),
+            Some(GroupKey::Launcher("vpn".into())),
+            "numbers {outer}/{inner}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn c1_a_walk_admits_candidates_within_their_bound() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
+    {
+        let mut w = fake.0.lock().unwrap();
+        for i in 0..(follow::CANDIDATES_PER_UID as u64 + 20) {
+            w.cgroups.insert(format!("{APPS}/app-e-{}.scope", 7000 + i), 2000 + i);
+        }
+    }
+    t.watch.walk = true;
+    t.pass().await;
+    assert_eq!(
+        t.follow.candidates.len(),
+        follow::CANDIDATES_PER_UID,
+        "one batch, one bound"
+    );
+    let files = watched(&fake).iter().filter(|p| p.ends_with("/cgroup.events")).count();
+    assert_eq!(files, follow::CANDIDATES_PER_UID, "and as many file watches");
+}
+
+#[tokio::test]
+async fn c4_an_application_unit_made_again_during_an_overflow_is_attached_again() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let unit = format!("{APPS}/app-org.test.App.service");
+    fake.0.lock().unwrap().cgroups.insert(unit.clone(), 150);
+    let mut t = tree_task(&fake);
+    t.pass().await;
+    assert!(app_keys(&t).contains_key(&unit));
+    // Restarted while the queue overflowed: same path, another directory.
+    fake.0.lock().unwrap().cgroups.insert(unit.clone(), 151);
+    t.on_watch_event(Some(WatchEvent::Overflow));
+    t.pass().await;
+    if std::mem::take(&mut t.again) {
+        t.pass().await;
+    }
+    assert!(
+        t.attachments.contains_key(&(Number::new(1).unwrap(), 151)),
+        "the new incarnation attached"
+    );
+    assert!(!t.attachments.contains_key(&(Number::new(1).unwrap(), 150)));
+    assert!(t.apps.wants.contains_key(&unit));
+}
+
+#[tokio::test]
+async fn c6_a_report_ends_when_the_scope_is_attached_by_hand() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web"), application(2, "chromium")]).await;
+    let name = format!("app-chromium-{LP}.scope");
+    let path = created(&mut t, &fake, &name, 160).await;
+    proc_(&fake, LP, LS, 1, 1000, &path);
+    t.follow.candidates.get_mut(&path).unwrap().due = true;
+    t.pass().await;
+    assert_eq!(t.snapshot().not_followed.len(), 1);
+    // The user follows the remedy after the policy is gone: `attach --pid`
+    // attaches the scope to `web`.
+    t.attachments.retain(|_, a| a.cgroup != path);
+    t.attachments.insert(
+        (Number::new(1).unwrap(), 160),
+        Attachment {
+            group: Number::new(1).unwrap(),
+            key: GroupKey::Launcher("web".into()),
+            cgroup: path.clone(),
+            cgroup_id: 160,
+            pin: pin_path(1, 160),
+            in_place: true,
+            coverage_unknown: false,
+            since: now(),
+            origin: Some(Origin::Pid),
+        },
+    );
+    t.follow.candidates.get_mut(&path).unwrap().due = true;
+    t.pass().await;
+    assert!(t.snapshot().not_followed.is_empty(), "the report ended");
+}
+
+#[tokio::test]
+async fn c5_an_unmatched_scope_made_again_at_its_path_is_judged_again() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
+    proc_(&fake, 900, 10, 1, 1000, &format!("{MGR}/init.scope"));
+    let name = format!("app-chromium-{LP}.scope");
+    let path = format!("{APPS}/{name}");
+    // A process with that PID that no launch explains (another process
+    // than the launched one: another start time).
+    proc_(&fake, LP, LS + 1, 900, 1000, &path);
+    proc_(&fake, 4001, LS, 1, 1000, SCOPE);
+    t.follow.launches.get_mut(&launch_key()).unwrap().pid = 4001;
+    created(&mut t, &fake, &name, 160).await;
+    assert_eq!(t.snapshot().unmatched.len(), 1);
+    // Made again: the old report ends with its incarnation, and the new
+    // scope is judged afresh.
+    fake.0.lock().unwrap().cgroups.insert(path.clone(), 161);
+    proc_(&fake, 4001, LS, 1, 1000, &path);
+    fake.0.lock().unwrap().procs.remove(&LP);
+    t.on_watch_event(Some(WatchEvent::Deleted {
+        wd: wd_of(&fake, APPS),
+        name: name.clone(),
+    }));
+    t.on_watch_event(Some(WatchEvent::Created {
+        wd: wd_of(&fake, APPS),
+        name: name.clone(),
+    }));
+    t.pass().await;
+    t.pass().await;
+    assert!(t.snapshot().unmatched.is_empty(), "the old report ended");
+}
+
+#[tokio::test]
+async fn c7_a_named_process_not_in_its_scope_yet_is_awaited() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
+    let name = format!("app-chromium-{LP}.scope");
+    let path = format!("{APPS}/{name}");
+    // A helper first, the named process still in the launch scope.
+    proc_(&fake, 4800, LS + 2, LP, 1000, &path);
+    created(&mut t, &fake, &name, 160).await;
+    assert!(t.follow.candidates.contains_key(&path), "awaited, not dropped");
+    assert!(t.snapshot().unmatched.is_empty());
+    proc_(&fake, LP, LS, 1, 1000, &path);
+    t.on_watch_event(Some(WatchEvent::Modified(wd_of(
+        &fake,
+        &format!("{path}/cgroup.events"),
+    ))));
+    t.pass().await;
+    assert!(followed(&t, &path).is_some());
+}
+
+#[tokio::test]
+async fn f10_a_crowded_snap_scope_tests_the_launched_process_first() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
+    proc_(&fake, 900, 10, 1, 1000, &format!("{MGR}/init.scope"));
+    let name = "snap.firefox.firefox-0d2c8a6e-1b3f-4c5d-9e7f-a1b2c3d4e5f6.scope";
+    let path = format!("{APPS}/{name}");
+    // More processes than tested, listed before the launched one.
+    for pid in 100..(100 + 2 * follow::STEPS as u32) {
+        proc_(&fake, pid, LS + 1, 900, 1000, &path);
+    }
+    proc_(&fake, LP, LS, 1, 1000, &path);
+    created(&mut t, &fake, name, 160).await;
+    assert!(followed(&t, &path).is_some());
+}
+
+#[tokio::test]
+async fn c9_f8_retained_launches_go_only_when_proven_dead() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
+    // Unreadable process after its window, its scope gone: kept.
+    t.attachments.remove(&launch_key());
+    let l = t.follow.launches.get_mut(&launch_key()).unwrap();
+    l.since = Instant::now()
+        .checked_sub(follow::AWAIT + Duration::from_secs(1))
+        .unwrap();
+    l.gone = Some(Instant::now().checked_sub(Duration::from_secs(60)).unwrap());
+    fake.0.lock().unwrap().proc_unreadable.insert(LP);
+    t.prune_launches(false).await;
+    assert!(t.follow.launches.contains_key(&launch_key()), "unreadable is not dead");
+    fake.0.lock().unwrap().proc_unreadable.clear();
+    // The bound reached with dead launches whose scopes are gone: a new
+    // launch takes their place at once, within their window (F8).
+    t.follow.launches.clear();
+    for i in 0..follow::RETAIN_PER_UID as u64 {
+        let key = (Number::new(1).unwrap(), 3000 + i);
+        t.follow.launches.insert(
+            key,
+            follow::Launch {
+                group: GroupKey::Launcher("web".into()),
+                uid: 1000,
+                pid: 30_000 + i as u32,
+                start: LS,
+                scope: format!("{APPS}/polywan-web-{i:08x}.scope"),
+                since: Instant::now(),
+                gone: None,
+            },
+        );
+    }
+    let mut a = Attachment {
+        group: Number::new(1).unwrap(),
+        key: GroupKey::Launcher("web".into()),
+        cgroup: SCOPE.into(),
+        cgroup_id: 150,
+        pin: pin_path(1, 150),
+        in_place: false,
+        coverage_unknown: false,
+        since: now(),
+        origin: Some(Origin::Launch {
+            uid: 1000,
+            manager: MGR.into(),
+            pid: LP,
+            start_time: LS,
+        }),
+    };
+    a.cgroup_id = 150;
+    t.attachments.insert(launch_key(), a);
+    t.follow_admit(launch_key()).await;
+    assert!(t.follow.launches.contains_key(&launch_key()));
+    assert!(!t.follow.unadmitted.contains(&launch_key()));
+}
+
+#[tokio::test]
+async fn m2_a_users_application_failures_are_reported_once() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    {
+        let mut w = fake.0.lock().unwrap();
+        for i in 0..PER_UID as u64 {
+            w.cgroups.insert(format!("{APPS}/app-x-{}.scope", i + 1), 5000 + i);
+        }
+    }
+    let mut t = launch_task(&fake, vec![application(1, "x")]);
+    t.watch.started();
+    t.pass().await;
+    t.new_failures.clear();
+    // Failing scopes made and removed in a loop: one report.
+    for i in 0..10u64 {
+        let name = format!("app-x-{}.scope", 900 + i);
+        let path = format!("{APPS}/{name}");
+        fake.0.lock().unwrap().cgroups.insert(path.clone(), 9000 + i);
+        t.on_watch_event(Some(WatchEvent::Created {
+            wd: wd_of(&fake, APPS),
+            name: name.clone(),
+        }));
+        t.pass().await;
+        fake.0.lock().unwrap().cgroups.remove(&path);
+        t.on_watch_event(Some(WatchEvent::Deleted {
+            wd: wd_of(&fake, APPS),
+            name,
+        }));
+        t.pass().await;
+    }
+    assert_eq!(t.new_failures.len(), 1, "one event per user and cause");
+    assert!(t.reported.len() <= 2, "{:?}", t.reported);
+}
+
+#[tokio::test]
+async fn l2_a_users_launch_scopes_are_bounded() {
+    let fake = Fake::default();
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
+    for i in 0..super::apps::LAUNCHES_PER_UID as u64 {
+        t.attachments.insert(
+            (Number::new(1).unwrap(), 10_000 + i),
+            Attachment {
+                group: Number::new(1).unwrap(),
+                key: GroupKey::Launcher("web".into()),
+                cgroup: format!("{APPS}/app-e-{i}.scope"),
+                cgroup_id: 10_000 + i,
+                pin: pin_path(1, 10_000 + i),
+                in_place: true,
+                coverage_unknown: false,
+                since: now(),
+                origin: Some(Origin::Followed { launch: 150 }),
+            },
+        );
+    }
+    let d = t.dynamic_capacity(&format!("{APPS}/app-e-x.scope"), false, false).await;
+    assert!(d.is_some_and(|d| d.contains("user 1000")));
+    let other = "/user.slice/user-1001.slice/user@1001.service/app.slice/app-e-1.scope";
+    assert_eq!(
+        t.dynamic_capacity(other, false, false).await,
+        None,
+        "another user's room"
+    );
+}
+
+#[tokio::test]
+async fn r2_1_launches_nested_by_exec_follow_the_latest() {
+    let fake = Fake::default();
+    // `polywan launch web -- polywan launch vpn -- PROGRAM`: one process,
+    // two launches; `web`'s scope emptied, `vpn`'s holds it.
+    let mut t = follow_task(&fake, vec![launcher(1, "web"), launcher(2, "vpn")]).await;
+    const INNER: &str = "/user.slice/user-1000.slice/user@1000.service/app.slice/polywan-vpn-0a1b2c3e.scope";
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert(INNER.into(), 170);
+        w.pins.insert(pin_path(2, 170), Some(facts(170, TAG)));
+    }
+    proc_(&fake, LP, LS, 1, 1000, INNER);
+    let mut a = t.attachments[&launch_key()].clone();
+    a.group = Number::new(2).unwrap();
+    a.key = GroupKey::Launcher("vpn".into());
+    a.cgroup = INNER.into();
+    a.cgroup_id = 170;
+    a.pin = pin_path(2, 170);
+    t.attachments.insert((Number::new(2).unwrap(), 170), a);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    t.follow_admit((Number::new(2).unwrap(), 170)).await;
+    let path = format!("{APPS}/app-chromium-{LP}.scope");
+    proc_(&fake, LP, LS, 1, 1000, &path);
+    created(&mut t, &fake, &format!("app-chromium-{LP}.scope"), 180).await;
+    assert_eq!(group_of(&t, &path), Some(GroupKey::Launcher("vpn".into())));
+}
+
+#[tokio::test]
+async fn r2_4_a_crowded_scope_is_judged_window_by_window() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
+    proc_(&fake, 900, 10, 1, 1000, &format!("{MGR}/init.scope"));
+    let name = "snap.firefox.firefox-0d2c8a6e-1b3f-4c5d-9e7f-a1b2c3d4e5f6.scope";
+    let path = format!("{APPS}/{name}");
+    // 150 unrelated processes listed first, then a child of the launched
+    // process (which stays in the launch scope).
+    for pid in 100..250 {
+        proc_(&fake, pid, LS + 1, 900, 1000, &path);
+    }
+    proc_(&fake, 5000, LS + 2, LP, 1000, &path);
+    created(&mut t, &fake, name, 160).await;
+    for _ in 0..4 {
+        if followed(&t, &path).is_some() {
+            break;
+        }
+        t.follow.candidates.get_mut(&path).unwrap().due = true;
+        t.pass().await;
+    }
+    assert!(followed(&t, &path).is_some(), "the third window holds it");
+}
+
+#[tokio::test]
+async fn r2_5_a_report_ends_when_its_group_holds_the_scope() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web"), application(2, "chromium")]).await;
+    let name = format!("app-chromium-{LP}.scope");
+    let path = created(&mut t, &fake, &name, 160).await;
+    proc_(&fake, LP, LS, 1, 1000, &path);
+    t.follow.candidates.get_mut(&path).unwrap().due = true;
+    t.pass().await;
+    assert_eq!(t.snapshot().not_followed.len(), 1);
+    // The proof gone (no candidate any more), the scope attached by hand
+    // to the launch's group.
+    t.follow.candidates.remove(&path);
+    t.attachments.retain(|_, a| a.cgroup != path);
+    t.attachments.insert(
+        (Number::new(1).unwrap(), 160),
+        Attachment {
+            group: Number::new(1).unwrap(),
+            key: GroupKey::Launcher("web".into()),
+            cgroup: path.clone(),
+            cgroup_id: 160,
+            pin: pin_path(1, 160),
+            in_place: true,
+            coverage_unknown: false,
+            since: now(),
+            origin: Some(Origin::Pid),
+        },
+    );
+    t.pass().await;
+    assert!(t.snapshot().not_followed.is_empty());
+}
+
+#[tokio::test]
+async fn r3_1_an_unconcluded_window_is_never_forgotten() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
+    proc_(&fake, 900, 10, 1, 1000, &format!("{MGR}/init.scope"));
+    let name = "snap.firefox.firefox-0d2c8a6e-1b3f-4c5d-9e7f-a1b2c3d4e5f6.scope";
+    let path = format!("{APPS}/{name}");
+    for pid in 100..200 {
+        proc_(&fake, pid, LS + 1, 900, 1000, &path);
+    }
+    // A process of the first window cannot be read.
+    fake.0.lock().unwrap().proc_unreadable.insert(110);
+    created(&mut t, &fake, name, 160).await;
+    for _ in 0..3 {
+        t.follow.candidates.get_mut(&path).unwrap().due = true;
+        t.pass().await;
+    }
+    assert!(t.follow.candidates.contains_key(&path), "still judged");
+    assert!(t.snapshot().unmatched.is_empty(), "never concluded unproven");
+    // Readable again: a clean round concludes.
+    fake.0.lock().unwrap().proc_unreadable.clear();
+    for _ in 0..4 {
+        if let Some(c) = t.follow.candidates.get_mut(&path) {
+            c.due = true;
+            t.pass().await;
+        }
+    }
+    assert!(!t.follow.candidates.contains_key(&path), "unproven after a clean round");
+}
+
+#[tokio::test]
+async fn r4_1_a_chain_cut_by_the_budget_is_tested_again_whole() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
+    let init = format!("{MGR}/init.scope");
+    proc_(&fake, 900, 10, 1, 1000, &init);
+    let name = "snap.firefox.firefox-0d2c8a6e-1b3f-4c5d-9e7f-a1b2c3d4e5f6.scope";
+    let path = format!("{APPS}/{name}");
+    // 23 unrelated processes below a chain of 20 young ancestors: 43 reads
+    // each, 989 of the judgement's 1024.
+    for (i, pid) in (2000..2020).enumerate() {
+        proc_(&fake, pid, LS + 1, if i == 0 { 900 } else { pid - 1 }, 1000, &init);
+    }
+    for pid in 100..123 {
+        proc_(&fake, pid, LS + 2, 2019, 1000, &path);
+    }
+    // The launch's descendant, its launch-scope ancestor 21 steps up: 43
+    // reads, beyond what is left.
+    for (i, pid) in (3000..3020).enumerate() {
+        proc_(&fake, pid, LS + 1, if i == 0 { LP } else { pid - 1 }, 1000, &init);
+    }
+    proc_(&fake, 125, LS + 2, 3019, 1000, &path);
+    created(&mut t, &fake, name, 160).await;
+    for _ in 0..3 {
+        if followed(&t, &path).is_some() {
+            break;
+        }
+        t.follow.candidates.get_mut(&path).unwrap().due = true;
+        t.pass().await;
+    }
+    assert!(followed(&t, &path).is_some(), "proven with a fresh budget");
 }

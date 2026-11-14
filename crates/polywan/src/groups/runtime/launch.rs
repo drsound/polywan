@@ -302,12 +302,16 @@ impl<K: Kernel> Task<K> {
                     .into_iter()
                     .map(|(key, path, pin)| {
                         let v = scope(k, &path, &pin);
-                        (key, path, pin, v)
+                        // Another incarnation at the same path (a restarted
+                        // `app-ID.service`, or one created again during an
+                        // overflow): found again, not forgotten (C4, F5).
+                        let again = v == Scope::Ended && k.open(&path).is_ok();
+                        (key, path, pin, v, again)
                     })
                     .collect::<Vec<_>>()
             })
             .await;
-        for (key, path, pin, verdict) in verdicts {
+        for (key, path, pin, verdict, again) in verdicts {
             self.watch.unknown.remove(&key);
             match verdict {
                 Scope::Holds => {}
@@ -316,8 +320,21 @@ impl<K: Kernel> Task<K> {
                 }
                 Scope::Ended => {
                     tracing::info!("the scope {path} ended: its attachment is removed");
+                    let refind = self.attachments.get(&key).is_some_and(|a| {
+                        matches!(a.key, GroupKey::Application(_)) || matches!(a.origin, Some(Origin::Followed { .. }))
+                    });
                     self.remove_launch(key).await;
-                    self.drop_want(&path);
+                    match place_uid(&path) {
+                        Some(uid) if again && refind => {
+                            if let Some(w) = self.apps.wants.get_mut(&path) {
+                                w.fresh = true;
+                                w.in_place = true;
+                            }
+                            self.refound.push((uid, path));
+                            self.again = true;
+                        }
+                        _ => self.drop_want(&path),
+                    }
                 }
                 Scope::PinGone => {
                     tracing::warn!(
@@ -646,49 +663,26 @@ impl<K: Kernel> Task<K> {
         // (another group's slice whose unit is not resolved yet) is judged
         // before anything is attached below it: never an inverted
         // precedence that would cost that group its pin (Fable R1).
-        let waiting: Vec<u64> = self
-            .waiting
-            .values()
-            .filter_map(|(n, _)| match n {
-                Name::Group { cgroup_id, .. } => Some(*cgroup_id),
-                _ => None,
-            })
-            .collect();
-        if !waiting.is_empty() {
-            let (p, inode) = (path.clone(), opened.inode);
-            let inodes = self
-                .k(move |k| {
-                    let mut v = vec![inode];
-                    for a in ancestors(&p) {
-                        v.push(k.open(&a)?.inode);
-                    }
-                    Ok::<_, OpenError>(v)
-                })
-                .await;
-            let inodes = match inodes {
-                Ok(v) => v,
-                Err(OpenError::Io(e)) => {
-                    return refused(
-                        ErrorCode::AttachmentFailed,
-                        format!("a control group around {path} cannot be opened ({e}); {again}"),
-                    );
-                }
-                Err(_) => {
-                    return refused(
-                        ErrorCode::TargetChanged,
-                        format!("{path} ended before it could be attached; {again}"),
-                    );
-                }
-            };
-            if waiting
-                .iter()
-                .any(|id| inodes.iter().any(|i| cgroup::designates(*i, *id)))
-            {
+        match self.waiting_around_held(&path, Some(opened.inode)).await {
+            Ok(false) => {}
+            Ok(true) => {
                 return refused(
                     ErrorCode::AttachmentFailed,
                     format!(
                         "an attachment of {path} or of a control group around it, found at PolyWAN's start, cannot be judged yet (see polywan status); {again}"
                     ),
+                );
+            }
+            Err(OpenError::Io(e)) => {
+                return refused(
+                    ErrorCode::AttachmentFailed,
+                    format!("a control group around {path} cannot be opened ({e}); {again}"),
+                );
+            }
+            Err(_) => {
+                return refused(
+                    ErrorCode::TargetChanged,
+                    format!("{path} ended before it could be attached; {again}"),
                 );
             }
         }
@@ -761,7 +755,7 @@ impl<K: Kernel> Task<K> {
         let mut fresh = None;
         if reused.is_none() {
             // Ended dynamic attachments free their place first (F3).
-            if let Some(detail) = self.dynamic_capacity(None, true).await {
+            if let Some(detail) = self.dynamic_capacity(&path, false, true).await {
                 self.report(&g, &path, AttachmentFailure::Capacity, None, detail.clone());
                 return refused(ErrorCode::AttachmentFailed, format!("{detail}; {again} later"));
             }

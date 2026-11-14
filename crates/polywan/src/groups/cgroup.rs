@@ -151,11 +151,21 @@ pub fn children(dir: &Opened) -> io::Result<Vec<String>> {
 }
 
 /// The processes of the opened control group (its `cgroup.procs`), at
-/// most `max` of them (design note 16 D5).
+/// most `max` of them, read no further (design note 16 D5, C7).
 pub fn procs(dir: &Opened, max: usize) -> io::Result<Vec<u32>> {
+    use std::io::BufRead;
     use std::os::fd::AsRawFd;
-    let text = std::fs::read_to_string(format!("/proc/self/fd/{}/cgroup.procs", dir.dir.as_raw_fd()))?;
-    Ok(text.lines().filter_map(|l| l.trim().parse().ok()).take(max).collect())
+    let file = std::fs::File::open(format!("/proc/self/fd/{}/cgroup.procs", dir.dir.as_raw_fd()))?;
+    let mut out = Vec::new();
+    for line in io::BufReader::new(file).lines() {
+        if out.len() >= max {
+            break;
+        }
+        if let Ok(pid) = line?.trim().parse() {
+            out.push(pid);
+        }
+    }
+    Ok(out)
 }
 
 /// A process as following reads it (design note 16 D5, C6).
@@ -207,6 +217,18 @@ pub fn proc_info(pid: u32) -> io::Result<Option<ProcInfo>> {
         })),
         Some(_) => Ok(None),
         None => Err(bad()),
+    }
+}
+
+/// The parent and the start time of the process `pid` now, from its
+/// `stat` alone (a child read again in following's chain, item 17).
+pub fn proc_stat(pid: u32) -> io::Result<Option<(u32, u64)>> {
+    match std::fs::read(format!("/proc/{pid}/stat")) {
+        Ok(b) => stat_ppid_start(&b)
+            .map(Some)
+            .ok_or_else(|| io::Error::other(format!("/proc/{pid} cannot be parsed"))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(nix::libc::ESRCH) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 

@@ -70,14 +70,24 @@ pub const RECHECKS: [u64; 5] = [5, 20, 100, 500, 2000];
 pub const RECONCILE: Duration = Duration::from_secs(2);
 /// The pruning of retained data (R2-2).
 const PRUNE: Duration = Duration::from_secs(30);
-/// A Snap scope's processes tested, at most.
+/// A Snap or Flatpak scope's processes tested per judgement, at most.
 const SCOPE_PROCS: usize = 64;
+/// A unit found: its uid, path and application.
+type Found = (u32, String, App);
+
+/// Units found opened at once when they become candidates.
+const CHUNK: usize = 64;
+/// A judgement goes on at most this far in a scope's list, then from its
+/// start again.
+const OFFSET_MAX: usize = 4096;
 /// Reported failures of dynamic groups checked per pruning (R2-2).
 const PRUNE_REPORTED: usize = 256;
 
 /// A retained launch (D6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
+    /// Its group: a number given again to another group is not it (F14).
+    pub group: GroupKey,
     pub uid: u32,
     pub pid: u32,
     pub start: u64,
@@ -105,8 +115,15 @@ pub struct Candidate {
     pub due: bool,
     /// Its `cgroup.events` watch.
     pub wd: Option<i32>,
-    /// The retry's backoff after a proven chain failed to be followed.
+    /// The retry's backoff after a proven chain failed to be followed or
+    /// an unresolved judgement (L3).
     pub backoff: Duration,
+    /// Judged empty last: it may yield its place to a newcomer (R2-3).
+    pub empty: bool,
+    /// Where its next judgement goes on in its list of processes.
+    pub offset: usize,
+    /// Something in this round of windows could not be concluded.
+    pub doubt: bool,
 }
 
 /// A scope following reports (D7).
@@ -126,6 +143,9 @@ pub enum Report {
 #[derive(Clone, Debug)]
 struct Reported {
     uid: u32,
+    /// The scope's incarnation: one created again at the path is not it
+    /// (C5).
+    inode: u64,
     report: Report,
     at: Instant,
 }
@@ -154,6 +174,9 @@ pub struct Follow {
     unwatch: Vec<i32>,
     /// Where the pruning of reported failures resumes.
     reported_from: Option<(Number, String, String)>,
+    /// The origin of the reconciliation's grid: candidates judged again
+    /// share its instants, one wake-up for all (Fable's view 3).
+    origin: Option<Instant>,
 }
 
 impl Follow {
@@ -194,6 +217,14 @@ impl Follow {
     pub fn empty(&self) -> bool {
         self.launches.is_empty() && self.candidates.is_empty() && self.reports.is_empty()
     }
+
+    /// The first instant of the reconciliation's grid at or after `at`.
+    fn grid(&mut self, at: Instant) -> Instant {
+        let origin = *self.origin.get_or_insert(at);
+        let step = RECONCILE.as_millis().max(1);
+        let n = at.saturating_duration_since(origin).as_millis().div_ceil(step);
+        origin + Duration::from_millis(u64::try_from(n * step).unwrap_or(u64::MAX))
+    }
 }
 
 /// A process of a chain: the scope's, then its ancestors.
@@ -221,9 +252,14 @@ enum Judged {
     Gone,
     /// Another incarnation at its path.
     Replaced,
+    /// Empty, or its named process not in it yet.
     Empty,
-    /// Something could not be read, or the walk was too long.
-    Unresolved(String),
+    /// Something could not be read, the walk was too long, or not every
+    /// process could be tested (where the next judgement goes on in the
+    /// scope's list).
+    /// The flag: something tested in this round of windows could not be
+    /// concluded.
+    Unresolved(String, Option<usize>, bool),
     Proven {
         launch: (Number, u64),
         pid: u32,
@@ -235,42 +271,75 @@ enum Judged {
     },
 }
 
+/// A process tested by a judgement.
+enum Chain {
+    /// No such process now, or not of that uid.
+    Absent,
+    /// It exists, not in that scope.
+    Elsewhere,
+    /// It, then its ancestors, oldest last, and whether the walk was cut.
+    Links(Vec<Link>, Cut),
+}
+
+/// Whether a chain's walk was cut.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    Whole,
+    /// By [`STEPS`]: deeper than following looks.
+    Deep,
+    /// By the judgement's budget: tested again, whole, at the next one.
+    Budget,
+}
+
+/// The `/proc` reads one judgement may make (L3).
+const BUDGET: usize = 1024;
+
 /// The process `pid`, in the scope at `path` and of `uid`, then its
-/// ancestors, oldest last; it stops at PID 1, at an ancestor older than
-/// `floor`, at a link that changed or ended. `Ok(None)` when `pid` is not
-/// such a process; the flag says the walk reached [`STEPS`].
-fn chain<K: Kernel>(k: &mut K, pid: u32, path: &str, uid: u32, floor: u64) -> io::Result<Option<(Vec<Link>, bool)>> {
+/// ancestors; it stops at PID 1, at an ancestor older than `floor`, at a
+/// link that changed or ended. Each read is taken from `budget`.
+fn chain<K: Kernel>(k: &mut K, pid: u32, path: &str, uid: u32, floor: u64, budget: &mut usize) -> io::Result<Chain> {
+    *budget = budget.saturating_sub(1);
     let Some(first) = k.process(pid)? else {
-        return Ok(None);
+        return Ok(Chain::Absent);
     };
-    if first.cgroup.as_deref() != Some(path) || first.uid != uid {
-        return Ok(None);
+    if first.uid != uid {
+        return Ok(Chain::Absent);
+    }
+    if first.cgroup.as_deref() != Some(path) {
+        return Ok(Chain::Elsewhere);
     }
     let mut links = vec![Link {
         pid,
         start: first.start,
         cgroup: first.cgroup.clone(),
     }];
-    let mut cur = (pid, first);
+    let (mut cur, mut ppid) = ((pid, first.start), first.ppid);
     for _ in 0..STEPS {
-        let ppid = cur.1.ppid;
         if ppid <= 1 {
-            return Ok(Some((links, false)));
+            return Ok(Chain::Links(links, Cut::Whole));
         }
+        if *budget < 2 {
+            return Ok(Chain::Links(links, Cut::Budget));
+        }
+        *budget = budget.saturating_sub(1);
         let Some(parent) = k.process(ppid)? else {
-            return Ok(Some((links, false)));
+            return Ok(Chain::Links(links, Cut::Whole));
         };
-        // The child read again after its parent: the same process, with
-        // the same parent (C6).
-        match k.process(cur.0)? {
-            Some(again) if again.start == cur.1.start && again.ppid == ppid => {}
-            // The scope's own process changed: not that process.
-            _ if links.len() == 1 => return Ok(None),
-            _ => return Ok(Some((links, false))),
+        // The child read again after its parent, its identity only (item
+        // 17): the same process, with the same parent (C6).
+        *budget = budget.saturating_sub(1);
+        match k.stat(cur.0)? {
+            Some((again_ppid, again_start)) if again_start == cur.1 && again_ppid == ppid => {}
+            // Another process with that PID: the scope's own one changed.
+            Some((_, again_start)) if again_start != cur.1 && links.len() == 1 => return Ok(Chain::Absent),
+            None if links.len() == 1 => return Ok(Chain::Absent),
+            // Its parent changed or it ended: the ancestry is lost, the
+            // links read stand (F9).
+            _ => return Ok(Chain::Links(links, Cut::Whole)),
         }
         // A parent younger than its child: its PID was given again.
-        if parent.start > cur.1.start {
-            return Ok(Some((links, false)));
+        if parent.start > cur.1 {
+            return Ok(Chain::Links(links, Cut::Whole));
         }
         links.push(Link {
             pid: ppid,
@@ -278,42 +347,57 @@ fn chain<K: Kernel>(k: &mut K, pid: u32, path: &str, uid: u32, floor: u64) -> io
             cgroup: parent.cgroup.clone(),
         });
         if parent.start < floor {
-            return Ok(Some((links, false)));
+            return Ok(Chain::Links(links, Cut::Whole));
         }
-        cur = (ppid, parent);
+        cur = (ppid, parent.start);
+        ppid = parent.ppid;
     }
-    Ok(Some((links, true)))
+    Ok(Chain::Links(links, Cut::Deep))
 }
 
 /// The launch, if any, whose chain `links` proves (D5): the launched
-/// process itself, or an ancestor in its launch scope, that scope still
-/// its incarnation.
-fn proves<K: Kernel>(
-    k: &mut K,
-    links: &[Link],
-    launches: &[((Number, u64), Launch, Option<PathBuf>)],
-) -> Option<(Number, u64)> {
-    let first = links.first()?;
-    for (key, l, pin) in launches {
-        if first.pid == l.pid && first.start == l.start {
-            return Some(*key);
-        }
-        if first.start < l.start {
-            continue;
-        }
-        for a in &links[1..] {
-            if a.start < l.start {
-                break;
+/// process itself first, for every launch; then the ancestors, nearest
+/// first, each in the launch scope that holds it, that scope still its
+/// launch's incarnation (F1: nested launches follow the nearest).
+fn proves<K: Kernel>(k: &mut K, links: &[Link], launches: &[((Number, u64), Launch, Option<PathBuf>)]) -> Proof {
+    let Some(first) = links.first() else {
+        return Proof::None;
+    };
+    // Launches nested by `exec` (`polywan launch a -- polywan launch b --
+    // PROGRAM`) share the process: the nearest is the one whose launch
+    // scope was made last, which has the greater control group ID (kernfs
+    // gives new directories increasing IDs, measured; the order survives a
+    // restart, unlike the acknowledgement's time, Codex R2-1, R3-2).
+    if let Some((key, ..)) = launches
+        .iter()
+        .filter(|(_, l, _)| first.pid == l.pid && first.start == l.start)
+        .max_by_key(|(key, ..)| key.1)
+    {
+        return Proof::Launch(*key);
+    }
+    for a in &links[1..] {
+        for (key, l, pin) in launches {
+            if first.start < l.start || a.start < l.start || a.cgroup.as_deref() != Some(l.scope.as_str()) {
+                continue;
             }
-            if a.cgroup.as_deref() == Some(l.scope.as_str()) {
-                if pin.as_ref().is_some_and(|p| scope(k, &l.scope, p) == Scope::Holds) {
-                    return Some(*key);
-                }
-                break;
+            match pin.as_ref().map(|p| scope(k, &l.scope, p)) {
+                Some(Scope::Holds) => return Proof::Launch(*key),
+                // The nearest launch scope unreadable now: judged again,
+                // never an outer launch instead (Fable N2).
+                Some(Scope::Unknown) => return Proof::Unknown,
+                _ => {}
             }
         }
     }
-    None
+    Proof::None
+}
+
+/// What a chain proves.
+enum Proof {
+    Launch((Number, u64)),
+    /// A launch scope on the chain could not be read.
+    Unknown,
+    None,
 }
 
 fn judge<K: Kernel>(
@@ -326,44 +410,108 @@ fn judge<K: Kernel>(
     let opened = match k.open(path) {
         Ok(o) if o.inode == c.inode => o,
         Ok(_) => return Judged::Replaced,
-        Err(OpenError::Io(e)) => return Judged::Unresolved(e.to_string()),
+        Err(OpenError::Io(e)) => return Judged::Unresolved(e.to_string(), None, false),
         Err(_) => return Judged::Gone,
     };
-    let procs = match k.procs(&opened, SCOPE_PROCS) {
+    // The list read up to one more than this judgement's window: a scope
+    // with more processes is judged window by window, each retry going on
+    // where the last stopped (Codex R2-4).
+    let procs = match k.procs(&opened, c.offset + SCOPE_PROCS + 1) {
         Ok(p) => p,
-        Err(e) => return Judged::Unresolved(e.to_string()),
+        Err(e) => return Judged::Unresolved(e.to_string(), None, false),
     };
     if procs.is_empty() {
         return Judged::Empty;
     }
-    let tested = match app.pid {
-        Some(p) => vec![p],
-        None => procs,
+    let off = if c.offset < procs.len() { c.offset } else { 0 };
+    let end = (off + SCOPE_PROCS).min(procs.len());
+    // The window's end when the list goes on; `None` when it is the last.
+    let mut next = (app.pid.is_none() && procs.len() > end).then_some(end);
+    // Each tested process with its place in the list (`None`: tested
+    // first, a retained launch's launched process).
+    let tested: Vec<(u32, Option<usize>)> = match app.pid {
+        Some(p) => vec![(p, None)],
+        // By its processes: the retained launches' launched processes
+        // first (`cgroup.procs` has no order, F10), then the window.
+        None => {
+            let mut first: Vec<u32> = launches.iter().map(|l| l.1.pid).collect();
+            first.sort_unstable();
+            first.dedup();
+            let mut v: Vec<(u32, Option<usize>)> = first.iter().map(|p| (*p, None)).collect();
+            v.extend(
+                (off..end)
+                    .filter(|i| !first.contains(&procs[*i]))
+                    .map(|i| (procs[i], Some(i))),
+            );
+            v
+        }
     };
     let floor = launches.iter().map(|l| l.1.start).min().unwrap_or(0);
+    let mut budget = BUDGET;
     let mut starts = Vec::new();
+    // Something tested that could not be concluded (a read error, a chain
+    // cut short, a launch scope unreadable).
     let mut unresolved = None;
-    for pid in tested {
-        match chain(k, pid, path, uid, floor) {
-            Ok(Some((links, deep))) => {
-                if let Some(launch) = proves(k, &links, launches) {
-                    return Judged::Proven {
-                        launch,
-                        pid,
-                        start: links[0].start,
-                    };
+    let mut cut = None;
+    for (pid, at) in tested {
+        if budget == 0 {
+            cut = Some(format!("{path}'s processes need more than {BUDGET} reads"));
+            // Going on from this process at the next judgement.
+            next = Some(at.unwrap_or(off));
+            break;
+        }
+        match chain(k, pid, path, uid, floor, &mut budget) {
+            Ok(Chain::Links(links, cut_by)) => {
+                match proves(k, &links, launches) {
+                    Proof::Launch(launch) => {
+                        return Judged::Proven {
+                            launch,
+                            pid,
+                            start: links[0].start,
+                        };
+                    }
+                    Proof::Unknown => unresolved = Some(format!("a launch scope above process {pid} cannot be read")),
+                    Proof::None => {}
                 }
-                starts.push(links[0].start);
-                if deep {
-                    unresolved = Some(format!("the ancestors of process {pid} go deeper than {STEPS}"));
+                match cut_by {
+                    Cut::Whole => starts.push(links[0].start),
+                    Cut::Deep => {
+                        starts.push(links[0].start);
+                        unresolved = Some(format!("the ancestors of process {pid} go deeper than PolyWAN looks"));
+                    }
+                    // Its chain tested again, whole, with the next
+                    // judgement's budget (one chain needs at most 2 ×
+                    // STEPS + 1 reads, within it; Codex R4-1).
+                    Cut::Budget => {
+                        cut = Some(format!("{path}'s processes need more than {BUDGET} reads"));
+                        next = Some(at.unwrap_or(off));
+                        break;
+                    }
                 }
             }
-            Ok(None) => {}
+            // The scope's named process not in it yet (C7): awaited like an
+            // empty scope's.
+            Ok(Chain::Elsewhere) if app.pid.is_some() => return Judged::Empty,
+            Ok(_) => {}
             Err(e) => unresolved = Some(e.to_string()),
         }
     }
-    match unresolved {
-        Some(why) => Judged::Unresolved(why),
+    // Unproven only after a whole round of windows in which everything
+    // tested was concluded; otherwise the next round starts again from the
+    // list's start (Codex R3-1).
+    let doubt = c.doubt || unresolved.is_some();
+    match next {
+        Some(n) => {
+            let why = unresolved
+                .or(cut)
+                .unwrap_or_else(|| format!("{path} holds more than {SCOPE_PROCS} processes"));
+            Judged::Unresolved(why, Some(n), doubt)
+        }
+        None if doubt => Judged::Unresolved(
+            unresolved.unwrap_or_else(|| format!("some of {path}'s processes could not be judged")),
+            None,
+            false,
+        ),
         None => Judged::Unproven { starts },
     }
 }
@@ -371,39 +519,49 @@ fn judge<K: Kernel>(
 impl<K: Kernel> Task<K> {
     /// Retains a launch for following (D6): a user's `polywan launch`.
     pub(super) async fn follow_admit(&mut self, key: (Number, u64)) {
+        self.admit(key, false).await;
+    }
+
+    /// [`Self::follow_admit`]; `again`: a launch refused before, tried at a
+    /// pruning (its refusal logged once, Fable N1).
+    async fn admit(&mut self, key: (Number, u64), again: bool) -> bool {
         if self.follow.launches.contains_key(&key) || self.follow.unadmitted.contains(&key) {
-            return;
+            return false;
         }
         let Some(a) = self.attachments.get(&key) else {
-            return;
+            return false;
         };
         let Some(Origin::Launch {
             uid, pid, start_time, ..
         }) = a.origin.clone()
         else {
-            return;
+            return false;
         };
         if uid == 0 || !matches!(a.key, GroupKey::Launcher(_)) {
-            return;
+            return false;
         }
-        let scope = a.cgroup.clone();
+        let (scope, group) = (a.cgroup.clone(), a.key.clone());
         let full = |f: &Follow| {
             f.launches.len() >= RETAIN || f.launches.values().filter(|l| l.uid == uid).count() >= RETAIN_PER_UID
         };
         if full(&self.follow) {
-            self.prune_launches().await;
+            self.prune_launches(true).await;
         }
         if full(&self.follow) {
-            tracing::warn!(
-                "the launch in {scope} cannot be followed: {RETAIN_PER_UID} launches of user {uid} (or {RETAIN} in all) are followed already"
-            );
+            if !again {
+                tracing::warn!(
+                    "the launch in {scope} cannot be followed: {RETAIN_PER_UID} launches of user {uid} (or {RETAIN} in all) are followed already"
+                );
+            }
             self.follow.unadmitted.insert(key);
-            return;
+            self.schedule_prune();
+            return false;
         }
         tracing::debug!("following: the launch in {scope} awaits following (process {pid})");
         self.follow.launches.insert(
             key,
             Launch {
+                group,
                 uid,
                 pid,
                 start: start_time,
@@ -413,6 +571,7 @@ impl<K: Kernel> Task<K> {
             },
         );
         self.schedule_prune();
+        true
     }
 
     fn schedule_prune(&mut self) {
@@ -445,14 +604,7 @@ impl<K: Kernel> Task<K> {
             .collect();
         let mut new = Vec::new();
         for (uid, path, _) in units {
-            if self.follow.candidates.contains_key(path)
-                || self
-                    .follow
-                    .reports
-                    .get(path)
-                    .is_some_and(|r| matches!(r.report, Report::Unmatched { .. }))
-                || followed.contains(path)
-            {
+            if self.follow.candidates.contains_key(path) || followed.contains(path) {
                 continue;
             }
             let Some(app) = launch::last_component(path).and_then(super::apps::parse_unit) else {
@@ -465,35 +617,78 @@ impl<K: Kernel> Task<K> {
         if new.is_empty() {
             return;
         }
-        let mut admitted = Vec::new();
-        for (uid, path, app) in new {
-            if self.make_room(uid) {
-                admitted.push((uid, path, app));
-            } else {
-                self.follow.rescan.insert(uid);
-            }
-        }
-        // Opened (its incarnation) and watched before their population is
-        // read (R2-4); one gone already is no candidate.
+        // Opened first (their incarnations): one gone already is no
+        // candidate, nor one reported unmatched in this incarnation, which
+        // never takes a place (C5, Fable N3). In chunks, so that the
+        // descriptors held at once stay few (Codex R3-3); one that cannot be
+        // opened for another reason is found again by a walk.
+        let unmatched: BTreeMap<String, u64> = self
+            .follow
+            .reports
+            .iter()
+            .filter(|(_, r)| matches!(r.report, Report::Unmatched { .. }))
+            .map(|(p, r)| (p.clone(), r.inode))
+            .collect();
         let running = self.watch.running;
-        let paths: Vec<String> = admitted.iter().map(|a| a.1.clone()).collect();
-        let opened = self
-            .k(move |k| {
-                paths
-                    .iter()
-                    .map(|p| {
-                        let o = k.open(p).ok()?;
-                        let wd = if running { k.watch_events(&o).ok() } else { None };
-                        Some((o.inode, wd))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .await;
+        let mut opened: Vec<(Found, (u64, Option<i32>))> = Vec::new();
+        let mut failed = false;
+        let mut rest = new.into_iter().peekable();
+        while rest.peek().is_some() {
+            let chunk: Vec<(u32, String, App)> = rest.by_ref().take(CHUNK).collect();
+            let paths: Vec<String> = chunk.iter().map(|n| n.1.clone()).collect();
+            let unmatched = unmatched.clone();
+            let found = self
+                .k(move |k| {
+                    paths
+                        .iter()
+                        .map(|p| match k.open(p) {
+                            Ok(o) if unmatched.get(p) == Some(&o.inode) => Ok(None),
+                            Ok(o) => Ok(Some(o)),
+                            Err(OpenError::Io(_)) => Err(()),
+                            Err(_) => Ok(None),
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            // Places taken one at a time, those of this batch counted (C1).
+            let mut admitted: Vec<(u32, String, App, Opened)> = Vec::new();
+            for ((uid, path, app), o) in chunk.into_iter().zip(found) {
+                let o = match o {
+                    Ok(Some(o)) => o,
+                    Ok(None) => continue,
+                    Err(()) => {
+                        failed = true;
+                        continue;
+                    }
+                };
+                let mine =
+                    admitted.iter().filter(|a| a.0 == uid).count() + opened.iter().filter(|(a, _)| a.0 == uid).count();
+                if self.make_room(uid, mine, admitted.len() + opened.len()) {
+                    admitted.push((uid, path, app, o));
+                } else {
+                    self.follow.rescan.insert(uid);
+                }
+            }
+            // Watched before their population is read (R2-4); the
+            // descriptors closed then.
+            let watched = self
+                .k(move |k| {
+                    admitted
+                        .into_iter()
+                        .map(|(uid, path, app, o)| {
+                            let wd = if running { k.watch_events(&o).ok() } else { None };
+                            ((uid, path, app), (o.inode, wd))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            opened.extend(watched);
+        }
+        if failed {
+            self.watch.overflowed();
+        }
         let now = Instant::now();
-        for ((uid, path, app), o) in admitted.into_iter().zip(opened) {
-            let Some((inode, wd)) = o else {
-                continue;
-            };
+        for ((uid, path, app), (inode, wd)) in opened {
             if let Some(wd) = wd {
                 self.follow.files.insert(wd, path.clone());
             }
@@ -506,26 +701,32 @@ impl<K: Kernel> Task<K> {
                     inode,
                     first: now,
                     step: 0,
-                    next: None,
+                    // Judged at once, also when found outside a pass.
+                    next: Some(now),
                     due: true,
                     wd,
                     backoff: Duration::ZERO,
+                    empty: false,
+                    offset: 0,
+                    doubt: false,
                 },
             );
         }
         self.schedule_prune();
     }
 
-    /// A place for a candidate of `uid`: the oldest empty candidate yields
-    /// its own when the bounds are reached (R2-3); `false` when none can.
-    fn make_room(&mut self, uid: u32) -> bool {
+    /// A place for a candidate of `uid`, `mine` of its own and `batch` in
+    /// all already promised: the oldest empty candidate yields its own
+    /// when the bounds are reached (R2-3); `false` when none can.
+    fn make_room(&mut self, uid: u32, mine: usize, batch: usize) -> bool {
         let f = &self.follow;
-        let mine = f.candidates.values().filter(|c| c.uid == uid).count();
-        if mine < CANDIDATES_PER_UID && f.candidates.len() < CANDIDATES {
+        let mine = mine + f.candidates.values().filter(|c| c.uid == uid).count();
+        let total = batch + f.candidates.len();
+        if mine < CANDIDATES_PER_UID && total < CANDIDATES {
             return true;
         }
-        // Waiting (not due), oldest first: of this uid when it is at its
-        // bound, otherwise of the uid with the most.
+        // Judged empty and waiting, oldest first: of this uid when it is at
+        // its bound, otherwise of the uid with the most (C1).
         let from = if mine >= CANDIDATES_PER_UID {
             uid
         } else {
@@ -538,7 +739,7 @@ impl<K: Kernel> Task<K> {
         let oldest = f
             .candidates
             .iter()
-            .filter(|(_, c)| c.uid == from && !c.due)
+            .filter(|(_, c)| c.uid == from && c.empty && !c.due)
             .min_by_key(|(_, c)| c.first)
             .map(|(p, _)| p.clone());
         let Some(p) = oldest else {
@@ -592,10 +793,23 @@ impl<K: Kernel> Task<K> {
         true
     }
 
+    /// The watcher's queue overflowed: a change of a candidate's file or
+    /// its removal may be lost, every candidate is judged again (C3, F6).
+    pub(super) fn follow_overflowed(&mut self) {
+        for c in self.follow.candidates.values_mut() {
+            c.due = true;
+        }
+        if !self.follow.reports.is_empty() {
+            self.follow.check.extend(self.follow.reports.keys().cloned());
+        }
+    }
+
     /// The watcher is gone, with every file watch: candidates judged by
-    /// their rechecks and the reconciliation.
+    /// their rechecks and the reconciliation, watched again once it is
+    /// back.
     pub(super) fn follow_lost(&mut self) {
         self.follow.files.clear();
+        self.follow.unwatch.clear();
         for c in self.follow.candidates.values_mut() {
             c.wd = None;
             c.due = true;
@@ -604,26 +818,102 @@ impl<K: Kernel> Task<K> {
 
     /// The following part of a pass: due candidates judged, data pruned.
     pub(super) async fn follow_pass(&mut self) {
-        // Launches of a launcher group no longer usable (a reload) are
-        // not followed.
-        let usable: BTreeSet<Number> = self
+        // Launches of a launcher group no longer usable (a reload), or
+        // whose number another group took, are not followed.
+        let usable: BTreeMap<Number, GroupKey> = self
             .setup
             .groups
             .iter()
             .filter(|g| g.launcher().is_some() && self.setup.usable(g))
-            .map(|g| g.number)
+            .map(|g| (g.number, g.key.clone()))
             .collect();
-        self.follow.launches.retain(|k, _| usable.contains(&k.0));
+        self.follow
+            .launches
+            .retain(|k, l| usable.get(&k.0).is_some_and(|g| *g == l.group));
         if std::mem::take(&mut self.follow.prune_due) {
             self.prune_follow().await;
         }
-        let checks = std::mem::take(&mut self.follow.check);
+        // A scope not followed that its launch's group now holds (attached
+        // by hand, the report's remedy): its report ends, whatever its proof
+        // (Codex R2-5).
+        if self
+            .follow
+            .reports
+            .values()
+            .any(|r| matches!(r.report, Report::NotFollowed { .. }))
+        {
+            let mut held: BTreeMap<&str, Vec<(Number, u64)>> = BTreeMap::new();
+            for a in self.attachments.values() {
+                held.entry(a.cgroup.as_str()).or_default().push((a.group, a.cgroup_id));
+            }
+            self.follow.reports.retain(|path, r| match &r.report {
+                Report::NotFollowed { launch, .. } => !held.get(path.as_str()).is_some_and(|v| {
+                    v.iter()
+                        .any(|(n, id)| *n == launch.0 && cgroup::designates(r.inode, *id))
+                }),
+                Report::Unmatched { .. } => true,
+            });
+        }
+        let checks: Vec<(String, u64)> = std::mem::take(&mut self.follow.check)
+            .into_iter()
+            .filter_map(|p| {
+                let inode = self.follow.reports.get(&p)?.inode;
+                Some((p, inode))
+            })
+            .collect();
         if !checks.is_empty() {
-            let gone: Vec<String> = self
-                .k(move |k| checks.into_iter().filter(|p| gone(k, p)).collect())
+            // Ended, or another incarnation at its path (C5).
+            let ended: Vec<String> = self
+                .k(move |k| {
+                    checks
+                        .into_iter()
+                        .filter(|(p, inode)| match k.open(p) {
+                            Ok(o) => o.inode != *inode,
+                            Err(OpenError::Io(_)) => false,
+                            Err(_) => true,
+                        })
+                        .map(|(p, _)| p)
+                        .collect()
+                })
                 .await;
-            for p in gone {
+            for p in ended {
                 self.follow.reports.remove(&p);
+            }
+        }
+        // Candidates not watched while the watcher runs (it was created
+        // again, or a watch failed): watched again (F6).
+        if self.watch.running {
+            let unwatched: Vec<(String, u64)> = self
+                .follow
+                .candidates
+                .iter()
+                .filter(|(_, c)| c.wd.is_none())
+                .map(|(p, c)| (p.clone(), c.inode))
+                .collect();
+            if !unwatched.is_empty() {
+                let wds: Vec<(String, Option<i32>)> = self
+                    .k(move |k| {
+                        unwatched
+                            .into_iter()
+                            .map(|(p, inode)| {
+                                let wd = k
+                                    .open(&p)
+                                    .ok()
+                                    .filter(|o| o.inode == inode)
+                                    .and_then(|o| k.watch_events(&o).ok());
+                                (p, wd)
+                            })
+                            .collect()
+                    })
+                    .await;
+                for (p, wd) in wds {
+                    let Some(wd) = wd else { continue };
+                    self.follow.files.insert(wd, p.clone());
+                    if let Some(c) = self.follow.candidates.get_mut(&p) {
+                        c.wd = Some(wd);
+                        c.due = true;
+                    }
+                }
             }
         }
         let due: Vec<String> = self
@@ -686,7 +976,7 @@ impl<K: Kernel> Task<K> {
         let own = self.own().await;
         match pid_target(Caller::User(c.uid), c.uid, path, own.as_deref(), &|_| true) {
             Ok(()) if path.ends_with(".scope") => {}
-            Err((ErrorCode::AttachmentFailed, _)) => return self.reconcile_later(path),
+            Err((ErrorCode::AttachmentFailed, _)) => return self.reconcile_later(path, false),
             _ => return self.drop_candidate(path),
         }
         // The candidate and the launches go to the blocking side and come
@@ -699,39 +989,47 @@ impl<K: Kernel> Task<K> {
             })
             .await;
         tracing::debug!("following judged {path}: {judged:?}");
+        if let Some(cand) = self.follow.candidates.get_mut(path) {
+            cand.empty = matches!(judged, Judged::Empty);
+        }
         match judged {
             Judged::Gone => self.drop_candidate(path),
             Judged::Replaced => {
                 // The new incarnation found again, judged at once.
                 self.drop_candidate(path);
                 self.found_candidates(&[(c.uid, path.to_owned(), true)]).await;
-                if let Some(c) = self.follow.candidates.get_mut(path) {
-                    c.due = false;
-                    c.next = Some(Instant::now());
-                }
             }
             Judged::Empty => {
-                let c = self.follow.candidates.get_mut(path).expect("a candidate");
-                let next = match RECHECKS.get(c.step) {
+                let now = Instant::now();
+                let cand = self.follow.candidates.get_mut(path).expect("a candidate");
+                let next = match RECHECKS.get(cand.step) {
                     Some(ms) => {
-                        c.step += 1;
-                        Some((c.first + Duration::from_millis(*ms)).max(Instant::now()))
+                        cand.step += 1;
+                        Some((cand.first + Duration::from_millis(*ms)).max(now))
                     }
                     // Its file's change judges it; without one, the
                     // reconciliation.
-                    None if c.wd.is_some() => None,
-                    None => Some(Instant::now() + RECONCILE),
+                    None if cand.wd.is_some() => None,
+                    None => Some(self.follow.grid(now + RECONCILE)),
                 };
-                c.next = next;
+                if let Some(cand) = self.follow.candidates.get_mut(path) {
+                    cand.next = next;
+                }
             }
-            Judged::Unresolved(why) => {
+            Judged::Unresolved(why, next, doubt) => {
                 tracing::debug!("following {path} is unresolved ({why}): judged again");
-                self.reconcile_later(path);
+                if let Some(c) = self.follow.candidates.get_mut(path) {
+                    // Wrapped round at a bound: the list read stays bounded,
+                    // and a new round begins.
+                    c.offset = next.filter(|n| *n < OFFSET_MAX).unwrap_or(0);
+                    c.doubt = doubt && c.offset != 0;
+                }
+                self.reconcile_later(path, true);
             }
             Judged::Proven { launch, pid, start } => match self.follow_scope(path, launch, pid, start, reclaimed).await
             {
                 Following::Done => self.drop_candidate(path),
-                Following::Later => self.reconcile_later(path),
+                Following::Later => self.reconcile_later(path, false),
                 // Retried with FR-REC-5's backoff while the scope and the
                 // launch's data last (FR-GRP-1).
                 Following::Failed => {
@@ -753,7 +1051,7 @@ impl<K: Kernel> Task<K> {
                     tracing::info!(
                         "the scope {path} appeared while a launch awaits following, but no launch explains it"
                     );
-                    self.add_report(path, c.uid, Report::Unmatched { pid: c.app.pid });
+                    self.add_report(path, c.uid, c.inode, Report::Unmatched { pid: c.app.pid });
                 }
             }
         }
@@ -775,11 +1073,21 @@ impl<K: Kernel> Task<K> {
         ) else {
             return Following::Done;
         };
-        if self
+        // Attached already (by `polywan attach --pid`, the report's remedy):
+        // its report ends when that attachment is this incarnation (C6).
+        if let Some(id) = self
             .attachments
             .values()
-            .any(|a| a.group == g.number && a.cgroup == path)
+            .find(|a| a.group == g.number && a.cgroup == path)
+            .map(|a| a.cgroup_id)
         {
+            let p = path.to_owned();
+            if self
+                .k(move |k| k.open(&p).is_ok_and(|o| cgroup::designates(o.inode, id)))
+                .await
+            {
+                self.follow.reports.remove(path);
+            }
             return Following::Done;
         }
         // A pin found at the start, not judged yet, may hold it or a
@@ -791,17 +1099,25 @@ impl<K: Kernel> Task<K> {
         }
         // Reported once (its retries are not), the report kept while the
         // attempts fail.
+        let inode = self.follow.candidates.get(path).map_or(0, |c| c.inode);
         let not_followed = |t: &mut Self, reason: NotFollowedReason| {
             if !t.follow.reports.contains_key(path) {
+                let remedy = match reason {
+                    NotFollowedReason::Conflict { .. } => "keep only one of the two policies and reload".to_owned(),
+                    _ => format!(
+                        "attach it now with polywan attach {} --pid {pid}",
+                        g.launcher().unwrap_or_default()
+                    ),
+                };
                 tracing::warn!(
-                    "the scope {path} of the launch in {} is not followed yet ({reason}): it is tried again; attach it now with polywan attach {} --pid {pid}",
-                    l.scope,
-                    g.launcher().unwrap_or_default()
+                    "the scope {path} of the launch in {} is not followed yet ({reason}): it is tried again; {remedy}",
+                    l.scope
                 );
             }
             t.add_report(
                 path,
                 l.uid,
+                inode,
                 Report::NotFollowed {
                     launch,
                     launch_scope: l.scope.clone(),
@@ -814,39 +1130,35 @@ impl<K: Kernel> Task<K> {
             not_followed(self, NotFollowedReason::Conflict { with, with_cgroup });
             return Following::Failed;
         }
-        if let Some(detail) = self.dynamic_capacity(None, !std::mem::replace(reclaimed, true)).await {
+        if let Some(detail) = self
+            .dynamic_capacity(path, false, !std::mem::replace(reclaimed, true))
+            .await
+        {
             not_followed(self, NotFollowedReason::Capacity(detail));
             return Following::Failed;
         }
-        let attached = self.attach_at(&g, path, true).await;
-        // Reported once by `attach_at`; the status shows it as not
-        // followed, retried by the candidate (FR-GRP-1: following is no
-        // request).
-        self.failures.remove(&(g.number, path.to_owned()));
-        if let Err(detail) = attached {
-            // A scope gone meanwhile is no failure.
-            let p = path.to_owned();
-            if self.k(move |k| gone(k, &p)).await {
-                return Following::Done;
+        // Reported as not followed, not as an attachment failure: the status
+        // shows it once, retried by the candidate (FR-GRP-1: following is
+        // no request; item 18).
+        let key = match self.try_attach_at(&g, path, true).await {
+            Ok(key) => key,
+            Err((_, detail)) => {
+                // A scope gone meanwhile is no failure.
+                let p = path.to_owned();
+                if self.k(move |k| gone(k, &p)).await {
+                    return Following::Done;
+                }
+                not_followed(self, NotFollowedReason::Failed(detail));
+                return Following::Failed;
             }
-            not_followed(self, NotFollowedReason::Failed(detail));
-            return Following::Failed;
-        }
-        let Some(key) = self
-            .attachments
-            .iter()
-            .find(|(_, a)| a.group == g.number && a.cgroup == path)
-            .map(|(k, _)| *k)
-        else {
-            return Following::Done;
         };
-        // The target again: the same process, still in that scope, which
-        // is still the one attached (C6).
-        let (p, id) = (path.to_owned(), key.1);
+        // The target again: the same process, of the launch's uid, still
+        // in that scope, which is still the one attached (C6, C8).
+        let (p, id, uid) = (path.to_owned(), key.1, l.uid);
         let still = self
             .k(move |k| {
                 let same_dir = k.open(&p).is_ok_and(|o| cgroup::designates(o.inode, id));
-                let same = matches!(k.process(pid), Ok(Some(i)) if i.start == start && i.cgroup.as_deref() == Some(p.as_str()));
+                let same = matches!(k.process(pid), Ok(Some(i)) if i.start == start && i.uid == uid && i.cgroup.as_deref() == Some(p.as_str()));
                 same_dir && same
             })
             .await;
@@ -877,15 +1189,37 @@ impl<K: Kernel> Task<K> {
         self.unwatch_all(wds).await;
     }
 
-    /// A candidate judged again by the reconciliation.
-    fn reconcile_later(&mut self, path: &str) {
+    /// A candidate judged again by the reconciliation, on its shared grid;
+    /// `grow`: an unresolved judgement, judged again with FR-REC-5's
+    /// backoff (L3).
+    fn reconcile_later(&mut self, path: &str, grow: bool) {
+        let Some(c) = self.follow.candidates.get_mut(path) else {
+            return;
+        };
+        let after = if grow {
+            c.backoff = next_backoff(c.backoff).max(RECONCILE);
+            c.backoff
+        } else {
+            RECONCILE
+        };
+        let at = self.follow.grid(Instant::now() + after);
         if let Some(c) = self.follow.candidates.get_mut(path) {
-            c.next = Some(Instant::now() + RECONCILE);
+            c.next = Some(at);
         }
     }
 
-    fn add_report(&mut self, path: &str, uid: u32, report: Report) {
+    /// Records a report; one already there is updated in place, keeping
+    /// its time, so that it neither evicts another nor counts as new
+    /// (C12).
+    fn add_report(&mut self, path: &str, uid: u32, inode: u64, report: Report) {
         let f = &mut self.follow;
+        if let Some(r) = f.reports.get_mut(path) {
+            if r.inode == inode {
+                r.report = report;
+                return;
+            }
+            f.reports.remove(path);
+        }
         let oldest = |f: &Follow, uid: Option<u32>| {
             f.reports
                 .iter()
@@ -907,6 +1241,7 @@ impl<K: Kernel> Task<K> {
             path.to_owned(),
             Reported {
                 uid,
+                inode,
                 report,
                 at: Instant::now(),
             },
@@ -914,17 +1249,24 @@ impl<K: Kernel> Task<K> {
         self.schedule_prune();
     }
 
-    /// The retained launches no longer needed are forgotten (D6, R2-2).
-    pub(super) async fn prune_launches(&mut self) {
+    /// The retained launches no longer needed are forgotten (D6, R2-2);
+    /// `full`: the bounds are reached, so a launch whose scope is gone and
+    /// whose launched process ended goes at once, within its window too
+    /// (it proves nothing any more, F8).
+    pub(super) async fn prune_launches(&mut self, full: bool) {
         let now = Instant::now();
         let mut ask = Vec::new();
         let keys: Vec<(Number, u64)> = self.follow.launches.keys().copied().collect();
         for key in keys {
-            let awaits = {
+            let (awaits, attached) = {
                 let l = &self.follow.launches[&key];
-                self.awaits(&key, l)
+                (self.awaits(&key, l), self.attachments.contains_key(&key))
             };
             let l = self.follow.launches.get_mut(&key).expect("a launch");
+            if full && !attached {
+                ask.push((key, l.pid, l.start));
+                continue;
+            }
             if awaits {
                 l.gone = None;
                 continue;
@@ -938,11 +1280,16 @@ impl<K: Kernel> Task<K> {
         if ask.is_empty() {
             return;
         }
-        // Kept while the launched process lives: it may move again.
+        // Kept while the launched process lives (it may move again), and
+        // while it cannot be read (C9).
         let dead: Vec<(Number, u64)> = self
             .k(move |k| {
                 ask.into_iter()
-                    .filter(|(_, pid, start)| !matches!(k.process(*pid), Ok(Some(i)) if i.start == *start))
+                    .filter(|(_, pid, start)| match k.stat(*pid) {
+                        Ok(Some((_, s))) => s != *start,
+                        Ok(None) => true,
+                        Err(_) => false,
+                    })
                     .map(|(key, ..)| key)
                     .collect()
             })
@@ -955,9 +1302,37 @@ impl<K: Kernel> Task<K> {
     /// The periodic pruning (R2-2): launches, candidates of uids without
     /// one, reports ended or expired, reported failures of ended scopes.
     async fn prune_follow(&mut self) {
-        self.prune_launches().await;
+        self.prune_launches(false).await;
         let attachments = &self.attachments;
         self.follow.unadmitted.retain(|k| attachments.contains_key(k));
+        // Launches refused by the bounds, admitted when places free up (F8);
+        // their user's scopes are then judged again, unmatched ones included
+        // (a move may have come before, Codex R2-3).
+        let mut late = BTreeSet::new();
+        for key in std::mem::take(&mut self.follow.unadmitted) {
+            if self.admit(key, true).await
+                && let Some(l) = self.follow.launches.get(&key)
+            {
+                late.insert(l.uid);
+            }
+        }
+        if !late.is_empty() {
+            self.follow
+                .reports
+                .retain(|_, r| !(late.contains(&r.uid) && matches!(r.report, Report::Unmatched { .. })));
+            self.watch.overflowed();
+        }
+        // A user whose candidates yielded their places, still at its bound:
+        // its scopes found again by a walk, so that the places rotate (Codex
+        // R2-2).
+        if !self.follow.rescan.is_empty() {
+            self.watch.overflowed();
+        }
+        // A candidate's removal or file change may have given no event (a
+        // slice not watched, a kernel before 7.1): every one judged (F6).
+        for c in self.follow.candidates.values_mut() {
+            c.due = true;
+        }
         let orphans: Vec<String> = self
             .follow
             .candidates
@@ -986,6 +1361,7 @@ impl<K: Kernel> Task<K> {
             Some(k) => Excluded(k),
             None => Unbounded,
         };
+        self.prune_app_markers();
         let attached: BTreeSet<(Number, &str)> = self
             .attachments
             .values()
@@ -995,7 +1371,9 @@ impl<K: Kernel> Task<K> {
             .reported
             .range((from, Unbounded))
             .filter(|(n, cg, _)| {
-                self.group(*n).is_some_and(GroupSpec::dynamic) && !attached.contains(&(*n, cg.as_str()))
+                cg.starts_with('/')
+                    && self.group(*n).is_some_and(GroupSpec::dynamic)
+                    && !attached.contains(&(*n, cg.as_str()))
             })
             .take(PRUNE_REPORTED)
             .cloned()

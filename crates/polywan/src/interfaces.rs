@@ -59,8 +59,11 @@ pub struct Interface {
     /// `overlay`), when the configuration was read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    /// The line that identifies it in the configuration.
-    pub line: String,
+    /// The line that identifies it in the configuration; absent when no
+    /// line can (a name the configuration does not accept, no permanent
+    /// address of its own).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -195,16 +198,19 @@ fn kind_of(l: &ObservedLink, wifi: impl Fn(&str) -> bool) -> &'static str {
 }
 
 /// `permanent_mac = "…"` when the matcher would match this device alone by
-/// its permanent address, `interface = "…"` otherwise.
-fn line_for(l: &ObservedLink, links: &BTreeMap<u32, ObservedLink>) -> String {
+/// its permanent address, `interface = "…"` otherwise, when the
+/// configuration accepts its name (C11; such a name needs no quoting).
+fn line_for(l: &ObservedLink, links: &BTreeMap<u32, ObservedLink>) -> Option<String> {
     if let Some(Ok(mac)) = l.permanent_address.as_deref().map(<[u8; 6]>::try_from) {
         let identity = Identity::PermanentMac(MacAddr(mac));
         let (matched, _) = identify::matches([(Block::Downlink(0), &identity)], links);
         if matches!(matched.get(&Block::Downlink(0)), Some(Match::Device(d)) if d.index == l.index) {
-            return format!("permanent_mac = \"{}\"", address_text(&mac));
+            return Some(format!("permanent_mac = \"{}\"", address_text(&mac)));
         }
     }
-    format!("interface = \"{}\"", shown(&l.name))
+    crate::config::check_interface_name(&l.name)
+        .is_ok()
+        .then(|| format!("interface = \"{}\"", l.name))
 }
 
 /// The human listing.
@@ -252,7 +258,12 @@ pub fn text(l: &Listing) -> String {
         if let Some(r) = &i.role {
             out += &format!("  in the configuration: {r}\n");
         }
-        out += &format!("  to identify it: {}\n", i.line);
+        match &i.line {
+            Some(line) => out += &format!("  to identify it: {line}\n"),
+            None => {
+                out += "  to identify it: no line can (rename the device: the configuration accepts names of 1 to 15 characters among A-Z a-z 0-9 _ - . : +)\n"
+            }
+        }
     }
     if let ConfigRead::NotRead(why) = &l.config {
         out += &format!("\nRoles are not shown: the configuration could not be read ({why}).\n");
@@ -405,23 +416,35 @@ mod tests {
         assert!(l.iter().all(|i| i.name != "lo"));
         let wana = by("wana");
         assert_eq!((wana.kind, wana.address_note), ("ethernet", None));
-        assert_eq!(wana.line, "permanent_mac = \"52:54:00:00:00:01\"");
+        assert_eq!(wana.line.as_deref().unwrap(), "permanent_mac = \"52:54:00:00:00:01\"");
         assert_eq!(wana.role.as_deref(), Some("uplink a"));
         assert_eq!(wana.default_routes.len(), 1);
         let wlan = by("wlan0");
         assert_eq!(wlan.kind, "wifi");
         assert_eq!(wlan.address_note, Some("locally_administered_differs_from_permanent"));
-        assert_eq!(wlan.line, "permanent_mac = \"00:11:22:33:44:66\"");
+        assert_eq!(wlan.line.as_deref().unwrap(), "permanent_mac = \"00:11:22:33:44:66\"");
         let br = by("br0");
         assert_eq!((br.kind, br.address_note), ("bridge", Some("no_permanent_address")));
-        assert_eq!(br.line, "interface = \"br0\"", "an inherited address is no identity");
+        assert_eq!(
+            br.line.as_deref().unwrap(),
+            "interface = \"br0\"",
+            "an inherited address is no identity"
+        );
         assert_eq!(br.role, None, "the matcher never matches a current address");
         let wg = by("wg0");
         assert_eq!((wg.kind, wg.role.as_deref()), ("wireguard", Some("overlay")));
-        assert_eq!(by("dup1").line, "interface = \"dup1\"", "a shared permanent address");
+        assert_eq!(
+            by("dup1").line.as_deref().unwrap(),
+            "interface = \"dup1\"",
+            "a shared permanent address"
+        );
         assert_eq!(by("ens1").address_note, Some("differs_from_permanent"));
         let vlan = l.iter().find(|i| i.kind == "vlan").unwrap();
         assert_eq!(vlan.name, "eth x", "printable");
+        assert_eq!(
+            vlan.line, None,
+            "a name the configuration does not accept has no line (C11)"
+        );
         let t = text(&Listing {
             interfaces: l.clone(),
             config: ConfigRead::Read,

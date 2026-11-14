@@ -1531,7 +1531,8 @@ fn user_service(user: (u32, u32), unit: &str, slice: &str) -> Result<String> {
 
 /// AS-91: applications attached by the id their unit names give, parsed
 /// before unescaping (an escaped hyphen inside the id; a hyphen that is a
-/// separator; a shape that is no application's), scopes and a
+/// separator; a shape that is no application's), a program that sends at
+/// once and exits (nothing left behind), scopes and a
 /// D-Bus-activated service in its nested slice; a user logging in after
 /// the daemon started (the manager found by its creation) and the manager
 /// restarted (its attachments gone with its units, the new incarnation
@@ -1556,6 +1557,25 @@ fn as91_applications_are_attached_by_their_id() -> Result<()> {
     let (s1, scope) = user_scope(user, "app-org.test.App-a1b2.scope", &["sleep", "infinity"])?;
     wait_attached(&t, f, key, &scope)?;
     assert_through(&t, &scope, Uplink::B, "an application's scope")?;
+    // A program that sends at once and exits (FR-GRP-4: it may not be
+    // marked, documented): its short life leaves nothing behind, neither an
+    // attachment nor a failure.
+    let quick_unit = "app-org.test.App-quick.scope";
+    let quick = format!("{}/app.slice/{quick_unit}", manager_of(uid));
+    let out = as_user(user, "systemd-run")
+        .args(["--user", "--scope", "--collect", "--quiet"])
+        .arg(format!("--unit={quick_unit}"))
+        .args(["bash", "-c", "echo x > /dev/udp/192.0.2.1/9"])
+        .output()?;
+    anyhow::ensure!(out.status.success(), "the quick program: {}", stderr(&out));
+    let cg = Path::new("/sys/fs/cgroup").join(quick.trim_start_matches('/'));
+    f.wait_status(
+        &t,
+        "the quick program's scope gone, nothing left",
+        Duration::from_secs(10),
+        |s| !cg.exists() && !attached(s, key).contains(&quick) && !has_finding(s, "group_attachment_failed"),
+    )
+    .with_context(|| log_tail(f))?;
     let (s2, escaped) = user_scope(user, r"app-test-foo\x2dbar-1234.scope", &["sleep", "infinity"])?;
     let (s3, separated) = user_scope(user, "app-foo-bar-77.scope", &["sleep", "infinity"])?;
     let (s4, unparsed) = user_scope(user, "app-a-b-c-d.scope", &["sleep", "infinity"])?;
@@ -1698,6 +1718,70 @@ fn as91_an_overflow_is_recovered_by_a_walk() -> Result<()> {
         log_tail(f)
     );
     // Its links go with the directories, before the manager stops.
+    f.stop()?;
+    drop(made);
+    drop(sleeper);
+    Ok(())
+}
+
+/// AS-91 (package review, Codex's view 10, security H1): a manager's watch
+/// quota (64) exceeded by slices made in `app.slice` is shown as
+/// `scope_watch_limit`, and an application started in a slice that is not
+/// watched is found by the walk every 30 s; a slice nested deeper than
+/// 16 levels is not looked into (logged once).
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as91_a_managers_watch_quota_is_shown_and_walked() -> Result<()> {
+    let t = build();
+    let user = test_user()?;
+    let uid = user.0;
+    let _manager = UserManager::start(uid)?;
+    let f = &mut start_launchers(&t, &config(&[app_policy("app", "org.test.App", "b")]), "root")?;
+    // `app.slice` exists once the manager runs a unit there.
+    let (sleeper, _) = user_scope(user, "pwt-quota.scope", &["sleep", "infinity"])?;
+    let apps = Path::new("/sys/fs/cgroup")
+        .join(manager_of(uid).trim_start_matches('/'))
+        .join("app.slice");
+    let mut made = Dirs(Vec::new());
+    for i in 0..70 {
+        let d = apps.join(format!("pwt-q{i:02}.slice"));
+        fs::create_dir(&d)?;
+        made.0.push(d);
+    }
+    f.wait_status(&t, "the manager's quota shown", Duration::from_secs(10), |s| {
+        has_finding(s, "scope_watch_limit")
+    })
+    .with_context(|| log_tail(f))?;
+    // The last slices sort last: not watched; an application started there.
+    let scope_dir = apps.join("pwt-q69.slice/app-org.test.App-q.scope");
+    fs::create_dir(&scope_dir)?;
+    made.0.push(scope_dir);
+    let scope = format!("{}/app.slice/pwt-q69.slice/app-org.test.App-q.scope", manager_of(uid));
+    let took = f
+        .wait_status(&t, "attached by the walk", Duration::from_secs(45), |s| {
+            attached(s, "application:org.test.App").contains(&scope)
+        })
+        .with_context(|| log_tail(f))?;
+    eprintln!("attached by the walk after {took:?}");
+    // Nested 17 levels: not looked into.
+    let mut deep = apps.clone();
+    for i in 0..17 {
+        deep = deep.join(format!("pwt-d{i}.slice"));
+        fs::create_dir(&deep)?;
+        made.0.push(deep.clone());
+    }
+    let hidden = deep.join("app-org.test.App-deep.scope");
+    fs::create_dir(&hidden)?;
+    made.0.push(hidden);
+    f.wait_log(&t, "nested more than 16 levels", 1, Duration::from_secs(45))
+        .with_context(|| log_tail(f))?;
+    anyhow::ensure!(
+        !attached(&f.status()?, "application:org.test.App")
+            .iter()
+            .any(|c| c.ends_with("app-org.test.App-deep.scope")),
+        "a scope below too deep a slice was attached"
+    );
+    // The links go with the directories, before the manager stops.
     f.stop()?;
     drop(made);
     drop(sleeper);

@@ -108,7 +108,18 @@ pub fn parse(name: &str) -> Parsed {
     } else {
         return Parsed::Other;
     };
-    shaped.map_or(Parsed::Unparsed, Parsed::App)
+    // An id no `application` key can hold (C11): never a selector.
+    match shaped {
+        Some(a) if selectable(&a.id) => Parsed::App(a),
+        _ => Parsed::Unparsed,
+    }
+}
+
+/// Whether `id` can be written as an `application` key: 1 to 255 bytes,
+/// no control, whitespace or invisible character (the configuration's own
+/// rule; an id the listing would show changed is none, Codex R2-7).
+pub fn selectable(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 255 && !id.chars().any(char::is_whitespace) && crate::doc::printable(id, 255) == id
 }
 
 /// Whether every character is one systemd allows in a unit name's part
@@ -386,6 +397,11 @@ mod tests {
             "dbus-org.test.App@0.service",
             "dbus-1.9-org.test.App@0.service",
             "dbus-:1.9-org.test.App.service",
+            // Ids no `application` key can hold (C11): a space, a control
+            // character.
+            r"app-a\x20b-1.scope",
+            r"app-a\x1bb-1.scope",
+            r"app-a\xe2\x80\x8bb-1.scope",
         ] {
             assert_eq!(parse(n), Parsed::Unparsed, "{n}");
         }
