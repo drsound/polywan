@@ -655,7 +655,8 @@ fn fr_sys_3_router_advertisement_warnings() -> Result<()> {
         "ipv6_gateway_missing detected: uplink b has no IPv6 default route on wanb",
         1,
         delay + Duration::from_secs(10),
-    )?;
+    )
+    .with_context(|| f.log())?;
     assert!(started.elapsed() >= delay, "not before {delay:?}: {}", f.log());
     let s = f.status()?;
     let detail = finding(&s, ::polywan::doc::Code::Ipv6GatewayMissing)

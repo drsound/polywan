@@ -136,11 +136,11 @@ pub struct OffloadState {
     #[schemars(extend("enum" = ["active", "suspended", "inactive", "removal_failed"]))]
     state: String,
     /// With `inactive` only.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(extend("enum" = ["off", "external_mode", "host_mode", "kernel"]))]
     reason: Option<String>,
     /// With the other states.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     reasons: Option<Vec<OffloadReason>>,
 }
 
@@ -150,7 +150,7 @@ pub struct OffloadState {
 struct OffloadReason {
     code: Code,
     /// Absent for offload as a whole.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     interface: Option<String>,
 }
 
