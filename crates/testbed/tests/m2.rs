@@ -786,12 +786,12 @@ fn as33_colliding_ipv6_rule_and_route() -> Result<()> {
         (
             "-6 rule add pref 1650 lookup 5",
             "-6 rule del pref 1650",
-            "ipv6: a rule at priority 1650",
+            "IPv6: another program's rule at priority 1650",
         ),
         (
             "-6 route add 2001:db8:77::/64 dev lan table 1005",
             "-6 route del 2001:db8:77::/64 dev lan table 1005",
-            "ipv6: table 1005 contains a route",
+            "IPv6: PolyWAN's table 1005 holds another program's route",
         ),
     ] {
         t.router().ip(setup)?;

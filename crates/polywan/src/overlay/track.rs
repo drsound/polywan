@@ -632,8 +632,14 @@ impl Tracker {
                 }
             }
             let state = self.state_of(cfg, o, reported);
-            let old_finding = self.findings.iter().any(|f| f.object().name.as_str() == i);
-            let new_finding = findings.iter().any(|f: &Finding| f.object().name.as_str() == i);
+            // FR-EV-1, FR-API-7: the finding's appearance, end and material
+            // change (another table or interface in the remedy) are reported.
+            let substance = |fs: &[Finding]| {
+                fs.iter()
+                    .find(|f| f.object().name.as_str() == i)
+                    .map(|f| f.substance().into_owned())
+            };
+            let (old_finding, new_finding) = (substance(&self.findings), substance(&findings));
             if self.published.get(i) != Some(&state) || old_finding != new_finding {
                 let old = self.published.insert(i.clone(), state.clone());
                 let mut e = NewEvent::new(
@@ -648,8 +654,8 @@ impl Tracker {
                     e.findings.push(FindingChange {
                         code: Code::OverlayNotDerived,
                         object: crate::doc::Object::new(ObjectKind::Overlay, i),
-                        old: old_finding.then_some(Severity::Degraded),
-                        new: new_finding.then_some(Severity::Degraded),
+                        old: old_finding.is_some().then_some(Severity::Degraded),
+                        new: new_finding.is_some().then_some(Severity::Degraded),
                     });
                 }
                 events.push(e);

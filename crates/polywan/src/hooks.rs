@@ -197,14 +197,12 @@ impl UserState {
 
 /// Why a hook user with UID 0 is refused.
 pub fn uid_zero(name: &str) -> String {
-    format!("hook user {name:?} has UID 0, which keeps capabilities; hooks run without any (FR-HOOK-3)")
+    format!("hook user {name:?} has UID 0, which keeps capabilities; hooks run without any")
 }
 
 /// Why a hook user whose primary group is GID 0 is refused.
 pub fn gid_zero(name: &str) -> String {
-    format!(
-        "hook user {name:?} has GID 0 as its primary group, root's group; hooks run without root's privileges (FR-HOOK-3)"
-    )
+    format!("hook user {name:?} has GID 0 as its primary group, root's group; hooks run without root's privileges")
 }
 
 /// Runs a hook and logs how it ended, with its output (FR-HOOK-3).

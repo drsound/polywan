@@ -56,6 +56,7 @@ impl Detection {
             severity,
             self.object.clone(),
             "",
+            self.summary.clone(),
             self.detail.clone(),
         ))
     }
@@ -160,10 +161,15 @@ pub fn unmanaged_egress(cfg: &Resolved, identification: &Identification, system:
         }
     }
     for (i, nets) in by {
-        f.warning(Code::UnmanagedEgressInterface, Object::new(ObjectKind::Interface, i), format!(
-            "if {i} is a VPN, declare it as an [[overlay]]; otherwise check why the main table routes internet destinations through it ({}). Why: the kill switch guards the lines and the declared overlays only: traffic that leaves through {i} is outside its protection (FR-KS-1)",
-            list(&nets)
-        ));
+        let nets = list(&nets);
+        f.warning(
+            Code::UnmanagedEgressInterface,
+            Object::new(ObjectKind::Interface, i),
+            format!("{i} carries internet routes ({nets}) outside the kill switch's protection"),
+            format!(
+                "If {i} is a VPN, declare it as an [[overlay]]; otherwise check why the main table routes internet destinations through it ({nets}). Why: the kill switch guards the lines and the declared overlays only: traffic that leaves through {i} is outside its protection."
+            ),
+        );
     }
     for d in unmanaged_defaults(cfg, identification, system, std::time::Instant::now()) {
         f.summarised(
@@ -413,11 +419,10 @@ pub fn reload_families(running: &Resolved, proposed: &Resolved, system: &System)
 fn family_findings(families: Vec<UnmanagedFamily>, error: impl Fn(&UnmanagedFamily) -> bool) -> Findings {
     let mut f = Findings::default();
     for u in families {
-        let message = format!("{} {}", u.summary(), u.detail());
         if error(&u) {
-            f.error(Code::KillSwitchUnmanagedFamily, u.object(), message);
+            f.error(Code::KillSwitchUnmanagedFamily, u.object(), u.summary(), u.detail());
         } else {
-            f.warning(Code::KillSwitchUnmanagedFamily, u.object(), message);
+            f.warning(Code::KillSwitchUnmanagedFamily, u.object(), u.summary(), u.detail());
         }
     }
     f
@@ -526,11 +531,16 @@ pub fn lost_destinations(cfg: &Resolved, identification: &Identification, system
             }
         }
         for (uplink, nets) in by {
-            f.info(Code::TerminalPolicyLostDestinations, Object::new(ObjectKind::Policy, &p.name), format!(
-                "to let local policy {:?} reach {} through {uplink}, add an earlier local policy for those destinations. Why: the main table routes them through {uplink}, a line outside the policy's selection, and the policy rejects its new connections through such lines (FR-POL-6)",
-                p.name,
-                list(&nets)
-            ));
+            let nets = list(&nets);
+            f.info(
+                Code::TerminalPolicyLostDestinations,
+                Object::new(ObjectKind::Policy, &p.name),
+                format!("local policy {:?} cannot reach {nets} through {uplink}", p.name),
+                format!(
+                    "To let local policy {:?} reach {nets} through {uplink}, add an earlier local policy for those destinations. Why: the main table routes them through {uplink}, a line outside the policy's selection, and the policy rejects its new connections through such lines.",
+                    p.name
+                ),
+            );
         }
     }
     f
@@ -554,11 +564,16 @@ pub fn shadowed(cfg: &Resolved, system: &System) -> Findings {
             } else {
                 format!(" through {}", names.join(", "))
             };
-            f.info(Code::PolicyDestinationShadowed, Object::new(ObjectKind::Policy, &p.name), format!(
-                "local policy {:?}: connections to {} follow the main table's route{through}, not the policy; to send them through the policy's lines, remove that route or leave it out of the policy's destination. Why: destinations covered by a main-table route longer than /1 (IPv4) or /7 (IPv6) are routed by the main table before any policy (INV-1)",
-                p.name,
-                if net.contains(&d) { d } else { *net }
-            ));
+            f.info(
+                Code::PolicyDestinationShadowed,
+                Object::new(ObjectKind::Policy, &p.name),
+                format!(
+                    "local policy {:?}: connections to {} follow the main table's route{through}, not the policy",
+                    p.name,
+                    if net.contains(&d) { d } else { *net }
+                ),
+                "To send them through the policy's lines, remove that route or leave it out of the policy's destination. Why: destinations covered by a main-table route longer than /1 (IPv4) or /7 (IPv6) are routed by the main table before any policy.".to_owned(),
+            );
         }
     }
     f
@@ -674,14 +689,14 @@ mod tests {
         assert_eq!(f.items.len(), 1, "{f:?}");
         assert_eq!(f.items[0].code, Code::UnmanagedEgressInterface);
         assert!(
-            f.items[0].message.starts_with("if tun0 is a VPN"),
+            f.items[0].detail().starts_with("If tun0 is a VPN"),
             "{}",
-            f.items[0].message
+            f.items[0].detail()
         );
         assert!(
-            f.items[0].message.contains("(198.51.100.0/24)"),
+            f.items[0].detail().contains("(198.51.100.0/24)"),
             "{}",
-            f.items[0].message
+            f.items[0].detail()
         );
         let off = config::resolved(&BASE.replace("overlay_kill_switch = true", ""));
         assert!(
@@ -890,7 +905,7 @@ mod tests {
         );
         assert_eq!(lost.items.len(), 1, "{lost:?}");
         assert!(
-            lost.items[0].message.contains("reach 192.168.100.0/24 through b"),
+            lost.items[0].detail().contains("reach 192.168.100.0/24 through b"),
             "{lost:?}"
         );
         // The remedy: an earlier policy for that destination through b.
@@ -933,7 +948,7 @@ mod tests {
         let sh = shadowed(&cfg, &s);
         assert_eq!(sh.items.len(), 1, "{sh:?}");
         assert_eq!(sh.items[0].object.name.as_str(), "nas");
-        assert!(sh.items[0].message.contains("connections to 192.168.100.0/24 follow"));
+        assert!(sh.items[0].summary().contains("connections to 192.168.100.0/24 follow"));
     }
 
     /// Design note 12 D9: discovery's detections over the view (FR-DISC-8,

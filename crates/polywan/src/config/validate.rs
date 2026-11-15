@@ -72,19 +72,22 @@ impl Ctx<'_> {
         self.diags.push(Diagnostic::invalid(line, key, message));
     }
 
-    /// A diagnostic with its own code, severity and object.
+    /// A diagnostic with its own code, severity, object and two-level
+    /// text.
+    #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
         span: Option<&Range<usize>>,
         key: impl Into<String>,
-        message: impl Into<String>,
+        summary: impl Into<String>,
+        detail: impl Into<String>,
         code: Code,
         severity: CheckSeverity,
         object: Object,
     ) {
         let line = self.line(span);
         self.diags
-            .push(Diagnostic::new(code, severity, object, key, message).at(line));
+            .push(Diagnostic::new(code, severity, object, key, summary, detail).at(line));
     }
 
     fn errors(&self) -> usize {
@@ -388,7 +391,8 @@ fn across(cx: &mut Ctx, c: &Config, routing: Option<&Range<usize>>, firewall: Op
         cx.push(
             routing,
             "routing.flow_offload",
-            "flow_offload = \"on\" has no effect without [[downlink]]: in host mode no traffic is forwarded, so there is nothing to accelerate (FR-CFG-11)",
+            "flow_offload = \"on\" has no effect without [[downlink]]",
+            "Remove flow_offload = \"on\", or add the [[downlink]] whose traffic PolyWAN should forward. Why: without downlinks PolyWAN runs in host mode, where no traffic is forwarded, so there is nothing to accelerate.",
             Code::FlowOffloadIgnored,
             CheckSeverity::Warning,
             Object::setting("routing.flow_offload"),
@@ -406,7 +410,10 @@ fn across(cx: &mut Ctx, c: &Config, routing: Option<&Range<usize>>, firewall: Op
         cx.push(
             span,
             key,
-            format!("{key} has no effect while overlay_kill_switch is off; it applies when the kill switch is turned on (FR-CFG-16)"),
+            format!("{key} has no effect while overlay_kill_switch is off"),
+            format!(
+                "Nothing to do if you plan to turn the kill switch on: {key} applies from then. Otherwise remove it. Why: it adjusts what the kill switch lets through, and the kill switch is off."
+            ),
             Code::KillSwitchSettingInactive,
             CheckSeverity::Info,
             Object::setting(key),
@@ -444,6 +451,7 @@ fn across(cx: &mut Ctx, c: &Config, routing: Option<&Range<usize>>, firewall: Op
         cx.push(
             None,
             "uplink",
+            "no line has a priority, so traffic that no policy or VPN route handles is refused",
             "Give priority = 1 to the lines that should carry the traffic that no policy or VPN route handles, the VPN's own connection included. Why: no line has a priority, so no line takes part in that fallback and such connections are refused.",
             Code::NoDefaultLines,
             CheckSeverity::Warning,
@@ -460,9 +468,10 @@ fn across(cx: &mut Ctx, c: &Config, routing: Option<&Range<usize>>, firewall: Op
             cx.push(
                 None,
                 format!("strategy {:?}", s.name),
+                format!("strategy {:?} is not used by any policy", s.name),
                 format!(
-                    "strategy {:?} is not used by any policy: name it in a policy (strategy = {:?}) or remove it; until then it installs nothing (FR-CFG-14)",
-                    s.name, s.name
+                    "Name it in a policy (strategy = {:?}) or remove it. Why: until a policy names it, it installs nothing.",
+                    s.name
                 ),
                 Code::StrategyUnused,
                 CheckSeverity::Warning,
@@ -535,7 +544,11 @@ fn capacity(cx: &mut Ctx, span: Option<&Range<usize>>, key: &str, kind: ObjectKi
         cx.push(
             span,
             key,
-            format!("{n} {what}: at most {max} are possible (FR-CFG-17)"),
+            format!("{n} {what}: at most {max} are possible"),
+            format!(
+                "Remove {} of them from the configuration. Why: PolyWAN's marks and tables have room for {max} {what} at most.",
+                n - max
+            ),
             Code::ConfigCapacity,
             CheckSeverity::Error,
             Object::new(kind, kind.as_str()),

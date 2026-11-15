@@ -119,6 +119,39 @@ pub fn logged<T>(finding: Result<T, InvalidFinding>) -> Option<T> {
     finding.map_err(|e| error!("{e}")).ok()
 }
 
+/// FR-API-7's two levels: a summary of one line, and a detail that says
+/// more than the summary (the remedy, then why). `Err` says what is wrong.
+pub fn two_level(summary: &str, detail: &str) -> Result<(), &'static str> {
+    if summary.trim().is_empty() {
+        return Err("the summary is empty");
+    }
+    if summary.contains('\n') {
+        return Err("the summary is more than one line");
+    }
+    if detail.trim().is_empty() {
+        return Err("the detail is empty");
+    }
+    if summary.contains(detail.trim()) {
+        return Err("the detail says nothing the summary does not");
+    }
+    Ok(())
+}
+
+/// [`two_level`] at every constructor of a finding or a diagnostic: a
+/// defect of the producer, so debug builds (the unit tests and the
+/// namespace suite) stop on it; a release build keeps the finding, since
+/// a text defect must never hide what the finding reports.
+pub fn debug_check(code: Code, summary: &str, detail: &str) {
+    if let Err(e) = two_level(summary, detail) {
+        debug_assert!(
+            false,
+            "finding {}: {e}: summary {summary:?}, detail {detail:?}",
+            code.as_str()
+        );
+        error!("internal: finding {}: {e}", code.as_str());
+    }
+}
+
 /// Whether the code's row allows the severity (`allowed`) and the object.
 fn check(code: Code, severity_allowed: bool, what: impl fmt::Debug, object: &Object) -> Result<(), InvalidFinding> {
     let refuse = |reason: String| Err(InvalidFinding { code, reason });
@@ -170,6 +203,8 @@ impl Finding {
         since: String,
     ) -> Result<Finding, InvalidFinding> {
         check(code, code.meta().runtime.contains(&severity), severity, &object)?;
+        let (summary, detail) = (summary.into(), detail.into());
+        debug_check(code, &summary, &detail);
         Ok(Finding {
             code,
             related: Vec::new(),
@@ -299,6 +334,8 @@ impl CheckFinding {
             Channel::FailedStep => severity == CheckSeverity::Error,
         };
         check(code, allowed, (channel, severity), &object)?;
+        let (summary, detail) = (summary.into(), detail.into());
+        debug_check(code, &summary, &detail);
         Ok(CheckFinding {
             code,
             related: Vec::new(),
@@ -457,5 +494,62 @@ mod tests {
             .unwrap()
             .related([Code::OverlayNotDerived, Code::ForeignRuleAfterGuard]);
         assert_eq!(f.related, [Code::ForeignRuleAfterGuard]);
+    }
+
+    /// FR-API-7's two levels: one line, and a detail that adds to it.
+    #[test]
+    fn two_level_texts_are_checked() {
+        assert!(two_level("wan: no gateway", "Set gateway = \"192.0.2.1\". Why: none was found.").is_ok());
+        assert!(two_level("", "Do this.").is_err());
+        assert!(two_level("two\nlines", "Do this.").is_err());
+        assert!(two_level("wan: no gateway", " ").is_err());
+        assert!(two_level("wan: no gateway", "wan: no gateway").is_err());
+        // A detail that the summary already says: `KEY: MESSAGE` over `MESSAGE`.
+        assert!(two_level("uplink[0].mtu: 5000 is out of range", "5000 is out of range").is_err());
+    }
+
+    /// Every constructor refuses a single text in a debug build: a
+    /// producer cannot build one without its tests (and the namespace
+    /// suite's debug daemon) stopping on it.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the detail says nothing the summary does not")]
+    fn a_finding_with_one_text_stops_a_debug_build() {
+        let _ = Finding::new(
+            Code::SipHelper,
+            Severity::Warning,
+            Object::new(ObjectKind::Rule, "inet t c handle 1"),
+            "same",
+            "same",
+            "t".into(),
+        );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the detail is empty")]
+    fn a_check_finding_without_detail_stops_a_debug_build() {
+        let _ = CheckFinding::new(
+            Channel::CheckConfig,
+            Code::SipHelper,
+            CheckSeverity::Warning,
+            Object::new(ObjectKind::Rule, "inet t c handle 1"),
+            "rule inet t c handle 1 may give calls the SIP helper",
+            "",
+        );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the summary is more than one line")]
+    fn a_diagnostic_with_a_long_summary_stops_a_debug_build() {
+        let _ = crate::config::Diagnostic::new(
+            Code::SipHelper,
+            CheckSeverity::Warning,
+            Object::new(ObjectKind::Rule, "inet t c handle 1"),
+            "",
+            "one\ntwo",
+            "Remove it. Why: it matters.",
+        );
     }
 }

@@ -904,24 +904,30 @@ pub fn checks(
                 Code::OverlayTypeUnsupported,
                 object,
                 format!(
-                    "remove the [[overlay]] block of {i}, or name a WireGuard or Tailscale interface: {i} is {}. Other VPNs are routed through their VPN default while the kill switch is off and are blocked while it is on (FR-CFG-16)",
+                    "{i} is {}, which PolyWAN cannot use as an overlay",
                     kind_text(kind.as_deref()),
+                    i = o.interface
+                ),
+                format!(
+                    "Remove the [[overlay]] block of {i}, or name a WireGuard or Tailscale interface. Why: PolyWAN routes an overlay through WireGuard's or Tailscale's own marks and tables; other VPNs are routed through their VPN default while the kill switch is off and are blocked while it is on.",
                     i = o.interface
                 ),
             ),
             Outcome::Refused(Some(Kind::Tailscale), Refusal::TailscaleMask { mask }) if *mask == field => {
-                f.items.push(crate::config::Diagnostic::invalid(
-                    None,
+                f.items.push(crate::config::Diagnostic::error(
+                    Code::ConfigInvalid,
+                    Object::daemon(),
                     "routing.fwmark_mask",
                     format!(
-                        "{} is a Tailscale interface: set fwmark_mask to a value disjoint from 0x00ff0000, such as 0xff000000 (the default), where Tailscale keeps its own marks (FR-CFG-16)",
+                        "routing.fwmark_mask: PolyWAN's field overlaps the marks of the Tailscale interface {}",
                         o.interface
                     ),
+                    "Set fwmark_mask to a value disjoint from 0x00ff0000, such as 0xff000000 (the default). Why: Tailscale keeps its own marks in 0x00ff0000, and PolyWAN's field there would overwrite them.",
                 ))
             }
             Outcome::Refused(..) if check_config => {
-                if let Some((_, detail)) = message(o, cfg) {
-                    f.warning(Code::OverlayNotDerived, object, detail);
+                if let Some((summary, detail)) = message(o, cfg) {
+                    f.warning(Code::OverlayNotDerived, object, summary, detail);
                 }
             }
             _ => {}
@@ -945,13 +951,13 @@ pub fn checks(
                 .selection(selection)
                 .map(|s| s.tiers.iter().flatten().copied().collect::<Vec<_>>())
                 .unwrap_or_default();
+            let (lines, vpn) = (cfg.uplink_names(lines.iter()).join(", "), &usable.interface);
             f.info(
                 Code::PolicyBypassesOverlay,
                 Object::new(ObjectKind::Policy, name),
+                format!("policy {name:?} sends its {family} connections directly through {lines}, outside the VPN {vpn}"),
                 format!(
-                    "policy {name:?} sends its {family} connections directly through {}, outside the VPN {}, which is usable: policies keep precedence over overlays. To send them into the VPN, remove the policy or narrow it (FR-ROUTE-7)",
-                    cfg.uplink_names(lines.iter()).join(", "),
-                    usable.interface
+                    "Nothing to do if that is intended. To send them into the VPN, remove the policy or narrow it. Why: the VPN {vpn} is usable, but policies keep precedence over overlays, so the policy's connections leave directly through {lines}."
                 ),
             );
         }
@@ -980,6 +986,7 @@ pub fn checks(
                 f.warning(
                     Code::OverlayMtuMissing,
                     Object::new(ObjectKind::Overlay, i),
+                    format!("{i} may fail to start while a Tailscale exit node is active: /etc/wireguard/{i}.conf sets no MTU"),
                     format!(
                         "WireGuard ({i}) may fail to start while a Tailscale exit node is active. To prevent it, add this line under [Interface] in /etc/wireguard/{i}.conf: MTU = {mtu}. Why: wg-quick picks its packet size from the route it sees when it starts, which then goes through Tailscale and gives a size too small for IPv6.{ipv6}"
                     ),

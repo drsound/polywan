@@ -274,7 +274,7 @@ fn errors(text: &str) -> Vec<Diagnostic> {
 }
 
 fn has(diags: &[Diagnostic], key: &str, needle: &str) -> bool {
-    diags.iter().any(|d| d.key == key && d.message.contains(needle))
+    diags.iter().any(|d| d.key == key && d.detail.contains(needle))
 }
 
 /// The `check-config` findings of diagnostics, as the JSON document carries them.
@@ -320,7 +320,7 @@ fn refused_without_line(text: &str, key: &str, needle: &str, code: Code) -> Diag
     let d = errors(text);
     let found = d
         .iter()
-        .find(|x| x.key == key && x.message.contains(needle) && x.code == code)
+        .find(|x| x.key == key && (x.summary.contains(needle) || x.detail.contains(needle)) && x.code == code)
         .unwrap_or_else(|| panic!("no {code:?} for `{key}` containing {needle:?} in {d:?}"));
     assert_eq!(found.severity, CheckSeverity::Error);
     crate::doc::testing::expect_code(&findings(&d), code);
@@ -498,7 +498,7 @@ fn state_dir_is_absolute_without_parent_components() {
         ("/var/lib/polywan/new/../../../../dev/shm/pw", "must not contain `..`"),
     ] {
         let d = errors(&format!("state_dir = \"{dir}\"\n{MINIMAL}"));
-        assert!(d[0].message.contains(message), "{dir}: {d:?}");
+        assert!(d[0].detail.contains(message), "{dir}: {d:?}");
     }
     assert!(parse(&format!("state_dir = \"/srv/polywan/./state\"\n{MINIMAL}")).is_ok());
 }
@@ -507,7 +507,7 @@ fn state_dir_is_absolute_without_parent_components() {
 fn there_is_no_version_key() {
     // FR-CFG-1: an unknown key like any other.
     let d = errors(&format!("version = 2\n{MINIMAL}"));
-    assert!(d[0].message.contains("unknown key `version`"), "{d:?}");
+    assert!(d[0].detail.contains("unknown key `version`"), "{d:?}");
     assert_eq!((d[0].key.as_str(), d[0].line), ("version", Some(1)));
 }
 
@@ -518,7 +518,7 @@ fn unknown_keys_are_reported_with_their_line() {
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].line, Some(7));
     assert_eq!(d[0].key, "wieght");
-    assert!(d[0].message.contains("unknown key `wieght`"), "{}", d[0].message);
+    assert!(d[0].detail.contains("unknown key `wieght`"), "{}", d[0].detail);
     crate::doc::testing::expect_code(&findings(&d), Code::ConfigInvalid);
 }
 
@@ -528,7 +528,7 @@ fn the_uplink_id_key_is_unknown() {
     let text = MINIMAL.replace("name = \"a\"", "id = 1\nname = \"a\"");
     let d = errors(&text);
     assert_eq!(d.len(), 1);
-    assert!(d[0].message.contains("unknown key `id`"), "{d:?}");
+    assert!(d[0].detail.contains("unknown key `id`"), "{d:?}");
     assert_eq!((d[0].key.as_str(), d[0].line), ("id", Some(4)));
     crate::doc::testing::expect_code(&findings(&d), Code::ConfigInvalid);
 }
@@ -815,7 +815,7 @@ fn email_settings_follow_the_sendmail_interface() {
         "password_file = \"/etc/p\"",
     ] {
         let d = errors(&format!("{MINIMAL}{EMAIL}{key}\n"));
-        assert!(d[0].message.contains("unknown key"), "{key}: {d:?}");
+        assert!(d[0].detail.contains("unknown key"), "{key}: {d:?}");
     }
     let d = errors(&format!("{MINIMAL}{EMAIL}sendmail = \"sendmail -t\"\n"));
     assert!(has(&d, "notify.email.sendmail", "absolute path"));
@@ -896,7 +896,7 @@ fn api_sockets_are_checked() {
     assert!(has(&d, "api.group", "not a valid"));
     assert!(has(&d, "api.status_group", "not a valid"));
     let d = api("sockets = \"/run/a\"").unwrap_err();
-    assert!(d[0].message.contains("unknown key"));
+    assert!(d[0].detail.contains("unknown key"));
 }
 
 // ---- AS-52: host mode (FR-CFG-11) ----
@@ -919,7 +919,7 @@ fn as52_forwarded_policy_is_refused_in_host_mode() {
         "policy[0].scope",
         "scope = \"local\"",
     );
-    assert!(d.message.contains("host mode"));
+    assert!(d.detail.contains("host mode"));
 }
 
 /// AS-52: `nat` is refused in host mode, `"none"` included, for both families.
@@ -933,7 +933,7 @@ fn as52_nat_is_refused_in_host_mode() {
                 format!("{HOST}[uplink.ipv6]\nnat = \"{nat}\"\n")
             };
             let d = refused(&text, &format!("uplink[0].{family}.nat"), "remove nat");
-            assert!(d.message.contains("host mode"), "{nat} {family}: {d:?}");
+            assert!(d.detail.contains("host mode"), "{nat} {family}: {d:?}");
         }
     }
 }
@@ -1153,7 +1153,7 @@ fn as55_strategy_tiers_are_checked() {
     refused(&strategy("[[\"a\"], []]"), "strategy[0].tiers", "is empty");
     refused(&strategy("[]"), "strategy[0].tiers", "at least one tier");
     let d = refused(&strategy("[[\"wg0\"]]"), "strategy[0].tiers", "a VPN cannot be a tier");
-    assert!(d.message.contains("overlay"));
+    assert!(d.detail.contains("overlay"));
 }
 
 /// AS-55: `fallback` with `strategy`, both `uplink` and `strategy`.
@@ -1512,7 +1512,7 @@ fn as58_non_utf8_bytes_are_refused() {
     let d = check(&capture).unwrap_err();
     assert_eq!(d.len(), 1);
     assert_eq!((d[0].code, d[0].line), (Code::ConfigInvalid, Some(2)));
-    assert!(d[0].message.contains("not UTF-8"), "{d:?}");
+    assert!(d[0].detail.contains("not UTF-8"), "{d:?}");
     crate::doc::testing::expect_code(&findings(&d), Code::ConfigInvalid);
 }
 
@@ -1590,7 +1590,7 @@ fn as59_unknown_enumeration_values_are_refused() {
     for (what, text) in texts {
         let d = errors(&text);
         assert_eq!(d.len(), 1, "{what}: {d:?}");
-        assert!(d[0].message.contains("unknown variant"), "{what}: {d:?}");
+        assert!(d[0].detail.contains("unknown variant"), "{what}: {d:?}");
         assert!(d[0].line.is_some(), "{what}: {d:?}");
         assert_eq!(Some(d[0].key.as_str()), what.rsplit('.').next(), "{what}: {d:?}");
         assert_eq!(d[0].code, Code::ConfigInvalid);

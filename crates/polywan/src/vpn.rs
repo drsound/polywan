@@ -567,10 +567,18 @@ impl Tracker {
         for (f, d) in compute(cfg, identification, system, now) {
             let o = outcome(system, f, &d, kill_switch);
             let old = self.last.get(&f);
-            let before: Vec<Code> = old
-                .map(|o| o.detections.iter().map(|d| d.code).collect())
-                .unwrap_or_default();
-            let active: Vec<Code> = o.detections.iter().map(|d| d.code).collect();
+            // FR-EV-1, FR-API-7: the findings whose lifecycle this event is,
+            // each by its code and object (one `vpn_default_not_chosen` per
+            // route), with its substance: a material change (a tie that
+            // becomes a multipath route) is reported, also under one code.
+            let findings = |ds: &[Detection]| -> BTreeMap<(Code, Object), (String, String)> {
+                ds.iter()
+                    .filter(|d| d.code.meta().lifecycle == Some(crate::doc::EventType::VpnDefaultChanged))
+                    .map(|d| ((d.code, d.object.clone()), (d.summary.clone(), d.detail.clone())))
+                    .collect()
+            };
+            let before = old.map(|o| findings(&o.detections)).unwrap_or_default();
+            let active = findings(&o.detections);
             if old.map(|o| &o.published) != Some(&o.published) || before != active {
                 let mut e = NewEvent::new(
                     EventBody::VpnDefaultChanged {
@@ -584,16 +592,15 @@ impl Tracker {
                     event_message(f, &o.published),
                 )
                 .object(Object::family(f));
-                let all: BTreeSet<Code> = before.iter().chain(&active).copied().collect();
-                for c in all {
-                    let (was, is) = (before.contains(&c), active.contains(&c));
-                    if was != is {
-                        let severity = c.meta().runtime.first().copied();
+                let keys: BTreeSet<&(Code, Object)> = before.keys().chain(active.keys()).collect();
+                for k in keys {
+                    if before.get(k) != active.get(k) {
+                        let severity = k.0.meta().runtime.first().copied();
                         e.findings.push(FindingChange {
-                            code: c,
-                            object: Object::family(f),
-                            old: severity.filter(|_| was),
-                            new: severity.filter(|_| is),
+                            code: k.0,
+                            object: k.1.clone(),
+                            old: severity.filter(|_| before.contains_key(k)),
+                            new: severity.filter(|_| active.contains_key(k)),
                         });
                     }
                 }

@@ -381,4 +381,18 @@ fn the_tracker_reports_each_change_once() {
     assert_eq!(e[0].findings.len(), 1, "vpn_default_in_use appeared");
     assert_eq!(t.copies()[&Family::V4].len(), 1);
     assert!(!t.copies().contains_key(&Family::V6));
+    // Package 17e (AS-93): a change of the diagnosis alone, nothing copied
+    // before or after and the code unchanged, is reported once.
+    let mut tie = uplinks4();
+    tie.push(route(None, &[(TUN0, None)], 100));
+    let s = system(tie);
+    assert_eq!(t.observe(&cfg, &ident(&cfg, &s), &s, Instant::now()).len(), 1);
+    let mut multi = uplinks4();
+    multi.push(route(None, &[(TUN0, None), (WANA, Some("192.0.2.1"))], 50));
+    let s = system(multi);
+    let e = t.observe(&cfg, &ident(&cfg, &s), &s, Instant::now());
+    assert_eq!(e.len(), 1, "the tie became a multipath route: {e:?}");
+    assert_eq!(e[0].findings.len(), 1, "{e:?}");
+    assert_eq!(e[0].findings[0].code, Code::VpnDefaultNotCopied);
+    assert!(t.observe(&cfg, &ident(&cfg, &s), &s, Instant::now()).is_empty());
 }

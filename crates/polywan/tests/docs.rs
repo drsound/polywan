@@ -96,7 +96,7 @@ fn configurations_in_the_documentation_are_valid() {
             };
             if let Err(diags) = polywan::config::parse(&config) {
                 for d in diags {
-                    failures.push(format!("{at}: {}: {}", d.key, d.message));
+                    failures.push(format!("{at}: {}", d.summary()));
                 }
             }
             checked += 1;
@@ -141,7 +141,17 @@ fn fields(path: &[&str], array: bool) -> Option<Vec<String>> {
     t.insert(PROBE.to_owned(), Value::Integer(1));
     let message = match polywan::config::parse(&root.to_string()) {
         Ok(_) => return None,
-        Err(diags) => diags.into_iter().map(|d| d.message).collect::<Vec<_>>().join("\n"),
+        // A refusal's summary is `KEY: MESSAGE`; the parser's message
+        // starts with "unknown key".
+        Err(diags) => diags
+            .into_iter()
+            .map(|d| {
+                d.summary()
+                    .find("unknown key")
+                    .map_or(d.summary().to_owned(), |i| d.summary()[i..].to_owned())
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
     };
     let expected = message.strip_prefix(&format!("unknown key `{PROBE}`, expected "))?;
     Some(expected.split('`').skip(1).step_by(2).map(str::to_owned).collect())

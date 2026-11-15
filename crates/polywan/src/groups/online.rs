@@ -71,11 +71,8 @@ pub fn mismatches(expected: &BTreeMap<String, super::effective::Expected>, view:
             f.warning(
                 Code::HandshakeMismatch,
                 Object::service(name),
-                format!(
-                    "{name}'s start-up handshake {} for this configuration. {}",
-                    state.phrase(),
-                    state.explanation(name)
-                ),
+                format!("{name}'s start-up handshake {} for this configuration", state.phrase()),
+                state.explanation(name),
             );
         }
     }
@@ -89,11 +86,8 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
     for key in keys {
         let GroupKey::Unit(name) = key else { continue };
         if super::generator::known_conflict(name) {
-            f.error(
-                Code::ServiceOrderingCycle,
-                Object::service(name),
-                cycle_text(name, "polywan.service starts after it"),
-            );
+            let (summary, detail) = cycle_texts(name, "polywan.service starts after it");
+            f.error(Code::ServiceOrderingCycle, Object::service(name), summary, detail);
             continue;
         }
         let Some(seen) = view.units.get(name) else { continue };
@@ -101,8 +95,9 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
             f.warning(
                 Code::UnknownService,
                 Object::service(name),
+                format!("the system manager does not know {name}: its policies apply once it is installed"),
                 format!(
-                    "the system manager does not know {name}: its policies apply once it is installed. If {name} is an alias declared with Alias=, note that systemctl disable removes it: the unit's own name is the safer choice"
+                    "Nothing to do if {name} is installed later. If {name} is an alias declared with Alias=, write the unit's own name instead, since systemctl disable removes such an alias. Why: PolyWAN attaches the group to the service the system manager reports, which knows none by this name now."
                 ),
             );
             continue;
@@ -111,9 +106,10 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
             f.info(
                 Code::UnitAlias,
                 Object::service(name),
+                format!("{name} is an alias of {}", seen.id),
                 format!(
-                    "{name} is an alias of {}: the group follows the unit the alias designates. An alias declared with Alias= is created by systemctl enable and removed by systemctl disable, so `unit = \"{}\"` is the safer choice",
-                    seen.id, seen.id
+                    "Write unit = \"{}\" instead. Why: the group follows the unit the alias designates, but an alias declared with Alias= is created by systemctl enable and removed by systemctl disable.",
+                    seen.id
                 ),
             );
         }
@@ -123,26 +119,20 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
                 .chain(&seen.names)
                 .find(|n| super::generator::known_conflict(n));
             if let Some(n) = bus_or_known {
-                f.error(
-                    Code::ServiceOrderingCycle,
-                    Object::service(name),
-                    cycle_text(
-                        name,
-                        &format!("{n} is one of the services polywan.service starts after"),
-                    ),
+                let (summary, detail) = cycle_texts(
+                    name,
+                    &format!("{n} is one of the services polywan.service starts after"),
                 );
+                f.error(Code::ServiceOrderingCycle, Object::service(name), summary, detail);
             } else if let Some(n) = std::iter::once(&seen.id)
                 .chain(&seen.names)
                 .find(|n| view.after.contains(*n))
             {
-                f.error(
-                    Code::ServiceOrderingCycle,
-                    Object::service(name),
-                    cycle_text(
-                        name,
-                        &format!("polywan.service is ordered after {n}, directly or through other units"),
-                    ),
+                let (summary, detail) = cycle_texts(
+                    name,
+                    &format!("polywan.service is ordered after {n}, directly or through other units"),
                 );
+                f.error(Code::ServiceOrderingCycle, Object::service(name), summary, detail);
             }
         }
         if name.ends_with(".slice")
@@ -152,8 +142,9 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
             f.error(
                 Code::ConfigInvalid,
                 Object::group(&key.to_string()),
+                format!("unit = \"{name}\": the slice holds PolyWAN itself, so its group cannot be attached"),
                 format!(
-                    "unit = \"{name}\": the slice contains PolyWAN's own unit ({own}); name a slice that does not hold polywan.service, or the services themselves"
+                    "Name a slice that does not hold polywan.service, or the services themselves, in unit = \"{name}\". Why: the slice contains PolyWAN's own control group ({own}); attaching it would send PolyWAN's own connections (line checks, DNS, email) through this group's policies."
                 ),
             );
         }
@@ -163,9 +154,9 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
             f.error(
                 Code::GroupConflict,
                 Object::service(id),
+                format!("{} name the same service: use one name", names.join(" and ")),
                 format!(
-                    "{} designate the same service {id}: keep one name in the configuration (the unit's own name is the safer one), since one service can be in one group only",
-                    names.join(" and ")
+                    "Keep one of them in the configuration; the unit's own name, {id}, is the safer one. Why: they designate the same service {id}, and one service can be in one group only."
                 ),
             );
         }
@@ -173,14 +164,16 @@ pub fn judge(keys: &[GroupKey], view: &View) -> Findings {
     f
 }
 
-fn cycle_text(name: &str, why: &str) -> String {
+/// `service_ordering_cycle`'s summary and detail.
+fn cycle_texts(name: &str, why: &str) -> (String, String) {
     let remedy = if name == "systemd-resolved.service" {
-        "Select its queries with `user = \"systemd-resolve\"` instead of `unit`. "
+        "Select its queries with `user = \"systemd-resolve\"` instead of `unit`."
     } else {
-        "Select it another way (by `user`), or remove the ordering. "
+        "Select it another way (by `user`), or remove the ordering."
     };
-    format!(
-        "{remedy}unit = \"{name}\" cannot have PolyWAN's start-up handshake: {why}, so its handshake would wait for PolyWAN's own start"
+    (
+        format!("unit = \"{name}\" cannot have PolyWAN's start-up handshake: {why}"),
+        format!("{remedy} Why: {why}, so {name}'s handshake would wait for PolyWAN's own start."),
     )
 }
 
@@ -239,6 +232,31 @@ async fn daemon_availability(socket: &std::path::Path) -> Option<(String, Option
     Some((a["state"].as_str()?.to_owned(), a["reason"].as_str().map(str::to_owned)))
 }
 
+/// Online `check-config`'s `groups_unavailable`: `why` the cause with its
+/// remedy; an error when terminal policies on `terminal_slices` need
+/// groups (PolyWAN would refuse the configuration), a warning otherwise.
+fn unavailable(f: &mut Findings, why: &str, terminal_slices: &[String]) {
+    let why = super::report::capitalised(why);
+    if terminal_slices.is_empty() {
+        f.warning(
+            Code::GroupsUnavailable,
+            Object::daemon(),
+            "groups would be unavailable, so group policies would not apply".to_owned(),
+            format!("{why}. Why: until groups are available, group policies do not apply; everything else works."),
+        );
+    } else {
+        let slices = terminal_slices.join(", ");
+        f.error(
+            Code::GroupsUnavailable,
+            Object::daemon(),
+            format!("groups would be unavailable, and terminal policies on {slices} need them"),
+            format!(
+                "{why}. Why: terminal policies on {slices} keep their programs off other lines only through groups, so PolyWAN would refuse this configuration rather than leave them unenforced."
+            ),
+        );
+    }
+}
+
 /// Online `check-config`'s groups checks (FR-GRP-1, FR-CFG-8): the
 /// running daemon's `available` or `unavailable` result, otherwise the
 /// test run here with the unit's `CapabilityBoundingSet=` and
@@ -253,21 +271,7 @@ pub async fn check_config(cfg: &crate::config::Resolved) -> Findings {
         return f;
     };
     let terminal_slices = super::check::terminal_slices(&specs);
-    let unavailable = |f: &mut Findings, why: String| {
-        let message = if terminal_slices.is_empty() {
-            format!("groups would be unavailable: {why}; group policies would not apply")
-        } else {
-            format!(
-                "{why}; terminal policies on {} need groups, so PolyWAN would refuse this configuration",
-                terminal_slices.join(", ")
-            )
-        };
-        if terminal_slices.is_empty() {
-            f.warning(Code::GroupsUnavailable, Object::daemon(), message);
-        } else {
-            f.error(Code::GroupsUnavailable, Object::daemon(), message);
-        }
-    };
+    let unavailable = |f: &mut Findings, why: String| unavailable(f, &why, &terminal_slices);
     let socket = cfg.api.status_socket.clone().unwrap_or_else(|| cfg.api.socket.clone());
     match daemon_availability(&socket).await {
         Some((state, _)) if state == "available" => {}
@@ -287,22 +291,27 @@ pub async fn check_config(cfg: &crate::config::Resolved) -> Findings {
                 unavailable(&mut f, text);
             }
             let sandbox = match super::manager::unit_sandbox().await {
-                Ok((true, true)) => "polywan.service keeps CAP_BPF and allows the bpf system call".to_owned(),
+                Ok((true, true)) => {
+                    "Nothing to do: polywan.service keeps CAP_BPF and allows the bpf system call".to_owned()
+                }
                 Ok((cap, call)) => format!(
-                    "polywan.service {}: restore the packaged CapabilityBoundingSet= and SystemCallFilter=",
+                    "Restore the packaged CapabilityBoundingSet= and SystemCallFilter= of polywan.service, which {}",
                     match (cap, call) {
                         (false, false) => "drops CAP_BPF and filters the bpf system call",
                         (false, _) => "drops CAP_BPF",
                         _ => "filters the bpf system call",
                     }
                 ),
-                Err(e) => format!("polywan.service's sandbox could not be read ({e})"),
+                Err(e) => format!(
+                    "Check polywan.service's sandbox (systemctl cat polywan.service): it could not be read ({e})"
+                ),
             };
             f.warning(
                 Code::GroupsCheckIncomplete,
                 Object::daemon(),
+                "the groups' test ran here, outside polywan.service's sandbox".to_owned(),
                 format!(
-                    "the groups' test ran here, outside polywan.service's sandbox, since no running PolyWAN has tested them; {sandbox}"
+                    "{sandbox}. Why: no running PolyWAN has tested groups yet, so this test ran with check-config's privileges rather than the service's, and the running service could still find groups unavailable."
                 ),
             );
         }
@@ -323,7 +332,10 @@ pub async fn check_config(cfg: &crate::config::Resolved) -> Findings {
                 f.warning(
                     Code::GroupsCheckIncomplete,
                     Object::daemon(),
-                    format!("the unit groups were not checked against the system manager: {why}"),
+                    "the unit groups were not checked against the system manager".to_owned(),
+                    format!(
+                        "Run check-config again; if it fails again, check that systemd answers (systemctl status). Why: {why}, so the services and slices that groups name could not be judged."
+                    ),
                 );
             }
         } else {
@@ -337,8 +349,8 @@ pub async fn check_config(cfg: &crate::config::Resolved) -> Findings {
             f.warning(
                 Code::GroupsCheckIncomplete,
                 Object::daemon(),
-                "the unit groups were not checked against the system manager, which is reached through the system bus"
-                    .into(),
+                "the unit groups were not checked against the system manager: the system bus is missing".into(),
+                "Install and enable D-Bus (on Debian: apt install dbus), then run check-config again. Why: PolyWAN asks systemd about the services and slices that groups name through the system bus, whose socket does not exist.".into(),
             );
         }
     }
@@ -418,7 +430,11 @@ mod tests {
             codes(&f),
             vec![Code::UnitAlias, Code::ServiceOrderingCycle, Code::ServiceOrderingCycle]
         );
-        assert!(cycle_text("systemd-resolved.service", "x").contains("user = \"systemd-resolve\""));
+        assert!(
+            cycle_texts("systemd-resolved.service", "x")
+                .1
+                .contains("user = \"systemd-resolve\"")
+        );
     }
 
     #[test]

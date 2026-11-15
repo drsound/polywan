@@ -268,10 +268,12 @@ pub fn checks(cfg: &Resolved) -> crate::checks::Findings {
     }
     let r = read(&interfaces, Path::new(WG_QUICK_DIR), Path::new(NM_PROFILES_DIR));
     for n in &r.named {
+        let (summary, detail) = texts(n);
         f.warning(
             crate::doc::Code::WireguardEndpointName,
             crate::doc::Object::new(crate::doc::ObjectKind::Overlay, &n.overlay),
-            texts(n).1,
+            summary,
+            detail,
         );
     }
     for (p, e) in &r.unreadable {

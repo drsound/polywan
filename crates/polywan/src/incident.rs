@@ -291,7 +291,7 @@ mod tests {
             Severity::Warning,
             Object::family(crate::model::Family::V4),
             "blocked",
-            "d",
+            "the detail",
             "t1".into(),
         )
         .unwrap();
@@ -301,7 +301,7 @@ mod tests {
             Severity::Warning,
             Object::new(ObjectKind::Interface, "wg0"),
             "egress",
-            "d",
+            "the detail",
             "t2".into(),
         )
         .unwrap()

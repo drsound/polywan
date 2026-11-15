@@ -804,10 +804,7 @@ pub fn validate_file(
     let capture = match config::capture(path) {
         Ok(c) => c,
         Err(e) => {
-            return (
-                None,
-                Err(vec![Diagnostic::invalid(None, "", format!("cannot read: {e}"))]),
-            );
+            return (None, Err(vec![Diagnostic::unreadable(&e)]));
         }
     };
     validate_captured(path, &capture, running, running_state_dir, state, if_digest, inherited)
@@ -834,9 +831,10 @@ pub fn validate_captured(
             Object::daemon(),
             "",
             format!(
-                "the file changed since it was read (its digest is now {}): read it again, then reload with the new digest (FR-CFG-9)",
+                "the configuration file changed since it was read (its digest is now {})",
                 capture.digest
             ),
+            "Read the file again and reload with its new digest (polywan reload --if-digest DIGEST), or reload without --if-digest to apply whatever the file now holds. Why: --if-digest asks PolyWAN to apply exactly the version that was read, and the file now holds another one, so nothing of the reload happened.",
         );
         return (digest, Err(vec![d]));
     }
@@ -853,7 +851,10 @@ pub fn validate_captured(
                 Code::ManifestConflict,
                 Object::setting(key),
                 key,
-                "a structural setting cannot change on reload: stop PolyWAN, run `polywan cleanup`, then start with the new setting (FR-CFG-4)",
+                format!("{key} cannot change on reload"),
+                format!(
+                    "Stop PolyWAN, run polywan cleanup, then start it with the new setting; or put back the running value to reload the rest. Why: {key} is a structural setting, by which PolyWAN's rules, tables and marks are laid out, and moving them while PolyWAN runs could leave connections without routing."
+                ),
             )
         })
         .collect();
@@ -861,11 +862,13 @@ pub fn validate_captured(
     if let Some(running) = running_state_dir
         && checked.config.state_dir != running
     {
-        refused.push(Diagnostic::invalid(
-            None,
+        refused.push(Diagnostic::error(
+            Code::ConfigInvalid,
+            Object::daemon(),
             "state_dir",
+            format!("state_dir cannot change while PolyWAN runs (it uses {})", running.display()),
             format!(
-                "state_dir cannot change while PolyWAN runs (it uses {}); to move it, stop PolyWAN, move the state directory, then start (FR-CFG-4)",
+                "Put back state_dir = \"{}\" to reload the rest; to move the state directory, stop PolyWAN, move the directory, then start PolyWAN. Why: the running PolyWAN keeps its bindings and the sysctls' earlier values there.",
                 running.display()
             ),
         ));
@@ -876,7 +879,7 @@ pub fn validate_captured(
     // FR-CFG-5: nothing configured runs before its ownership is verified.
     let runnable = checks::runnable(path, &checked.config, inherited);
     let mut errors = runnable.refused.items;
-    errors.extend(runnable.failed.into_iter().map(|m| Diagnostic::invalid(None, "", m)));
+    errors.extend(runnable.failed.into_iter().map(Diagnostic::not_checked));
     if errors.iter().any(Diagnostic::is_error) {
         return (digest, Err(errors));
     }
@@ -927,7 +930,10 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
                     Code::AccountInvalid,
                     Object::setting("api"),
                     "api",
-                    e,
+                    e.clone(),
+                    format!(
+                        "Create the group, or name an existing group in api.group (and api.status_group), then reload again. Why: PolyWAN gives this group access to its API socket, so it must exist and be readable: {e}."
+                    ),
                 )]
             })?;
             Ok((new, endpoints, warnings))
@@ -939,11 +945,9 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
         Ok(l) => l,
         Err(e) => (
             None,
-            Err(vec![Diagnostic::invalid(
-                None,
-                "",
-                format!("validation task failed: {e}"),
-            )]),
+            Err(vec![Diagnostic::not_checked(format!(
+                "the validation task failed: {e}"
+            ))]),
         ),
     };
     let reject = |errors: Vec<Diagnostic>, running_flowtables| ReloadOutcome {
@@ -979,11 +983,7 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
         }
         Err(e) => {
             return reject(
-                vec![Diagnostic::invalid(
-                    None,
-                    "",
-                    format!("cannot inspect the flowtables: {e}"),
-                )],
+                vec![Diagnostic::not_checked(format!("cannot inspect the flowtables: {e}"))],
                 Some(listing),
             );
         }
@@ -993,9 +993,24 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
     // policies on a slice.
     let groups = crate::groups::check::check(&new, crate::groups::runtime::Invocation::Reload).await;
     if let Some(r) = groups.reload_refusal() {
-        let (crate::groups::check::Refusal::Missing(m) | crate::groups::check::Refusal::Transient(m)) = r;
+        let (summary, m) = match r {
+            crate::groups::check::Refusal::Missing(m) => (
+                "groups are unavailable, and this configuration's terminal policies need them",
+                m,
+            ),
+            crate::groups::check::Refusal::Transient(m) => {
+                ("the groups' availability test failed, so the reload is refused", m)
+            }
+        };
+        let detail = format!("{}.", crate::groups::report::capitalised(&m));
         return reject(
-            vec![Diagnostic::error(Code::GroupsUnavailable, Object::daemon(), "", m)],
+            vec![Diagnostic::error(
+                Code::GroupsUnavailable,
+                Object::daemon(),
+                "",
+                summary,
+                detail,
+            )],
             Some(listing),
         );
     }

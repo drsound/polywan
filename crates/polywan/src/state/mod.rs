@@ -153,6 +153,19 @@ pub fn unrecognised(e: &StateError) -> String {
     format!("the manifest is not recognised: {e}. {}", clean_start(&e.path))
 }
 
+/// `state_unrecognised`'s summary and detail for a manifest this release
+/// does not recognise (FR-API-7).
+pub fn unrecognised_texts(e: &StateError) -> (String, String) {
+    (
+        format!("the manifest is not recognised: {e}"),
+        format!(
+            "To start clean, move {} out of the state directory, then {}. Why: PolyWAN does not use, change or remove a manifest it does not recognise.",
+            e.path.display(),
+            clean_start_without_manifest()
+        ),
+    )
+}
+
 /// [`unrecognised`] with its code, as the log and the commands' errors
 /// carry it.
 pub fn unrecognised_coded(e: &StateError) -> String {

@@ -211,7 +211,7 @@ fn unavailable_texts(s: &Snapshot) -> Option<(String, String)> {
     }
 }
 
-fn capitalised(s: &str) -> String {
+pub(crate) fn capitalised(s: &str) -> String {
     let mut c = s.chars();
     c.next()
         .map(|f| f.to_uppercase().chain(c).collect())

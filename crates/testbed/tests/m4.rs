@@ -89,7 +89,7 @@ fn impl10_configuration_exit_status() -> Result<()> {
     std::fs::write(&nft, "#!/bin/sh\necho 'nftables v1.0.5 (Lester Gooch #4)'\n")?;
     std::fs::set_permissions(&nft, std::fs::Permissions::from_mode(0o755))?;
     f.write_config(&format!("{config}[firewall]\nnft_path = \"{}\"\n", nft.display()))?;
-    refused(&f.run_refused(&[])?, 1, "1.0.6 or later is required")?;
+    refused(&f.run_refused(&[])?, 1, "PolyWAN needs nftables 1.0.6 or later")?;
 
     // A manifest: the instance lock held by a running daemon.
     f.write_config(&config)?;
@@ -545,15 +545,15 @@ fn fr_probe_2_targets_of_the_router_or_a_downlink_network_are_refused(fam: Famil
         ));
         polywan::config(&ab(), &[fam], &health, "", "")
     };
-    assert_refused(&t, &config(&local), "is an address of the router (wana)")?;
-    assert_refused(&t, &config(lan), "the network of downlink lan")?;
+    assert_refused(&t, &config(&local), "is an address of this router (on wana)")?;
+    assert_refused(&t, &config(lan), "the network of lan")?;
 
     let f = t.start_polywan(&polywan::family(&ab(), fam))?;
     f.wait_installed(&t)?;
     let digest = f.status()?["daemon"]["config_digest"].clone();
     for (target, needle) in [
-        (local.as_str(), "is an address of the router"),
-        (lan, "the network of downlink lan"),
+        (local.as_str(), "is an address of this router"),
+        (lan, "the network of lan"),
     ] {
         f.write_config(&config(target))?;
         let out = f.reload_cli()?;

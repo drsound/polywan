@@ -392,7 +392,7 @@ fn as57_overlay_types_at_startup_and_reload() -> Result<()> {
     assert_refused(
         &t,
         &overlay_config(&[fam], &["tun0"], "", ""),
-        "remove the [[overlay]] block of tun0",
+        "Remove the [[overlay]] block of tun0",
     )?;
     // tailscaled's shapes: its bypass mark rule and its table 52.
     for c in [
@@ -427,7 +427,7 @@ fn as57_overlay_types_at_startup_and_reload() -> Result<()> {
     let out = f.reload_cli()?;
     let text = polywan::output_text(&out);
     assert!(
-        !out.status.success() && text.contains("remove the [[overlay]] block of tun1"),
+        !out.status.success() && text.contains("Remove the [[overlay]] block of tun1"),
         "{text}"
     );
     f.stop()?;

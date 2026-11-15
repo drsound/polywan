@@ -76,14 +76,14 @@ fn is_time(v: &Value) -> bool {
 }
 
 thread_local! {
-    /// The codes whose findings had the same text as summary and detail,
+    /// The codes whose findings had no detail beyond their summary,
     /// seen by this test's thread: collected, so that one run lists them
     /// all, and failed at the end by [`two_level_texts`].
     static SINGLE_TEXT: std::cell::RefCell<std::collections::BTreeSet<String>> = Default::default();
 }
 
-/// FR-API-7's two levels: every finding this test saw had a detail other
-/// than its summary.
+/// FR-API-7's two levels: every finding this test saw had a detail that
+/// adds to its summary.
 fn two_level_texts() -> Result<()> {
     let codes = SINGLE_TEXT.with(|s| s.borrow().clone());
     anyhow::ensure!(codes.is_empty(), "findings whose detail is their summary: {codes:?}");
@@ -121,7 +121,8 @@ fn check_finding(x: &Value, code: Code) -> Result<()> {
     );
     let detail = x["detail"].as_str().unwrap_or_default();
     anyhow::ensure!(!detail.is_empty(), "detail: {x:#}");
-    if detail == summary {
+    // The constructors' check (FR-API-7), on what the daemon published.
+    if ::polywan::doc::finding::two_level(summary, detail).is_err() {
         SINGLE_TEXT.with(|s| s.borrow_mut().insert(code.as_str().to_owned()));
     }
     anyhow::ensure!(is_time(&x["since"]), "since: {x:#}");

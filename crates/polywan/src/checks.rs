@@ -39,31 +39,27 @@ impl Findings {
         self.notes.extend(other.notes);
     }
 
-    fn push(&mut self, code: Code, severity: CheckSeverity, object: Object, message: String) {
-        self.items.push(Diagnostic::new(code, severity, object, "", message));
+    pub fn error(&mut self, code: Code, object: Object, summary: String, detail: String) {
+        self.summarised(code, CheckSeverity::Error, object, summary, detail);
     }
 
-    pub fn error(&mut self, code: Code, object: Object, message: String) {
-        self.push(code, CheckSeverity::Error, object, message);
+    pub fn warning(&mut self, code: Code, object: Object, summary: String, detail: String) {
+        self.summarised(code, CheckSeverity::Warning, object, summary, detail);
     }
 
-    pub fn warning(&mut self, code: Code, object: Object, message: String) {
-        self.push(code, CheckSeverity::Warning, object, message);
-    }
-
-    pub fn info(&mut self, code: Code, object: Object, message: String) {
-        self.push(code, CheckSeverity::Info, object, message);
+    pub fn info(&mut self, code: Code, object: Object, summary: String, detail: String) {
+        self.summarised(code, CheckSeverity::Info, object, summary, detail);
     }
 
     pub fn has_errors(&self) -> bool {
         self.items.iter().any(Diagnostic::is_error)
     }
 
-    /// A finding with a two-level text: its summary, and the detail with
-    /// the remedy first.
+    /// A finding with its two-level text (FR-API-7): its summary, and the
+    /// detail with the remedy first.
     pub fn summarised(&mut self, code: Code, severity: CheckSeverity, object: Object, summary: String, detail: String) {
         self.items
-            .push(Diagnostic::new(code, severity, object, "", detail).summarised(summary));
+            .push(Diagnostic::new(code, severity, object, "", summary, detail));
     }
 
     /// The messages of the errors.
@@ -110,7 +106,8 @@ pub fn kernel(osrelease: &str) -> Findings {
         _ => f.error(
             Code::PlatformUnsupported,
             Object::daemon(),
-            format!("Linux {osrelease} is not supported: Linux 6.1 or later is required (PLAT-1)"),
+            format!("Linux {osrelease} is not supported: PolyWAN needs Linux 6.1 or later"),
+            "Run PolyWAN on Linux 6.1 or later (Debian 12, Ubuntu 24.04 and later releases have it). Why: PolyWAN relies on routing, nftables and conntrack features that earlier kernels lack, so it refuses to start rather than route connections wrongly.".to_owned(),
         ),
     }
     f
@@ -140,8 +137,9 @@ pub fn offload_kernel(
     f.warning(
         Code::FlowOffloadIgnored,
         Object::setting("routing.flow_offload"),
+        format!("flow_offload = \"on\" has no effect on {running}: offload needs a newer kernel"),
         format!(
-            "update the kernel to {target} to use flow offload: flow_offload = \"on\" has no effect on {running}, which lacks nf_tables fixes offload relies on; everything else works as it is (PLAT-6)"
+            "Update the kernel to {target} to use flow offload, or set flow_offload = \"auto\" to drop this warning. Why: {running} lacks nf_tables fixes that offload relies on, so offload stays inactive whatever the setting; everything else works as it is."
         ),
     );
     f
@@ -169,12 +167,12 @@ pub fn offload_inactive(cfg: &Resolved, release: Option<&crate::offload::kernel:
 /// suspended" and "would stay active" instead of the status's present.
 pub fn hypothetical(mut f: Findings) -> Findings {
     for d in &mut f.items {
-        if let Some(s) = &mut d.summary
-            && let Some(rest) = s.strip_prefix("flow offload is suspended")
-        {
-            *s = format!("flow offload would be suspended{rest}");
-        }
-        d.message = d.message.replace("offload stays active", "offload would stay active");
+        let summary = match d.summary().strip_prefix("flow offload is suspended") {
+            Some(rest) => format!("flow offload would be suspended{rest}"),
+            None => d.summary().to_owned(),
+        };
+        let detail = d.detail().replace("offload stays active", "offload would stay active");
+        d.set_texts(summary, detail);
     }
     f
 }
@@ -550,9 +548,10 @@ pub fn nftables(version_output: &str) -> Findings {
             Code::PlatformUnsupported,
             Object::daemon(),
             format!(
-                "nftables {:?} is not supported: 1.0.6 or later is required for the managed firewall mode (PLAT-2)",
+                "nftables {:?} is not supported: PolyWAN needs nftables 1.0.6 or later",
                 version_output.trim()
             ),
+            "Install nftables 1.0.6 or later (Debian 12 and Ubuntu 24.04 have it), or point firewall.nft_path at such a build. Why: in the managed firewall mode PolyWAN loads its table through nft, and earlier releases refuse what that table uses.".to_owned(),
         ),
     }
     f
@@ -625,6 +624,10 @@ fn state_directory(path: &Path) -> Findings {
             Code::UntrustedPath,
             Object::setting("state_dir"),
             format!("state_dir: {} is not a directory", path.display()),
+            format!(
+                "Point state_dir at a directory owned by root (by default /var/lib/polywan), or remove what is at {} so that PolyWAN creates the directory. Why: PolyWAN keeps its manifest there, which tells cleanup what to remove and restore as root.",
+                path.display()
+            ),
         );
     }
     f
@@ -636,14 +639,25 @@ fn state_directory(path: &Path) -> Findings {
 pub fn executable(path: &Path, what: &str) -> Findings {
     let mut f = ownership(path, what);
     if !f.has_errors() {
+        let p = path.display();
         let problem = match fs::metadata(path) {
-            Ok(m) if !m.is_file() => Some(format!("{what}: {} is not a regular file (FR-CFG-5)", path.display())),
-            Ok(m) if m.mode() & 0o111 == 0 => Some(format!("{what}: {} is not executable (FR-CFG-5)", path.display())),
+            Ok(m) if !m.is_file() => Some((
+                format!("{what}: {p} is not a regular file"),
+                format!(
+                    "Point {what} at the program's executable file itself. Why: PolyWAN runs it as root, and runs only a regular executable file whose owner and permissions it has checked."
+                ),
+            )),
+            Ok(m) if m.mode() & 0o111 == 0 => Some((
+                format!("{what}: {p} is not executable"),
+                format!(
+                    "Make it executable (chmod 755 {p}), or point {what} at the right program. Why: PolyWAN runs it as root, and a file without execute permission cannot run."
+                ),
+            )),
             Ok(_) => None,
-            Err(e) => Some(format!("{what}: {}: {e}", path.display())),
+            Err(e) => Some(unchecked(what, &p.to_string(), &e)),
         };
-        if let Some(m) = problem {
-            f.error(Code::UntrustedPath, Object::setting(what), m);
+        if let Some((summary, detail)) = problem {
+            f.error(Code::UntrustedPath, Object::setting(what), summary, detail);
         }
     }
     f
@@ -655,9 +669,27 @@ pub fn executable(path: &Path, what: &str) -> Findings {
 pub fn identities(config: &Config) -> Findings {
     let (mut f, failed) = accounts(config);
     for message in failed {
-        f.error(Code::AccountInvalid, Object::daemon(), message);
+        let detail = format!(
+            "Check the system's account databases (/etc/passwd and /etc/group, or the directory service they use), then try again. Why: {message}; PolyWAN refuses a configuration whose accounts it cannot check."
+        );
+        f.error(Code::AccountInvalid, Object::daemon(), message, detail);
     }
     f
+}
+
+/// `untrusted_path`'s texts for a path that could not be checked.
+fn unchecked(what: &str, path: &str, e: &std::io::Error) -> (String, String) {
+    let other = if what == "configuration" {
+        "or give another file with --config".to_owned()
+    } else {
+        format!("or correct {what}")
+    };
+    (
+        format!("{what}: {path} cannot be checked: {e}"),
+        format!(
+            "Check that {path} exists and that root can read every directory on its way, {other}. Why: PolyWAN trusts it only after checking who owns and who can write it and every directory and link on its path, and the check failed: {e}."
+        ),
+    )
 }
 
 /// [`identities`], absent or prohibited accounts apart from failed lookups.
@@ -665,17 +697,23 @@ fn accounts(config: &Config) -> (Findings, Vec<String>) {
     let (mut refused, mut failed) = (Findings::default(), Vec::new());
     // The account if it exists; a refusal if it does not, a failure if the
     // lookup failed.
+    // `missing`: what does not exist and what to do (summary and detail).
     fn found<T>(
         r: std::io::Result<Option<T>>,
         key: &str,
-        missing: String,
+        missing: (String, String),
         refused: &mut Findings,
         failed: &mut Vec<String>,
     ) -> Option<T> {
         match r {
             Ok(Some(a)) => Some(a),
             Ok(None) => {
-                refused.error(Code::AccountInvalid, Object::setting(key), format!("{key}: {missing}"));
+                refused.error(
+                    Code::AccountInvalid,
+                    Object::setting(key),
+                    format!("{key}: {}", missing.0),
+                    missing.1,
+                );
                 None
             }
             Err(e) => {
@@ -692,17 +730,22 @@ fn accounts(config: &Config) -> (Findings, Vec<String>) {
     }
     for (key, name) in groups {
         let r = crate::identity::group(name);
-        found(
-            r,
-            key,
+        let missing = (
             format!("group {name:?} does not exist"),
-            &mut refused,
-            &mut failed,
+            format!(
+                "Create the group (groupadd --system {name}; PolyWAN's packages create the group polywan) or name an existing group in {key}. Why: PolyWAN gives this group access to its API socket, so the group must exist."
+            ),
         );
+        found(r, key, missing, &mut refused, &mut failed);
     }
     if !config.notify.hooks.is_empty() {
         let (key, user) = ("notify.hook_user", &config.notify.hook_user);
-        let missing = format!("user {user:?} does not exist");
+        let missing = (
+            format!("user {user:?} does not exist"),
+            format!(
+                "Create the user (useradd --system --no-create-home {user}) or name an existing unprivileged user in {key}. Why: PolyWAN runs the hooks as this user, so the user must exist."
+            ),
+        );
         if let Some(u) = found(crate::identity::user(user), key, missing, &mut refused, &mut failed) {
             let prohibited = if u.uid == 0 {
                 Some(crate::hooks::uid_zero(user))
@@ -712,7 +755,14 @@ fn accounts(config: &Config) -> (Findings, Vec<String>) {
                 None
             };
             if let Some(why) = prohibited {
-                refused.error(Code::AccountInvalid, Object::setting(key), format!("{key}: {why}"));
+                refused.error(
+                    Code::AccountInvalid,
+                    Object::setting(key),
+                    format!("{key}: {why}"),
+                    format!(
+                        "Name an unprivileged user in {key}, one whose UID and primary group are not 0 (for example a system user created with useradd --system). Why: hooks run without root's capabilities and group, which a user of UID 0 or primary group 0 would give back."
+                    ),
+                );
             }
         }
     }
@@ -721,8 +771,11 @@ fn accounts(config: &Config) -> (Findings, Vec<String>) {
     for (i, p) in config.policies.iter().enumerate() {
         if let Some(crate::config::Who::User(crate::config::User::Name(name))) = &p.who {
             let key = format!("policy[{i}].user");
-            let missing = format!(
-                "user {name:?} does not exist: write an existing user's name, or its numeric uid as an integer (FR-CFG-15)"
+            let missing = (
+                format!("user {name:?} does not exist"),
+                format!(
+                    "Write an existing user's name in {key}, or its numeric uid as an integer. Why: PolyWAN resolves user names when it starts, reloads and checks the configuration, and this one does not exist, so the policy could select nobody."
+                ),
             );
             found(crate::identity::user(name), &key, missing, &mut refused, &mut failed);
         }
@@ -748,36 +801,38 @@ pub fn ownership(path: &Path, what: &str) -> Findings {
     }) {
         Ok(t) => t,
         Err(e) => {
-            f.error(
-                Code::UntrustedPath,
-                Object::setting(what),
-                format!("{what}: {}: {e}", path.display()),
-            );
+            let (summary, detail) = unchecked(what, &path.display().to_string(), &e);
+            f.error(Code::UntrustedPath, Object::setting(what), summary, detail);
             return f;
         }
     };
+    const WHY: &str = "Why: PolyWAN acts as root on what this path holds, so whoever can change it, or a directory or link on its way, could make PolyWAN run or remove what they want.";
     for cur in traversed {
         match fs::metadata(&cur) {
             Ok(m) if m.uid() != 0 => f.error(
                 Code::UntrustedPath,
                 Object::setting(what),
-                format!("{what}: {} is not owned by root (FR-CFG-5)", cur.display()),
+                format!("{what}: {} is not owned by root", cur.display()),
+                format!("Give it to root (chown root {}). {WHY}", cur.display()),
             ),
             Ok(m) if m.mode() & 0o022 != 0 => f.error(
                 Code::UntrustedPath,
                 Object::setting(what),
                 format!(
-                    "{what}: {} is writable by group or others (mode {:o}, FR-CFG-5)",
+                    "{what}: {} is writable by group or others (mode {:o})",
                     cur.display(),
                     m.mode() & 0o7777
                 ),
+                format!(
+                    "Remove the write permission of group and others (chmod go-w {}). {WHY}",
+                    cur.display()
+                ),
             ),
             Ok(_) => {}
-            Err(e) => f.error(
-                Code::UntrustedPath,
-                Object::setting(what),
-                format!("{what}: {}: {e}", cur.display()),
-            ),
+            Err(e) => {
+                let (summary, detail) = unchecked(what, &cur.display().to_string(), &e);
+                f.error(Code::UntrustedPath, Object::setting(what), summary, detail);
+            }
         }
     }
     f
@@ -861,7 +916,7 @@ pub fn orphans(system: &System, layout: Layout, protocol: u8) -> Option<String> 
 
 /// [`routing`] for a configuration: each managed family with the lowest
 /// priority at which it requires a rule.
-pub fn routing_of(system: &System, cfg: &Resolved) -> Findings {
+pub fn routing_of(system: &System, cfg: &Resolved, runtime: bool) -> Findings {
     let layout = Layout::of(cfg);
     let families: Vec<(crate::model::Family, u32)> = crate::model::Family::ALL
         .into_iter()
@@ -870,7 +925,7 @@ pub fn routing_of(system: &System, cfg: &Resolved) -> Findings {
             Some((f, layout.lowest_required(ids)?))
         })
         .collect();
-    routing(system, layout, cfg.routing.route_protocol, &families)
+    routing(system, layout, cfg.routing.route_protocol, &families, runtime)
 }
 
 /// FR-ROUTE-6: collisions in PolyWAN's ranges (the unmanaged-family tail's
@@ -879,46 +934,86 @@ pub fn routing_of(system: &System, cfg: &Resolved) -> Findings {
 /// lowest priority at which the configuration requires a rule there
 /// ([`Layout::lowest_required`]): a foreign rule below it, inside the range,
 /// is one that precedes PolyWAN (a rule given no priority takes the one
-/// below PolyWAN's first rule), not a collision.
-pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[(crate::model::Family, u32)]) -> Findings {
+/// below PolyWAN's first rule), not a collision. `runtime`: the texts of
+/// the status, where PolyWAN leaves a collision in place, rather than of
+/// startup and `check-config`, where it refuses to start.
+pub fn routing(
+    system: &System,
+    layout: Layout,
+    protocol: u8,
+    families: &[(crate::model::Family, u32)],
+    runtime: bool,
+) -> Findings {
     let mut f = Findings::default();
+    let outcome = if runtime {
+        "PolyWAN leaves it in place"
+    } else {
+        "PolyWAN refuses to start while it is there"
+    };
+    let (priorities, tables) = (layout.priorities(), layout.tables());
     for &(family, lowest) in families {
+        let fam = family.title();
+        let ip = if family == Family::V6 { "ip -6" } else { "ip" };
         let rules: Vec<_> = system.rules.iter().filter(|r| r.family == family).collect();
         if !rules.iter().any(|r| r.priority == 0 && r.looks_up(255)) {
             f.error(
                 Code::LocalRuleMissing,
                 Object::new(ObjectKind::Rule, &format!("{family} priority 0")),
-                format!("{family}: the local-table rule at priority 0 is missing (FR-ROUTE-6)"),
+                format!("{fam}: the local-table rule at priority 0 is missing"),
+                format!(
+                    "Restore it ({ip} rule add priority 0 lookup local), then start PolyWAN again. Why: PolyWAN's rules follow it, and without it traffic to the router's own addresses would be looked up in PolyWAN's tables and could be sent out through a line."
+                ),
             );
         }
         for r in &rules {
             let before = r.priority > 0 && r.priority < lowest.max(layout.priority_base);
-            if layout.priorities().contains(&r.priority) && !before && r.protocol != protocol && !r.l3mdev {
-                f.error(Code::ForeignRuleInRange, Object::new(ObjectKind::Rule, &format!("{family} priority {}", r.priority)), format!(
-                    "{family}: a rule at priority {} with protocol {} collides with PolyWAN's priority range {}–{} (FR-ROUTE-6)",
-                    r.priority,
-                    r.protocol,
-                    layout.priorities().start(),
-                    layout.priorities().end()
-                ));
+            let object = Object::new(ObjectKind::Rule, &format!("{family} priority {}", r.priority));
+            if priorities.contains(&r.priority) && !before && r.protocol != protocol && !r.l3mdev {
+                f.error(
+                    Code::ForeignRuleInRange,
+                    object,
+                    format!(
+                        "{fam}: another program's rule at priority {} (protocol {}) is inside PolyWAN's range {}–{}",
+                        r.priority,
+                        r.protocol,
+                        priorities.start(),
+                        priorities.end()
+                    ),
+                    format!(
+                        "Remove the rule, or have the program that installs it use a priority outside {}–{}; {outcome}. Why: PolyWAN's own rules in that range decide which line each connection takes, and another rule among them changes where connections go.",
+                        priorities.start(),
+                        priorities.end()
+                    ),
+                );
             } else if r.l3mdev || (before && r.protocol != protocol) {
                 let what = if r.l3mdev {
-                    " (VRF l3mdev rule: it matches only traffic of VRF devices)"
+                    " (a VRF l3mdev rule, which matches only traffic of VRF devices)"
                 } else {
                     ""
                 };
-                f.warning(Code::ForeignRuleBeforeRange, Object::new(ObjectKind::Rule, &format!("{family} priority {}", r.priority)), format!(
-                    "{family}: the rule at priority {} precedes PolyWAN's rules; PolyWAN's invariants do not cover the traffic it matches{what}",
-                    r.priority
-                ));
+                f.warning(
+                    Code::ForeignRuleBeforeRange,
+                    object,
+                    format!("{fam}: the rule at priority {} precedes PolyWAN's rules{what}", r.priority),
+                    "Nothing to do if the traffic it matches may bypass PolyWAN (a VPN's or a VRF's own rule); otherwise remove the rule, or have the program that installs it use a priority after PolyWAN's rules; PolyWAN leaves it in place. Why: the traffic it matches is routed before PolyWAN's rules see it, so PolyWAN's line choice and failover do not cover it.".to_owned(),
+                );
             }
         }
-        for r in system.routes_in_tables(family, layout.tables()) {
+        for r in system.routes_in_tables(family, tables.clone()) {
             if r.protocol != protocol {
-                f.error(Code::ForeignRouteInRange, Object::new(ObjectKind::Route, &format!("{family} table {}", r.table)), format!(
-                    "{family}: table {} contains a route with protocol {} that PolyWAN did not install (FR-ROUTE-6)",
-                    r.table, r.protocol
-                ));
+                f.error(
+                    Code::ForeignRouteInRange,
+                    Object::new(ObjectKind::Route, &format!("{family} table {}", r.table)),
+                    format!(
+                        "{fam}: PolyWAN's table {} holds another program's route (protocol {})",
+                        r.table, r.protocol
+                    ),
+                    format!(
+                        "Remove the route, or have the program that installs it use a table outside PolyWAN's range {}–{}; {outcome}. Why: PolyWAN routes connections through its own tables in that range, and another route in one of them changes where they go.",
+                        tables.start(),
+                        tables.end()
+                    ),
+                );
             }
         }
     }
@@ -929,15 +1024,22 @@ pub fn routing(system: &System, layout: Layout, protocol: u8, families: &[(crate
         .iter()
         .filter(|r| Layout::TAIL.contains(&r.priority) && r.protocol != protocol && !r.l3mdev)
     {
-        f.error(Code::ForeignRuleInRange, Object::new(ObjectKind::Rule, &format!("{} priority {}", r.family, r.priority)), format!(
-            "{}: a rule at priority {} with protocol {} collides with the priorities {}–{} PolyWAN keeps for the kill switch's rules (FR-ROUTE-6); give it a priority below {}",
-            r.family,
-            r.priority,
-            r.protocol,
-            Layout::TAIL.start(),
-            Layout::TAIL.end(),
-            Layout::TAIL.start(),
-        ));
+        f.error(
+            Code::ForeignRuleInRange,
+            Object::new(ObjectKind::Rule, &format!("{} priority {}", r.family, r.priority)),
+            format!(
+                "{}: another program's rule at priority {} (protocol {}) is inside the priorities {}–{} PolyWAN keeps for the kill switch",
+                r.family.title(),
+                r.priority,
+                r.protocol,
+                Layout::TAIL.start(),
+                Layout::TAIL.end(),
+            ),
+            format!(
+                "Give the rule a priority below {}, or remove it; {outcome}. Why: PolyWAN's kill-switch rules use those priorities, and another rule among them can let traffic get around them.",
+                Layout::TAIL.start()
+            ),
+        );
     }
     f
 }
@@ -983,9 +1085,12 @@ pub fn accept_ra(
                 Code::AcceptRaDisabled,
                 Object::path(&u.name, Family::V6),
                 format!(
-                    "uplink {}: the IPv6 path with gateway = \"auto\" would get no default route: {} (FR-SYS-3)",
-                    u.name,
-                    accept_ra_one(interface, !enabled)
+                    "{}: the IPv6 path with gateway = \"auto\" would get no default route: {interface} has accept_ra = 1",
+                    u.name
+                ),
+                format!(
+                    "Set accept_ra = 2 on {interface} (net.ipv6.conf.{interface}.accept_ra = 2, for example in a file of /etc/sysctl.d), or let a user-space client (systemd-networkd, NetworkManager) handle Router Advertisements with accept_ra = 0. Why: the kernel ignores Router Advertisements where accept_ra is 1 while IPv6 forwarding is enabled{}, so the IPv6 gateway would never be learnt.",
+                    if enabled { "" } else { ", which PolyWAN enables" }
                 ),
             );
         }
@@ -1039,15 +1144,26 @@ pub fn targets(locals: &[LocalAddress], config: &Resolved, identification: &Iden
     let mut errors = Findings::default();
     for t in crate::detect::discovery::local_targets(locals, config, identification) {
         let (u, family, target) = (&t.uplink, t.family, t.target);
-        let message = match &t.locality {
-            Locality::Router { interface } => format!(
-                "uplink {u}: the {family} probe target {target} is an address of the router ({interface}): the router would answer its probes itself (FR-PROBE-2)"
-            ),
+        let why = match &t.locality {
+            Locality::Router { interface } => {
+                format!("{target} is an address of this router (on {interface}), which would answer its probes itself")
+            }
             Locality::Downlink { downlink, network } => format!(
-                "uplink {u}: the {family} probe target {target} is inside {network}, the network of downlink {downlink}: its probes would test the LAN, not the internet (FR-PROBE-2)"
+                "{target} is inside {network}, the network of {downlink}, so its probes would test your local network rather than {u}"
             ),
         };
-        errors.error(Code::ProbeTargetLocal, Object::path(u, family), message);
+        errors.error(
+            Code::ProbeTargetLocal,
+            Object::path(u, family),
+            format!(
+                "{u}: the {} probe target {target} is local, so its probes would not test the line",
+                family.title()
+            ),
+            format!(
+                "Replace it in {u}'s [uplink.health.{}] targets with an address on the internet. Why: {why}.",
+                family.key()
+            ),
+        );
     }
     errors
 }
@@ -1271,12 +1387,9 @@ pub fn identification(config: &Resolved, identification: &Identification) -> Fin
 pub fn downlinks(system: &System, config: &Resolved, identification: &Identification) -> Findings {
     let mut f = Findings::default();
     for m in crate::detect::discovery::missing_prefixes(system, config, identification, &mut f.notes) {
-        let d = &m.downlink;
-        for (_, net) in &m.missing {
-            f.warning(Code::DownlinkPrefixMissing, Object::new(ObjectKind::Downlink, d), format!(
-                "downlink {d}: the prefix {net} is not in the main table; replies towards it would follow a path table to a provider (FR-DISC-8)"
-            ));
-        }
+        // The status's texts (one finding per downlink).
+        let d = m.detection();
+        f.warning(d.code, d.object, d.summary, d.detail);
     }
     f
 }
@@ -1348,9 +1461,14 @@ pub fn flowtables(
         }
         for (name, role) in &interfaces {
             if crate::nftscan::matches_name(&selector, name) {
-                v.error(Code::ForeignFlowtable, Object::new(ObjectKind::Flowtable, &ft), format!(
-                    "flowtable {ft}: device selector {selector:?} matches the {role} {name}; flow offload between downlinks and uplinks bypasses PolyWAN's marking and is not supported (FR-CT-2)"
-                ));
+                v.error(
+                    Code::ForeignFlowtable,
+                    Object::new(ObjectKind::Flowtable, &ft),
+                    format!("flowtable {ft} of another program accelerates the {role} {name}"),
+                    format!(
+                        "Turn off that program's flow offload (on OpenWrt: Network → Firewall → Software flow offloading), or remove {name} from flowtable {ft}, whose device selector {selector:?} matches it. Why: connections that flowtable accelerates skip PolyWAN's line choice and kill switch."
+                    ),
+                );
                 continue;
             }
             // The first device below that the selector matches.
@@ -1397,7 +1515,10 @@ pub fn ruleset(
         f.warning(
             Code::NotrackRules,
             Object::new(ObjectKind::Rule, &c),
-            format!("chain {c} contains notrack statements: untracked data traffic is not pinned (FR-CT-1)"),
+            format!("chain {c} contains notrack statements: untracked traffic is not kept on its line"),
+            format!(
+                "Remove the notrack statements from chain {c}, or limit them to traffic that crosses none of PolyWAN's lines. Why: PolyWAN keeps each connection on its line through connection tracking; the packets of untracked traffic are routed one by one and can take different lines, which breaks connections behind address translation."
+            ),
         );
     }
     f.extend(foreign_nat(ruleset, config, identification, downlinks));
@@ -1520,24 +1641,29 @@ fn foreign_nat(
         let (remedy, ours) = match own {
             Nat::Masquerade => (
                 format!(
-                    "change the source NAT of chain {chain} to masquerade, or remove it for connections leaving through {lines}"
+                    "Change the source NAT of chain {chain} to masquerade, or remove it for connections leaving through {lines}"
                 ),
                 "while PolyWAN gives them the line's address (nat = \"masquerade\"); the first NAT chain that matches a connection decides, so they can leave with either address",
             ),
             Nat::Snat => (
-                format!("remove the source NAT of chain {chain} for connections leaving through {lines}"),
+                format!("Remove the source NAT of chain {chain} for connections leaving through {lines}"),
                 "while PolyWAN translates them to its configured address (nat = \"snat\"); the first NAT chain that matches a connection decides, so they can leave with either address",
             ),
             Nat::None => (
                 format!(
-                    "remove the source NAT of chain {chain} for connections leaving through {lines}, unless {nets} must be translated there"
+                    "Remove the source NAT of chain {chain} for connections leaving through {lines}, unless {nets} must be translated there"
                 ),
                 "while PolyWAN routes them untranslated (nat = \"none\")",
             ),
         };
-        f.warning(Code::ForeignNat, Object::new(ObjectKind::Rule, &chain), format!(
-            "{remedy}. Why: chain {chain} translates connections from {nets} leaving through {lines} {theirs}, {ours} (FR-NAT-4)"
-        ));
+        f.warning(
+            Code::ForeignNat,
+            Object::new(ObjectKind::Rule, &chain),
+            format!("chain {chain} translates connections leaving through {lines} differently from PolyWAN"),
+            format!(
+                "{remedy}. Why: chain {chain} translates connections from {nets} leaving through {lines} {theirs}, {ours}."
+            ),
+        );
     }
     f
 }
@@ -1581,9 +1707,14 @@ pub fn writers(ruleset: &Value, config: &Resolved) -> Findings {
     let mut f = Findings::default();
     for (c, bits) in nftscan::label_writers(ruleset) {
         let bits = bits.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
-        f.warning(Code::ForeignLabelWriter, Object::new(ObjectKind::Rule, &c), format!(
-            "change chain {c} to use conntrack label bits below 63: it sets bit {bits}, in the range PolyWAN uses (63 to 127). Why: those bits record which lines a connection may use for UDP recovery and the kill switch; another writer can move a connection to the wrong line or let it through the kill switch (FR-CT-6)"
-        ));
+        f.warning(
+            Code::ForeignLabelWriter,
+            Object::new(ObjectKind::Rule, &c),
+            format!("chain {c} sets conntrack label bit {bits}, in the range PolyWAN uses"),
+            format!(
+                "Change chain {c} to use conntrack label bits below 63. Why: PolyWAN uses bits 63 to 127 to record which lines a connection may use for UDP recovery and the kill switch; another writer can move a connection to the wrong line or let it through the kill switch."
+            ),
+        );
     }
     let field = config.routing.fwmark_mask.mask();
     // An example writer of one byte outside the field.
@@ -1594,10 +1725,15 @@ pub fn writers(ruleset: &Value, config: &Resolved) -> Findings {
     let value = 0x1212_1212 & own;
     for (c, what) in nftscan::mark_writers(ruleset, field) {
         let key = if what == "packet" { "meta mark" } else { "ct mark" };
-        f.warning(Code::ForeignMarkWriter, Object::new(ObjectKind::Rule, &c), format!(
-            "make chain {c} keep the bits {field:#010x} of the {what} mark when it writes it, changing only its own bits (for example \"{key} set {key} & {:#010x} | {value:#010x}\", which changes only the bits {own:#010x}), or move PolyWAN's bits with fwmark_mask. Why: PolyWAN records each connection's line in those bits, and a rule that overwrites them can send connections through the wrong line (FR-ROUTE-10)",
-            !own
-        ));
+        f.warning(
+            Code::ForeignMarkWriter,
+            Object::new(ObjectKind::Rule, &c),
+            format!("chain {c} writes PolyWAN's bits {field:#010x} of the {what} mark"),
+            format!(
+                "Make chain {c} keep the bits {field:#010x} when it writes the {what} mark, changing only its own (for example \"{key} set {key} & {:#010x} | {value:#010x}\", which changes only the bits {own:#010x}), or move PolyWAN's bits with fwmark_mask. Why: PolyWAN records each connection's line in those bits, and a rule that overwrites them can send connections through the wrong line.",
+                !own
+            ),
+        );
     }
     f
 }
@@ -1607,21 +1743,31 @@ pub fn writers(ruleset: &Value, config: &Resolved) -> Findings {
 /// `iptables-nft-save -t raw`) that may assign the kernel's SIP helper to
 /// forwarded traffic.
 pub fn sip_helper(nft: &[String], iptables: &[(Family, String)]) -> Findings {
-    const WHY: &str = "Why: the helper may apply to traffic from the downlinks, and UDP recovery cannot move a flow that a conntrack helper tracks, nor the connections it expects: such calls stay on a failed line until they end (FR-UDP-5)";
+    const WHY: &str = "Why: the helper may apply to traffic from the downlinks, and UDP recovery cannot move a flow that a conntrack helper tracks, nor the connections it expects: such calls stay on a failed line until they end.";
     let mut f = Findings::default();
     for r in nft {
-        f.warning(Code::SipHelper, Object::new(ObjectKind::Rule, r), format!(
-            "remove the kernel's SIP helper from rule {r} (its \"ct helper set\" of a helper of type \"sip\"), or limit the rule to interfaces that are not downlinks, unless a phone or a provider needs the helper. {WHY}"
-        ));
+        f.warning(
+            Code::SipHelper,
+            Object::new(ObjectKind::Rule, r),
+            format!("rule {r} may give forwarded calls the kernel's SIP helper, which UDP recovery cannot move"),
+            format!(
+                "Remove the kernel's SIP helper from rule {r} (its \"ct helper set\" of a helper of type \"sip\"), or limit the rule to interfaces that are not downlinks, unless a phone or a provider needs the helper. {WHY}"
+            ),
+        );
     }
     for (family, line) in iptables {
         let tool = match family {
             Family::V4 => "iptables",
             Family::V6 => "ip6tables",
         };
-        f.warning(Code::SipHelper, Object::new(ObjectKind::Rule, &format!("{tool} raw: {line}")), format!(
-            "remove the {tool} rule \"{line}\" of table raw, or limit it with -i to interfaces that are not downlinks, unless a phone or a provider needs the SIP helper. {WHY}"
-        ));
+        f.warning(
+            Code::SipHelper,
+            Object::new(ObjectKind::Rule, &format!("{tool} raw: {line}")),
+            format!("the {tool} rule \"{line}\" may give forwarded calls the kernel's SIP helper, which UDP recovery cannot move"),
+            format!(
+                "Remove the {tool} rule \"{line}\" of table raw, or limit it with -i to interfaces that are not downlinks, unless a phone or a provider needs the SIP helper. {WHY}"
+            ),
+        );
     }
     f
 }
@@ -1689,9 +1835,14 @@ pub fn networkd(root: &Path) -> Findings {
     for key in ["ManageForeignRoutingPolicyRules", "ManageForeignRoutes"] {
         // Both default to yes.
         if s.get(key).and_then(|v| parse_bool(v)).unwrap_or(true) {
-            f.error(Code::NetworkdManagesForeign, Object::setting(key), format!(
-                "systemd-networkd is active with {key} enabled: it deletes PolyWAN's rules and routes on link reconfiguration and restart. Set {key}=no in [Network] of a drop-in such as /etc/systemd/networkd.conf.d/polywan.conf and restart systemd-networkd (FR-COEX-1)"
-            ));
+            f.error(
+                Code::NetworkdManagesForeign,
+                Object::setting(key),
+                format!("systemd-networkd is active with {key} enabled, which deletes PolyWAN's rules and routes"),
+                format!(
+                    "Set {key}=no in [Network] of a drop-in such as /etc/systemd/networkd.conf.d/polywan.conf, then restart systemd-networkd and start PolyWAN. Why: with {key} enabled, systemd-networkd deletes the rules and routes it did not create, PolyWAN's included, whenever it reconfigures a link or restarts."
+                ),
+            );
         }
     }
     f
@@ -1770,12 +1921,17 @@ pub fn unmanaged_family(cfg: &Config, system: &System, forwarding: &[Family]) ->
             .iter()
             .filter(|p| p.scope == crate::config::Scope::Forwarded && p.family.is_none() && cfg.terminal(p))
         {
+            let (fam, key) = (family.title(), family.key());
             f.warning(
                 Code::TerminalPolicyUnmanagedFamily,
                 Object::new(ObjectKind::Policy, &p.name),
                 format!(
-                    "policy {:?}: enable {family} on the policy's lines (an [uplink.{family}] section), or turn off {family} forwarding. Why: PolyWAN does not route {family}, so the policy cannot keep the devices' {family} connections off line {} (FR-CFG-13)",
+                    "policy {:?} cannot keep the devices' {fam} connections off line {}: PolyWAN does not route {fam}",
                     p.name, u.name
+                ),
+                format!(
+                    "Enable {fam} on the policy's lines (an [uplink.{key}] section), or turn off {fam} forwarding. Why: the router forwards {fam}, which {} carries, but PolyWAN does not route {fam}, so the policy's terminal rule does not apply to those connections.",
+                    u.name
                 ),
             );
         }
@@ -1800,6 +1956,118 @@ pub fn forwarding(read: impl Fn(&str) -> std::io::Result<String>) -> Vec<Family>
 mod tests {
     use super::*;
 
+    /// FR-API-7's two levels in what the users read: a summary of one line
+    /// that does not end a sentence, a detail that adds to it and starts
+    /// with its remedy (or "Nothing to do"), no requirement numbers.
+    #[track_caller]
+    fn assert_two_level(f: &Findings) {
+        for d in &f.items {
+            crate::doc::finding::two_level(d.summary(), d.detail()).unwrap_or_else(|e| panic!("{e}: {d:?}"));
+            assert!(!d.summary().ends_with('.'), "{d:?}");
+            assert!(d.detail().starts_with(|c: char| c.is_uppercase()), "{d:?}");
+            assert!(!d.summary().contains("(FR-") && !d.detail().contains("(FR-"), "{d:?}");
+        }
+    }
+
+    /// Package 17e: every producer of startup and `check-config` that gave
+    /// one text, with the inputs that make it report; the others are
+    /// driven by their own tests, which the constructors' check covers.
+    #[test]
+    fn startup_and_check_config_texts_have_two_levels() {
+        let codes = |f: &Findings| f.items.iter().map(|d| d.code).collect::<Vec<_>>();
+        let mut all = Findings::default();
+        let mut add = |f: Findings, expected: &[Code]| {
+            assert_eq!(codes(&f), expected, "{f:?}");
+            assert_two_level(&f);
+            all.extend(f);
+        };
+        add(kernel("5.15.0-100-generic"), &[Code::PlatformUnsupported]);
+        add(
+            nftables("nftables v1.0.5 (Lester Gooch #4)"),
+            &[Code::PlatformUnsupported],
+        );
+        add(offload_kernel(FlowOffload::On, true, None), &[Code::FlowOffloadIgnored]);
+        // /etc and /etc/passwd belong to root and are not group-writable.
+        add(state_directory(Path::new("/etc/passwd")), &[Code::UntrustedPath]);
+        add(
+            executable(Path::new("/etc/passwd"), "firewall.nft_path"),
+            &[Code::UntrustedPath],
+        );
+        add(
+            executable(Path::new("/etc"), "firewall.nft_path"),
+            &[Code::UntrustedPath],
+        );
+        add(
+            executable(Path::new("/nonexistent-polywan/nft"), "firewall.nft_path"),
+            &[Code::UntrustedPath],
+        );
+        add(
+            ownership(Path::new("/nonexistent-polywan.toml"), "configuration"),
+            &[Code::UntrustedPath],
+        );
+        let mut cfg = crate::config::parse(
+            "[api]\ngroup = \"polywan-test-no-such-group\"\n[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n[[notify.hook]]\ncommand = [\"/bin/true\"]\n[[policy]]\nname = \"p\"\nscope = \"local\"\nuser = \"polywan-test-no-such-user\"\nuplink = \"a\"\n",
+        )
+        .unwrap();
+        cfg.notify.hook_user = "polywan-test-no-such-user".into();
+        add(identities(&cfg), &[Code::AccountInvalid; 3]);
+        cfg.notify.hook_user = "root".into();
+        cfg.api.group = "root".into();
+        add(identities(&cfg), &[Code::AccountInvalid; 2]);
+        add(
+            sip_helper(
+                &["inet t c handle 3".to_owned()],
+                &[(
+                    Family::V4,
+                    "-A PREROUTING -p udp --dport 5060 -j CT --helper sip".to_owned(),
+                )],
+            ),
+            &[Code::SipHelper; 2],
+        );
+        let rule = |table: &str, expr: &str| {
+            let (family, table) = table.split_once(' ').unwrap();
+            format!(r#"{{"rule":{{"family":"{family}","table":"{table}","chain":"c","expr":{expr}}}}}"#)
+        };
+        let json: Value = serde_json::from_str(&format!(
+            r#"{{"nftables":[{},{}]}}"#,
+            rule("inet raw", r#"[{"notrack":null}]"#),
+            rule("inet fw", r#"[{"mangle":{"key":{"ct":{"key":"label"}},"value":70}}]"#),
+        ))
+        .unwrap();
+        let resolved = crate::config::resolved(
+            "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
+        );
+        let identification = crate::identify::Identification::configured(&resolved);
+        add(
+            ruleset(&json, &resolved, &identification, &[], &BTreeMap::new()),
+            &[Code::NotrackRules, Code::ForeignLabelWriter],
+        );
+        // A refusal of the file: its one line names the key, its detail
+        // starts with correcting it.
+        let refusal = Diagnostic::invalid(Some(3), "uplink[0].mtu", "5000 is out of range 1–4094");
+        assert_eq!(
+            refusal.to_string(),
+            "line 3: uplink[0].mtu: 5000 is out of range 1–4094"
+        );
+        assert!(
+            refusal
+                .detail()
+                .starts_with("Correct uplink[0].mtu at line 3 of the configuration file, then")
+        );
+        crate::doc::finding::two_level(refusal.summary(), refusal.detail()).unwrap();
+        // Everything above as the log line and check-config give it.
+        for d in &all.items {
+            assert!(
+                d.to_string().contains(d.summary()) && d.to_string().contains(d.detail()),
+                "{d}"
+            );
+            let c = d
+                .finding(crate::doc::Channel::CheckConfig, Path::new("/etc/polywan/config.toml"))
+                .unwrap();
+            assert_eq!(serde_json::to_value(&c).unwrap()["detail"], d.detail());
+        }
+    }
+
     /// FR-OFL-7's routing causes: other software's rules by protocol, ports,
     /// interfaces or TOS suspend with "auto"; a fwmark rule warns unless it
     /// selects a declared overlay's mark; PolyWAN's rules and VRF rules are
@@ -1815,11 +2083,8 @@ mod tests {
             "Why: offload stays active.".to_owned(),
         );
         let f = hypothetical(f);
-        assert_eq!(
-            f.items[0].summary.as_deref(),
-            Some("flow offload would be suspended for lan: x")
-        );
-        assert_eq!(f.items[0].message, "Why: offload would stay active.");
+        assert_eq!(f.items[0].summary(), "flow offload would be suspended for lan: x");
+        assert_eq!(f.items[0].detail(), "Why: offload would stay active.");
     }
 
     /// Night decision 28: the warning only while offload could be active,
@@ -1842,10 +2107,10 @@ mod tests {
         assert_eq!(codes(f.clone()), [Code::OffloadIpsecUnfollowed]);
         assert!(
             f.items[0]
-                .message
+                .detail()
                 .starts_with("If IPsec on this machine is set up through PF_KEY")
         );
-        assert!(f.items[0].message.contains("within 60s."), "{}", f.items[0].message);
+        assert!(f.items[0].detail().contains("within 60s."), "{}", f.items[0].detail());
         assert!(codes(offload_ipsec_unfollowed(&cfg, Some(&release), || false, || false)).is_empty());
         let asked = std::cell::Cell::new(false);
         assert!(
@@ -1939,19 +2204,15 @@ mod tests {
         );
         assert!(
             f.items[0]
-                .summary
-                .as_deref()
-                .unwrap()
+                .summary()
                 .starts_with("flow offload is suspended: the IPv4 rule at priority 100 routes by input interface eth1")
         );
-        assert!(f.items[1].summary.as_deref().unwrap().contains("routes by TOS 0x10"));
-        assert!(f.items[2].summary.as_deref().unwrap().contains("fwmark 0x10/0xff"));
+        assert!(f.items[1].summary().contains("routes by TOS 0x10"));
+        assert!(f.items[2].summary().contains("fwmark 0x10/0xff"));
         let on = offload_routing(&s, 249, &tailscale, FlowOffload::On, true);
         assert!(
             on.items[0]
-                .summary
-                .as_deref()
-                .unwrap()
+                .summary()
                 .ends_with("which accelerated connections may not follow")
         );
         assert!(
@@ -1996,7 +2257,7 @@ mod tests {
             .unwrap();
             let f = writers(&r, &cfg);
             assert_eq!(f.items.len(), 1);
-            assert!(f.items[0].message.contains(example), "{}", f.items[0].message);
+            assert!(f.items[0].detail().contains(example), "{}", f.items[0].detail());
         }
     }
 
@@ -2104,14 +2365,14 @@ mod tests {
         let ids = [UplinkId::new(2).unwrap(), UplinkId::new(3).unwrap()];
         let lowest = layout.lowest_required(ids).unwrap();
         assert_eq!(lowest, 1002);
-        let f = routing(&s, layout, 249, &[(Family::V4, lowest)]);
+        let f = routing(&s, layout, 249, &[(Family::V4, lowest)], false);
         assert!(f.errors().is_empty(), "{f:?}");
         assert!(
             f.warnings().iter().any(|w| w.contains("priority 1001 precedes")),
             "{f:?}"
         );
         // With uplink id 1 configured it is a collision.
-        let f = routing(&s, layout, 249, &[(Family::V4, 1001)]);
+        let f = routing(&s, layout, 249, &[(Family::V4, 1001)], false);
         assert!(f.errors().iter().any(|e| e.contains("priority 1001")), "{f:?}");
     }
 
@@ -2137,7 +2398,7 @@ mod tests {
                 &RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(&r, 249)),
             );
         }
-        assert!(routing(&s, layout, 249, &[]).errors().is_empty());
+        assert!(routing(&s, layout, 249, &[], false).errors().is_empty());
         assert!(orphans(&s, layout, 249).is_some(), "the tail is PolyWAN's");
         let foreign = Rule {
             family: Family::V6,
@@ -2150,7 +2411,7 @@ mod tests {
             &scope,
             &RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(&foreign, 4)),
         );
-        let f = routing(&s, layout, 249, &[]);
+        let f = routing(&s, layout, 249, &[], false);
         assert!(
             f.errors()
                 .iter()
@@ -2214,11 +2475,8 @@ mod tests {
         ];
         let errors = targets(&locals, &cfg, &crate::identify::Identification::configured(&cfg)).errors();
         assert_eq!(errors.len(), 2, "{errors:?}");
-        assert!(
-            errors[0].contains("icmp:198.51.100.7")
-                && errors[0].contains("198.51.100.0/24, the network of downlink lan")
-        );
-        assert!(errors[1].contains("tcp:192.0.2.9:443") && errors[1].contains("an address of the router (wana)"));
+        assert!(errors[0].contains("icmp:198.51.100.7") && errors[0].contains("198.51.100.0/24, the network of lan"));
+        assert!(errors[1].contains("tcp:192.0.2.9:443") && errors[1].contains("an address of this router (on wana)"));
         // Uplink b's default targets, and a's IPv6 ones, are neither.
         locals.push(local("1.1.1.0", 24, "dmz"));
         assert_eq!(
@@ -2231,7 +2489,7 @@ mod tests {
         locals.push(local("2606:4700:4700::1111", 128, "lo"));
         let errors = targets(&locals, &cfg, &crate::identify::Identification::configured(&cfg)).errors();
         assert_eq!(errors.len(), 3, "{errors:?}");
-        assert!(errors[2].contains("ipv6 probe target icmp:2606:4700:4700::1111"));
+        assert!(errors[2].contains("IPv6 probe target icmp:2606:4700:4700::1111"));
         assert!(!targets(&[], &cfg, &crate::identify::Identification::configured(&cfg)).has_errors());
     }
 
@@ -2378,7 +2636,7 @@ mod tests {
         let w = warnings(&listing(std::slice::from_ref(&snat)), &cfg("masquerade", ""));
         assert_eq!(w.len(), 1, "{w:?}");
         assert!(
-            w[0].starts_with("change the source NAT of chain ip nat SNATTED to masquerade"),
+            w[0].contains(". Change the source NAT of chain ip nat SNATTED to masquerade"),
             "{w:?}"
         );
         assert!(
@@ -2475,19 +2733,19 @@ mod tests {
         assert_eq!(f.errors().len(), 2, "{f:?}");
         let own = &f.items[0];
         assert_eq!(
-            own.summary.as_deref(),
-            Some("PolyWAN's flowtable inet polywan ofl_ft is left over from an earlier run in managed firewall mode")
+            own.summary(),
+            "PolyWAN's flowtable inet polywan ofl_ft is left over from an earlier run in managed firewall mode"
         );
         assert!(
-            own.message
+            own.detail()
                 .starts_with("Stop PolyWAN, run `polywan remove-offload` (or `polywan cleanup`) to remove it")
         );
         let finding = own
             .finding(crate::doc::Channel::CheckConfig, Path::new("/etc/polywan/config.toml"))
             .unwrap();
         let finding = serde_json::to_value(&finding).unwrap();
-        assert_eq!(finding["summary"], own.summary.as_deref().unwrap());
-        assert_eq!(finding["detail"], own.message);
+        assert_eq!(finding["summary"], own.summary());
+        assert_eq!(finding["detail"], own.detail());
     }
 
     /// Night decision 26: another program's flowtable that lists a device
@@ -2535,7 +2793,13 @@ mod tests {
         let f = flowtables(&r, &cfg, &crate::identify::Identification::configured(&cfg), &below);
         assert_eq!(f.errors().len(), 5, "{f:?}");
         assert!(f.items.iter().all(|d| d.code == Code::ForeignFlowtable && d.is_error()));
-        let summaries: Vec<&str> = f.items.iter().filter_map(|d| d.summary.as_deref()).collect();
+        // The devices below a configured interface (the direct match apart).
+        let summaries: Vec<&str> = f
+            .items
+            .iter()
+            .filter(|d| !d.detail().contains("whose device selector"))
+            .map(|d| d.summary())
+            .collect();
         assert_eq!(
             summaries,
             [
@@ -2548,12 +2812,8 @@ mod tests {
         let detail = |device: &str| {
             f.items
                 .iter()
-                .find(|d| {
-                    d.summary
-                        .as_deref()
-                        .is_some_and(|s| s.contains(&format!("accelerates {device},")))
-                })
-                .map(|d| d.message.clone())
+                .find(|d| d.summary().contains(&format!("accelerates {device},")))
+                .map(|d| d.detail().to_owned())
                 .unwrap()
         };
         assert_eq!(
@@ -2566,11 +2826,14 @@ mod tests {
             "{}",
             detail("eth9.7")
         );
-        // The direct match: the existing text, once.
-        assert!(
+        // The direct match, once.
+        assert_eq!(
             f.items
                 .iter()
-                .any(|d| d.summary.is_none() && d.message.contains("matches the downlink lan"))
+                .filter(|d| d.summary().ends_with("accelerates the downlink lan")
+                    && d.detail().contains("remove lan from flowtable"))
+                .count(),
+            1
         );
     }
 

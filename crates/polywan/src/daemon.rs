@@ -1120,7 +1120,8 @@ struct Daemon {
     detections: crate::incident::Incidents,
     /// The findings `offload_changed` last reported, by code and object,
     /// with their severity (FR-EV-2).
-    offload_reported: BTreeMap<(Code, Object), Severity>,
+    /// With each finding's substance (FR-EV-1's material change).
+    offload_reported: BTreeMap<(Code, Object), (Severity, String)>,
     command: Option<Active>,
     clearing: Option<Clearing>,
     /// Keys whose clear did not complete: retried at the next full
@@ -2811,10 +2812,11 @@ async fn orphaned(system: &crate::system::System, layout: Layout, cfg: &Resolved
         f.error(
             Code::StateUnrecognised,
             Object::daemon(),
+            "PolyWAN's objects exist without the manifest that binds their numbers".to_owned(),
             format!(
-                "there is no manifest, and PolyWAN objects are never adopted without the manifest that binds their numbers: {}. {}",
-                found.join("; "),
-                state::clean_start_without_manifest()
+                "To start clean, {}. Why: PolyWAN never adopts its objects without the manifest that binds their numbers, and it found: {}.",
+                state::clean_start_without_manifest(),
+                found.join("; ")
             ),
         );
     }
@@ -2967,11 +2969,9 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
                 }
             }
         }
-        Err(e) => f.items.push(Diagnostic::invalid(
-            None,
-            "",
-            format!("cannot inspect the flowtables: {e}"),
-        )),
+        Err(e) => f
+            .items
+            .push(Diagnostic::not_checked(format!("cannot inspect the flowtables: {e}"))),
     }
     f.extend(checks::unmanaged_family(
         &cfg.config,
@@ -3041,7 +3041,8 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
             f.warning(
                 Code::ExternalRulesetMismatch,
                 Object::daemon(),
-                format!("{}. {}", external::SUMMARY, external::detail(&found)),
+                external::SUMMARY.to_owned(),
+                external::detail(&found),
             );
         }
     }
@@ -3065,7 +3066,7 @@ async fn system_findings(
     std::result::Result<serde_json::Value, String>,
     Option<u32>,
 ) {
-    let mut f = checks::routing_of(system, cfg);
+    let mut f = checks::routing_of(system, cfg, false);
     f.extend(checks::downlinks(system, cfg, identification));
     f.extend(checks::targets(&checks::local_addresses(system), cfg, identification));
     f.extend(checks::accept_ra(cfg, identification, sysctl::read));
@@ -3073,21 +3074,21 @@ async fn system_findings(
     match sysctl::differences(&sysctl::desired(cfg, identification), sysctl::read) {
         Ok(differences) => {
             for d in differences {
-                let what = if cfg.routing.manage_sysctls {
-                    "will be set to"
+                let (key, value) = (d.setting.display(), d.setting.value);
+                let (summary, detail) = if cfg.routing.manage_sysctls {
+                    (
+                        format!("{key} is {} and will be set to {value}", d.current),
+                        "Nothing to do: PolyWAN sets it as it starts; cleanup restores the earlier value.".to_owned(),
+                    )
                 } else {
-                    "should be"
+                    (
+                        format!("{key} is {} and should be {value}", d.current),
+                        format!(
+                            "Set it with sysctl -w {key}={value}, and in a file of /etc/sysctl.d to keep it after a reboot, or set manage_sysctls = true to let PolyWAN set it. Why: with manage_sysctls = false PolyWAN leaves the sysctls to you, and its routing relies on this value."
+                        ),
+                    )
                 };
-                f.warning(
-                    Code::SysctlDiffers,
-                    Object::setting(&d.setting.display().to_string()),
-                    format!(
-                        "{} is {} and {what} {}",
-                        d.setting.display(),
-                        d.current,
-                        d.setting.value
-                    ),
-                );
+                f.warning(Code::SysctlDiffers, Object::setting(&key), summary, detail);
             }
         }
         Err(e) => warn!("reading the sysctls PolyWAN compares: {e}"),
@@ -3807,8 +3808,8 @@ impl Daemon {
                         Code::ForeignFlowtable,
                         Severity::Degraded,
                         d.object.clone(),
-                        d.summary.clone().unwrap_or_else(|| d.to_string()),
-                        d.message.clone(),
+                        d.summary().to_owned(),
+                        d.detail().to_owned(),
                         since.clone(),
                     )));
                 }
@@ -7468,10 +7469,15 @@ impl Daemon {
     /// their own would spend the damper's first event and delay the state
     /// change by 10 s (FR-EV-4; AS-74's suspension at startup on min).
     fn offload_findings(&mut self, findings: &[Finding]) {
-        let current: BTreeMap<(Code, Object), Severity> = findings
+        let current: BTreeMap<(Code, Object), (Severity, String)> = findings
             .iter()
             .filter(|f| f.code().meta().lifecycle == Some(crate::doc::EventType::OffloadChanged))
-            .map(|f| ((f.code(), f.object().clone()), f.severity()))
+            .map(|f| {
+                (
+                    (f.code(), f.object().clone()),
+                    (f.severity(), f.substance().into_owned()),
+                )
+            })
             .collect();
         if current == self.offload_reported {
             return;
@@ -7500,8 +7506,8 @@ impl Daemon {
             .map(|k| FindingChange {
                 code: k.0,
                 object: k.1.clone(),
-                old: self.offload_reported.get(k).copied(),
-                new: current.get(k).copied(),
+                old: self.offload_reported.get(k).map(|v| v.0),
+                new: current.get(k).map(|v| v.0),
             })
             .collect();
         self.offload_reported = current;
@@ -8908,27 +8914,16 @@ impl Daemon {
     /// Degraded ones are degradation reasons by their codes.
     fn observe_detections(&mut self) {
         let mut found: Vec<detect::Detection> = Vec::new();
-        for d in checks::routing_of(&self.system, &self.cfg).items {
+        for d in checks::routing_of(&self.system, &self.cfg, true).items {
             // One finding per object (several routes of one table).
             if found.iter().any(|f| f.code == d.code && f.object == d.object) {
                 continue;
             }
-            let detail = match d.code {
-                Code::ForeignRuleInRange | Code::ForeignRouteInRange => format!(
-                    "Remove it, or have the program that installs it use a priority or a table outside PolyWAN's ranges; PolyWAN leaves it in place. Why: {}; routing in PolyWAN's range may not follow the configuration while it is there.",
-                    d.message.trim_end_matches(" (FR-ROUTE-6)")
-                ),
-                Code::ForeignRuleBeforeRange => format!(
-                    "Nothing to do if the traffic it matches may bypass PolyWAN (a VPN's or a VRF's own rule); otherwise remove the rule, or have the program that installs it use a priority after PolyWAN's rules; PolyWAN leaves it in place. Why: {}.",
-                    d.message
-                ),
-                _ => d.message.clone(),
-            };
             found.push(detect::Detection {
+                summary: d.summary().to_owned(),
+                detail: d.detail().to_owned(),
                 code: d.code,
                 object: d.object,
-                summary: d.message,
-                detail,
             });
         }
         found.extend(detect::routes::observed(
@@ -9032,10 +9027,10 @@ impl Daemon {
         .items
         .into_iter()
         .map(|d| detect::Detection {
+            summary: d.summary().to_owned(),
+            detail: d.detail().to_owned(),
             code: d.code,
             object: d.object,
-            summary: d.summary.unwrap_or_else(|| d.message.clone()),
-            detail: d.message,
         })
         .collect();
         for code in [Code::OffloadForeignRouting, Code::OffloadFwmarkRule] {
@@ -12520,7 +12515,7 @@ impl Daemon {
         };
         // FR-API-1, FR-MET-1: the listeners are prepared before the commit.
         let Some(api) = self.api.clone() else {
-            let e = Diagnostic::invalid(None, "", "the API is not running");
+            let e = Diagnostic::not_applied("the API is not running");
             return self.reload_failed(checked.digest, vec![e]);
         };
         let seq = self.next_seq();
@@ -12573,7 +12568,7 @@ impl Daemon {
             Err(Lost::Full) => {
                 self.api_rollback(api);
                 {
-                    let e = Diagnostic::invalid(None, "", "the persistence queue is full");
+                    let e = Diagnostic::not_applied("the persistence queue is full");
                     self.reload_failed(checked.digest, vec![e])
                 }
             }
@@ -12606,11 +12601,11 @@ impl Daemon {
         };
         if let Err(errors) = result {
             self.api_rollback(api);
-            let errors = errors.into_iter().map(|e| Diagnostic::invalid(None, "", e)).collect();
+            let errors = errors.into_iter().map(Diagnostic::not_applied).collect();
             return self.reload_failed(checked.digest, errors);
         }
         let Some(manager) = self.api.clone() else {
-            let e = Diagnostic::invalid(None, "", "the API is not running");
+            let e = Diagnostic::not_applied("the API is not running");
             return self.reload_failed(checked.digest, vec![e]);
         };
         let seq = self.next_seq();
@@ -12647,7 +12642,7 @@ impl Daemon {
             Err(CommitError::Failed((role, e))) => Diagnostic::listener_failed(role.setting(), e),
             Err(CommitError::Stale) => {
                 self.api_rollback(api);
-                Diagnostic::invalid(None, "", "the API listeners' preparation was lost")
+                Diagnostic::not_applied("the API listeners' preparation was lost")
             }
             // The API is not served any more: an internal task ended
             // (FR-REC-7).

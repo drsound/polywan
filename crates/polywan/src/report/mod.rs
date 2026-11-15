@@ -734,15 +734,8 @@ fn render_all(o: &Options, c: &Collected, r: &mut Redactor) -> (String, bool) {
                         if code.meta().configuration {
                             s.line(&format!("  {}", diagnostic_line(d)));
                         } else {
-                            match &d.summary {
-                                Some(summary) => {
-                                    s.line(&format!("  {summary}"));
-                                    s.line(&format!("    {d}"));
-                                }
-                                None => {
-                                    s.line(&format!("  {d}"));
-                                }
-                            }
+                            s.line(&format!("  {}", crate::cli::summary_line(d)));
+                            s.line(&format!("    {}", d.detail()));
                         }
                     }
                 }

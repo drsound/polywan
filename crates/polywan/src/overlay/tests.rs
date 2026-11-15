@@ -540,9 +540,9 @@ fn startup_lists_bypassing_policies_and_refuses_other_tunnels() {
     );
     assert!(f.has_errors());
     assert!(
-        f.items[1].message.contains("directly through a, outside the VPN wg0"),
+        f.items[1].summary().contains("directly through a, outside the VPN wg0"),
         "{}",
-        f.items[1].message
+        f.items[1].summary()
     );
     // A reload checks the refusals only.
     assert_eq!(

@@ -154,6 +154,19 @@ impl std::fmt::Display for ManifestConflict {
     }
 }
 
+impl ManifestConflict {
+    /// `manifest_conflict`'s summary and detail (FR-API-7).
+    pub fn texts(&self) -> (String, String) {
+        let ManifestConflict { recorded, configured } = self;
+        (
+            "the structural settings differ from those PolyWAN's installed artifacts use".to_owned(),
+            format!(
+                "Run polywan cleanup, which removes the installed artifacts as well, then start PolyWAN with the new settings; or put back the installed values. Why: the state directory records artifacts laid out by {recorded:?}, the configuration asks for {configured:?}, and PolyWAN cannot move installed rules, tables and marks in place."
+            ),
+        )
+    }
+}
+
 /// What `forget` did (FR-MARK-4, FR-API-3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Forgotten {

@@ -130,8 +130,19 @@ fn check_answer(path: &Path, digest: Option<String>, diagnostics: &[Diagnostic])
     }
 }
 
-/// The human output of `check-config` (§9): grouped by code, each with its
-/// message; a two-level text as its summary, then its detail below it.
+/// Where the documentation of this release explains each code (FR-API-7's
+/// "Limits and compatibility").
+pub(crate) fn codes_documentation() -> String {
+    format!(
+        "{}/blob/v{}/docs/limits.md#finding-codes",
+        env!("CARGO_PKG_REPOSITORY"),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// The human output of `check-config` (§9): grouped by code, each finding
+/// as its summary (after its line, if any), then its detail below it, and
+/// where each code is explained.
 fn print_grouped(diagnostics: &[Diagnostic]) {
     let mut codes: Vec<_> = diagnostics.iter().map(|d| (d.severity, d.code)).collect();
     codes.sort();
@@ -139,11 +150,19 @@ fn print_grouped(diagnostics: &[Diagnostic]) {
     for (severity, code) in codes {
         crate::say!("{} {}:", severity.as_str(), code.as_str());
         for d in diagnostics.iter().filter(|d| d.code == code && d.severity == severity) {
-            match &d.summary {
-                Some(summary) => crate::say!("  {summary}\n    {d}"),
-                None => crate::say!("  {d}"),
-            }
+            crate::say!("  {}\n    {}", summary_line(d), d.detail());
         }
+    }
+    if !diagnostics.is_empty() {
+        crate::say!("Each code is explained at {}", codes_documentation());
+    }
+}
+
+/// A diagnostic's summary after its line, if any.
+pub(crate) fn summary_line(d: &Diagnostic) -> String {
+    match d.line {
+        Some(l) => format!("line {l}: {}", d.summary()),
+        None => d.summary().to_owned(),
     }
 }
 
@@ -153,7 +172,7 @@ fn print_grouped(diagnostics: &[Diagnostic]) {
 /// system checks.
 async fn check_candidate(path: &Path, offline: bool, lock: &Path) -> Result<(Option<String>, Vec<Diagnostic>)> {
     match crate::config::capture(path) {
-        Err(e) => Ok((None, vec![Diagnostic::invalid(None, "", format!("cannot read: {e}"))])),
+        Err(e) => Ok((None, vec![Diagnostic::unreadable(&e)])),
         Ok(c) => check_captured(path, &c, offline, lock).await,
     }
 }
@@ -181,11 +200,13 @@ pub(crate) async fn check_captured(
         }
         .manifest()
         .map_err(|e| {
+            let (summary, detail) = crate::state::unrecognised_texts(&e);
             vec![Diagnostic::error(
                 crate::doc::Code::StateUnrecognised,
                 crate::doc::Object::daemon(),
                 "state_dir",
-                crate::state::unrecognised(&e),
+                summary,
+                detail,
             )]
         })?;
         let bindings = m.as_ref().map(|m| m.bindings.clone()).unwrap_or_default();
@@ -207,11 +228,13 @@ pub(crate) async fn check_captured(
     };
     out.extend(uncompared);
     if let Some(conflict) = manifest.as_ref().and_then(|m| m.check(&resolved)) {
+        let (summary, detail) = conflict.texts();
         out.push(Diagnostic::error(
             crate::doc::Code::ManifestConflict,
             crate::doc::Object::setting("routing"),
             "routing",
-            conflict.to_string(),
+            summary,
+            detail,
         ));
     }
     // FR-GRP-1, FR-GRP-2, FR-CFG-15: the groups' availability, the bus and
@@ -225,11 +248,7 @@ pub(crate) async fn check_captured(
             }
         }
         // FR-CFG-8: still one answer, with the digest of the capture.
-        Err(e) => out.push(Diagnostic::invalid(
-            None,
-            "",
-            format!("the system checks failed: {e:#}"),
-        )),
+        Err(e) => out.push(Diagnostic::not_checked(format!("the system checks failed: {e:#}"))),
     }
     Ok((digest, out))
 }
@@ -247,13 +266,22 @@ enum Running {
 
 /// [`Running`], from the instance lock and the run's record.
 fn running_state_dir(lock: &Path) -> Running {
-    let refuse = |m: String| Running::Uncompared(Diagnostic::invalid(None, "state_dir", m));
+    let refuse = |m: String| {
+        Running::Uncompared(Diagnostic::error(
+            crate::doc::Code::ConfigInvalid,
+            crate::doc::Object::daemon(),
+            "state_dir",
+            "state_dir cannot be compared with the running PolyWAN's",
+            m,
+        ))
+    };
     let holder = match crate::state::InstanceLock::holder(lock) {
         Ok(None) => return Running::No,
         Ok(Some(pid)) => pid,
         Err(e) => {
             return refuse(format!(
-                "whether PolyWAN runs cannot be checked ({e}), so state_dir cannot be compared with the running one"
+                "Run check-config again; if it fails again, check the instance lock {} and its directory. Why: whether PolyWAN runs cannot be checked ({e}), so state_dir cannot be compared with the running one.",
+                lock.display()
             ));
         }
     };
@@ -262,7 +290,7 @@ fn running_state_dir(lock: &Path) -> Running {
     let runtime = crate::state::runtime_dir(lock);
     let uncompared = |why: String| {
         refuse(format!(
-            "Run check-config again once the command holding the instance lock (process {holder}) has ended; if that process is PolyWAN, restart it. Why: {why}, so state_dir cannot be compared with the running one"
+            "Run check-config again once the command holding the instance lock (process {holder}) has ended; if that process is PolyWAN, restart it. Why: {why}, so state_dir cannot be compared with the running one."
         ))
     };
     match crate::state::state_dir_record(runtime) {

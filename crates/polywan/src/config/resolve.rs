@@ -318,9 +318,12 @@ fn capacity(kind: BindingKind, numbers: NumberKind, recorded: &Bindings, keys: &
         Object::new(kind.object(), kind.word()),
         kind.word(),
         format!(
-            "every one of the {} {what} is taken, {} of them reserved by keys no longer in the configuration: release those you no longer need with: {} (FR-CFG-17)",
+            "every one of the {} {what} is taken, {} of them by keys no longer in the configuration",
             numbers.max(),
-            reserved.len(),
+            reserved.len()
+        ),
+        format!(
+            "Release those you no longer need with: {}; or remove keys from the configuration. Why: PolyWAN keeps the numbers of keys that left the configuration reserved until they are forgotten, so that a number never passes to another object while connections may still carry it.",
             reserved.join(", ")
         ),
     )
@@ -449,17 +452,15 @@ pub fn resolve(config: Arc<Config>, recorded: &Bindings) -> Result<Resolved, Vec
                             None,
                             format!("{key}.user"),
                             format!(
-                                "user {name:?} does not exist: write an existing user's name, or its numeric uid as an integer (FR-CFG-15)"
+                                "user {name:?} does not exist: write an existing user's name, or its numeric uid as an integer"
                             ),
                         ));
                         continue;
                     }
                     Err(e) => {
-                        errors.push(Diagnostic::invalid(
-                            None,
-                            format!("{key}.user"),
-                            format!("user {name:?} cannot be looked up: {e}"),
-                        ));
+                        errors.push(Diagnostic::not_checked(format!(
+                            "{key}.user: user {name:?} cannot be looked up: {e}"
+                        )));
                         continue;
                     }
                 },
@@ -570,8 +571,8 @@ mod tests {
         let e = resolve(c, &recorded).unwrap_err();
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].code, Code::ConfigCapacity);
-        assert!(e[0].message.contains("polywan forget uplink old1"), "{}", e[0].message);
-        assert!(!e[0].message.contains("forget uplink a "), "{}", e[0].message);
+        assert!(e[0].detail.contains("polywan forget uplink old1"), "{}", e[0].detail);
+        assert!(!e[0].detail.contains("forget uplink a "), "{}", e[0].detail);
     }
 
     #[test]

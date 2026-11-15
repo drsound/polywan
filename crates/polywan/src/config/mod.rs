@@ -544,18 +544,25 @@ pub fn refusal_text(file: &Path, diagnostics: &[Diagnostic]) -> String {
 }
 
 /// One validation result: a refusal (`error`) or a warning or information
-/// that accepts the configuration (FR-CFG-8).
+/// that accepts the configuration (FR-CFG-8), with FR-API-7's two levels:
+/// every constructor takes a summary and a detail, and checks them
+/// ([`crate::doc::finding::two_level`]).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Diagnostic {
     pub line: Option<usize>,
     pub key: String,
-    pub message: String,
-    /// The short line of a two-level text (FR-API-7's summary), when it is
-    /// not the message itself, which is then the detail.
-    pub summary: Option<String>,
+    /// One line that names the object (FR-API-7's summary). The texts are
+    /// private, so that every one passes the constructors' check (built
+    /// with [`Diagnostic::new`], changed with [`Diagnostic::set_texts`]).
+    summary: String,
+    /// The explanation with the remedy, the remedy first.
+    detail: String,
     pub code: Code,
     pub severity: CheckSeverity,
     pub object: Object,
+    /// A refusal of the file whose remedy is only to correct the key it
+    /// names ([`Diagnostic::invalid`]): its summary is its whole message.
+    located: bool,
 }
 
 impl Diagnostic {
@@ -565,39 +572,132 @@ impl Diagnostic {
         severity: CheckSeverity,
         object: Object,
         key: impl Into<String>,
-        message: impl Into<String>,
+        summary: impl Into<String>,
+        detail: impl Into<String>,
     ) -> Diagnostic {
+        let (summary, detail) = (summary.into(), detail.into());
+        crate::doc::finding::debug_check(code, &summary, &detail);
         Diagnostic {
             line: None,
             key: key.into(),
-            message: message.into(),
-            summary: None,
+            summary,
+            detail,
             code,
             severity,
             object,
+            located: false,
         }
     }
 
     /// A refusal of `code`, without a line.
-    pub fn error(code: Code, object: Object, key: impl Into<String>, message: impl Into<String>) -> Diagnostic {
-        Diagnostic::new(code, CheckSeverity::Error, object, key, message)
+    pub fn error(
+        code: Code,
+        object: Object,
+        key: impl Into<String>,
+        summary: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Diagnostic {
+        Diagnostic::new(code, CheckSeverity::Error, object, key, summary, detail)
     }
 
-    /// A listener of the API or the metrics that cannot be prepared, named
-    /// by its setting (FR-API-1, FR-MET-1).
-    pub fn listener_failed(setting: &str, message: impl Into<String>) -> Diagnostic {
-        Diagnostic::error(Code::ListenerFailed, Object::setting(setting), setting, message)
+    /// A listener of the API or the metrics that a reload cannot prepare,
+    /// named by its setting (FR-API-1, FR-MET-1): `failure` is the error,
+    /// which for an occupied path or a directory clients cannot search
+    /// already says what to do.
+    pub fn listener_failed(setting: &str, failure: impl fmt::Display) -> Diagnostic {
+        Diagnostic::error(
+            Code::ListenerFailed,
+            Object::setting(setting),
+            setting,
+            format!("{setting}: PolyWAN cannot prepare this listener"),
+            format!(
+                "Correct {setting}, or the path or address it names, then reload again; until then PolyWAN keeps serving its earlier listeners. The failure: {failure}"
+            ),
+        )
     }
 
-    /// A refusal of the file: `config_invalid` at the line and key.
+    /// A refusal of the file: `config_invalid` at the line and key, the
+    /// message saying what is wrong with the value. The remedy is to
+    /// correct it there, which the detail says first.
     pub fn invalid(line: Option<usize>, key: impl Into<String>, message: impl Into<String>) -> Diagnostic {
-        Diagnostic::error(Code::ConfigInvalid, Object::daemon(), key, message).at(line)
+        let (key, message) = (key.into(), message.into());
+        let place = match (key.is_empty(), line) {
+            (false, Some(l)) => format!("{key} at line {l} of the configuration file"),
+            (false, None) => format!("{key} in the configuration file"),
+            (true, Some(l)) => format!("line {l} of the configuration file"),
+            (true, None) => "the configuration file".to_owned(),
+        };
+        let summary = if key.is_empty() {
+            message.clone()
+        } else {
+            format!("{key}: {message}")
+        };
+        let detail = format!(
+            "Correct {place}, then check the file again with polywan check-config before starting or reloading PolyWAN. Why: {message}."
+        );
+        Diagnostic {
+            located: true,
+            ..Diagnostic::error(Code::ConfigInvalid, Object::daemon(), key, summary, detail).at(line)
+        }
     }
 
-    /// With a summary of its own: the message is then the detail.
-    pub fn summarised(mut self, summary: impl Into<String>) -> Diagnostic {
-        self.summary = Some(summary.into());
-        self
+    /// The configuration file that could not be read (`config_invalid`).
+    pub fn unreadable(error: impl fmt::Display) -> Diagnostic {
+        Diagnostic::error(
+            Code::ConfigInvalid,
+            Object::daemon(),
+            "",
+            format!("cannot read the configuration file: {error}"),
+            format!(
+                "Check the configuration file's path (--config) and that it is a file root can read, then run polywan check-config again. Why: reading it failed with: {error}."
+            ),
+        )
+    }
+
+    /// A check that could not run, through a failure of PolyWAN or of the
+    /// system rather than of the configuration (`config_invalid`, so that
+    /// the candidate is refused, never accepted unchecked).
+    pub fn not_checked(what: impl fmt::Display) -> Diagnostic {
+        Diagnostic::error(
+            Code::ConfigInvalid,
+            Object::daemon(),
+            "",
+            format!("the configuration could not be checked: {what}"),
+            format!(
+                "Try again; if it fails again, look at PolyWAN's log (journalctl -u polywan.service) and report it with the file polywan bug-report writes. Why: {what}; nothing was found wrong with the configuration itself, but PolyWAN refuses a configuration it could not check completely."
+            ),
+        )
+    }
+
+    /// A reload that could not be completed, through a failure of PolyWAN
+    /// or of the system (`config_invalid`, as the reload's refusal): the
+    /// running configuration stays.
+    pub fn not_applied(what: impl fmt::Display) -> Diagnostic {
+        Diagnostic::error(
+            Code::ConfigInvalid,
+            Object::daemon(),
+            "",
+            format!("the reload could not be completed: {what}"),
+            format!(
+                "Try the reload again; if it fails again, look at PolyWAN's log (journalctl -u polywan.service) and report it with the file polywan bug-report writes. Why: {what}; PolyWAN keeps running with its current configuration."
+            ),
+        )
+    }
+
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    /// New texts, checked as the constructors check them.
+    pub fn set_texts(&mut self, summary: impl Into<String>, detail: impl Into<String>) {
+        let (summary, detail) = (summary.into(), detail.into());
+        crate::doc::finding::debug_check(self.code, &summary, &detail);
+        self.summary = summary;
+        self.detail = detail;
     }
 
     /// The line it applies to.
@@ -621,32 +721,41 @@ impl Diagnostic {
             self.code,
             severity,
             self.object.clone(),
-            self.summary.clone().unwrap_or_else(|| self.to_string()),
-            self.message.clone(),
+            self.summary.clone(),
+            self.detail.clone(),
             since.to_owned(),
         ))
     }
 
     /// The finding of `check-config` or of `reload`'s answer (FR-CFG-8).
     pub fn finding(&self, channel: Channel, file: &Path) -> Option<CheckFinding> {
-        let summary = match (&self.summary, self.key.is_empty()) {
-            (Some(s), _) => s.clone(),
-            (None, true) => self.message.clone(),
-            (None, false) => format!("{}: {}", self.key, self.message),
-        };
         let f = logged(CheckFinding::new(
             channel,
             self.code,
             self.severity,
             self.object.clone(),
-            summary,
-            self.message.clone(),
+            self.summary.clone(),
+            self.detail.clone(),
         ))?;
         Some(f.at(
             Some(file.display().to_string()),
             self.line.and_then(|l| u32::try_from(l).ok()),
             (!self.key.is_empty()).then(|| self.key.clone()),
         ))
+    }
+
+    /// Its one-line form for the log and the refusals of `run` and the
+    /// offline commands: a refusal of the file whose remedy is to correct
+    /// the key by its summary, which names the key and what is wrong (the
+    /// file and the line are given beside it); any other diagnostic by its
+    /// summary and its detail, since the log is the only place of a check
+    /// that runs only at startup (FR-API-8's L).
+    pub fn text(&self) -> String {
+        if self.located {
+            self.summary.clone()
+        } else {
+            format!("{}. {}", self.summary, self.detail)
+        }
     }
 }
 
@@ -655,11 +764,7 @@ impl fmt::Display for Diagnostic {
         if let Some(line) = self.line {
             write!(f, "line {line}: ")?;
         }
-        if self.key.is_empty() {
-            write!(f, "{}", self.message)
-        } else {
-            write!(f, "{}: {}", self.key, self.message)
-        }
+        write!(f, "{}", self.text())
     }
 }
 
@@ -707,11 +812,7 @@ impl fmt::Display for ConfigError {
             if let Some(line) = d.line {
                 write!(f, ":{line}")?;
             }
-            if d.key.is_empty() {
-                write!(f, ": {}", d.message)?;
-            } else {
-                write!(f, ": {}: {}", d.key, d.message)?;
-            }
+            write!(f, ": {}", d.text())?;
         }
         Ok(())
     }
@@ -728,7 +829,7 @@ pub fn load(path: &Path) -> Result<Checked, ConfigError> {
     let c = capture(path).map_err(|e| ConfigError {
         file: path.to_owned(),
         digest: None,
-        diagnostics: vec![Diagnostic::invalid(None, "", format!("cannot read: {e}"))],
+        diagnostics: vec![Diagnostic::unreadable(&e)],
     })?;
     check(&c).map_err(|diagnostics| ConfigError {
         file: path.to_owned(),

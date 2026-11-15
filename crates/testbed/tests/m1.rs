@@ -546,11 +546,11 @@ fn as33_collisions_and_flowtables() -> Result<()> {
     refused(
         "ip rule add pref 1650 lookup 5",
         "ip rule del pref 1650",
-        "collides with PolyWAN",
+        "is inside PolyWAN's range",
     )?;
     let ft = |devs: &str| flowtable("ft", devs);
-    refused(&ft("wana"), "nft delete table inet ft", "matches the uplink wana")?;
-    refused(&ft("lan"), "nft delete table inet ft", "matches the downlink lan")?;
+    refused(&ft("wana"), "nft delete table inet ft", "accelerates the uplink wana")?;
+    refused(&ft("lan"), "nft delete table inet ft", "accelerates the downlink lan")?;
     // Night decision 26: a flowtable that lists only a configured bridge's
     // port, or only the device below a configured VLAN.
     t.router().run(
@@ -824,12 +824,12 @@ fn as33_flowtable_inspection_and_external_mode() -> Result<()> {
     let out = f.cli_config(&["check-config"])?;
     let text = polywan::output_text(&out);
     assert!(
-        !out.status.success() && text.contains("matches the downlink lan"),
+        !out.status.success() && text.contains("accelerates the downlink lan"),
         "{text}"
     );
     f.start(&t)?;
     f.wait_exit(&t, Duration::from_secs(10))?;
-    assert!(f.log().contains("matches the downlink lan"), "{}", f.log());
+    assert!(f.log().contains("accelerates the downlink lan"), "{}", f.log());
     r.sh("nft delete table inet ftm")?;
 
     // External mode without the administrator's ruleset, then a flowtable:
@@ -1036,6 +1036,24 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
         "route repaired after {:?}",
         start.elapsed()
     );
+    // FR-EV-1 (package 17's E7): one `artifact_repaired` per artifact,
+    // naming it.
+    let word = match fam {
+        Family::V4 => "ipv4",
+        Family::V6 => "ipv6",
+    };
+    for artifact in [
+        format!("{word} rule at priority 1602"),
+        format!("{word} default route in table 1001"),
+    ] {
+        f.wait_event(0, "artifact_repaired", &artifact, 1, Duration::from_secs(5))?;
+        let events = f.events()?;
+        let n = events
+            .iter()
+            .filter(|(_, kind, line)| kind == "artifact_repaired" && line.contains(&artifact))
+            .count();
+        assert_eq!(n, 1, "{artifact}: {events:?}");
+    }
     let table = || polywan_table(&t);
     // The repairs above retire offload in two transactions: the table is
     // taken with its objects, between retirements, settled.
@@ -1729,7 +1747,8 @@ fn as41_downlink_prefix_and_off_subnet_gateway(fam: Family) -> Result<()> {
     let mut f = t.start_polywan(&polywan::family(&ab(), fam))?;
     f.wait_installed(&t)?;
     assert!(
-        f.log().contains(&format!("the prefix {lan} is not in the main table")),
+        f.log()
+            .contains(&format!("its network {lan} is missing from the main routing table")),
         "{}",
         f.log()
     );
