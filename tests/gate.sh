@@ -71,6 +71,21 @@ case $job in
     # systemd-analyze checks that ExecStart= names an executable.
     $sudo install -m 0755 "${CARGO_TARGET_DIR:-target}/debug/polywan" /usr/bin/polywan
     systemd-analyze verify --man=no packaging/polywan.service
+    step "unit file's sandbox (systemd-analyze security)"
+    # Every setting the baseline lists still in place, and the exposure no
+    # higher than its threshold: a change that weakens the sandbox fails
+    # here until the baseline and docs/security.md change with it.
+    baseline=packaging/polywan.service.security
+    set_fields=$(systemd-analyze security --offline=yes --json=short packaging/polywan.service \
+      | jq -r '.[] | select(.set == true) | .json_field')
+    for field in $(grep -v -e '^#' -e '^threshold ' "$baseline"); do
+      printf '%s\n' "$set_fields" | grep -qxF "$field" \
+        || { echo "polywan.service: $field no longer passes ($baseline)" >&2; exit 1; }
+    done
+    threshold=$(sed -n 's/^threshold //p' "$baseline")
+    systemd-analyze security --offline=yes --threshold="$threshold" packaging/polywan.service >/dev/null \
+      || { systemd-analyze security --offline=yes packaging/polywan.service | tail -1 >&2
+           echo "polywan.service: exposure above the threshold $threshold of $baseline" >&2; exit 1; }
     step "crate as crates.io would receive it"
     cargo publish -p polywan --locked --dry-run
     ;;

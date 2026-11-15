@@ -1,0 +1,65 @@
+# The sandbox of polywan.service as systemd-analyze security --offline=yes
+# judges it (tests/gate.sh checks): every setting listed must still pass,
+# and the overall exposure, times ten, must not exceed the threshold.
+# Measured 2026-11-15: exposure 3.2 with systemd 257 (Debian 13) and 259
+# (Ubuntu 26.04), 3.4 with systemd 252 (Debian 12), which scores more
+# settings. Change this file together with the unit and docs/security.md.
+threshold 32
+AmbientCapabilities
+CapabilityBoundingSet_CAP_AUDIT
+CapabilityBoundingSet_CAP_BLOCK_SUSPEND
+CapabilityBoundingSet_CAP_DAC_FOWNER_IPC_OWNER
+CapabilityBoundingSet_CAP_IPC_LOCK
+CapabilityBoundingSet_CAP_LEASE
+CapabilityBoundingSet_CAP_LINUX_IMMUTABLE
+CapabilityBoundingSet_CAP_MAC
+CapabilityBoundingSet_CAP_MKNOD
+CapabilityBoundingSet_CAP_SYSLOG
+CapabilityBoundingSet_CAP_SYS_ADMIN
+CapabilityBoundingSet_CAP_SYS_BOOT
+CapabilityBoundingSet_CAP_SYS_CHROOT
+CapabilityBoundingSet_CAP_SYS_MODULE
+CapabilityBoundingSet_CAP_SYS_NICE_RESOURCE
+CapabilityBoundingSet_CAP_SYS_PACCT
+CapabilityBoundingSet_CAP_SYS_PTRACE
+CapabilityBoundingSet_CAP_SYS_RAWIO
+CapabilityBoundingSet_CAP_SYS_TIME
+CapabilityBoundingSet_CAP_SYS_TTY_CONFIG
+CapabilityBoundingSet_CAP_WAKE_ALARM
+Delegate
+KeyringMode
+LockPersonality
+MemoryDenyWriteExecute
+NoNewPrivileges
+NotifyAccess
+PrivateDevices
+PrivateMounts
+PrivateTmp
+ProtectClock
+ProtectControlGroups
+ProtectHome
+ProtectHostname
+ProtectKernelLogs
+ProtectKernelModules
+ProtectSystem
+RestrictAddressFamilies_AF_PACKET
+RestrictAddressFamilies_OTHER
+RestrictNamespaces_cgroup
+RestrictNamespaces_ipc
+RestrictNamespaces_mnt
+RestrictNamespaces_net
+RestrictNamespaces_pid
+RestrictNamespaces_user
+RestrictNamespaces_uts
+RestrictRealtime
+RestrictSUIDSGID
+SystemCallFilter_clock
+SystemCallFilter_cpu_emulation
+SystemCallFilter_debug
+SystemCallFilter_module
+SystemCallFilter_mount
+SystemCallFilter_obsolete
+SystemCallFilter_raw_io
+SystemCallFilter_reboot
+SystemCallFilter_swap
+UMask

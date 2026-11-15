@@ -210,10 +210,59 @@ While the mail program fails, nothing is lost: PolyWAN keeps the notifications a
 
 ## Hooks do not run
 
-Each hook's end, with its exit status and output, is in the log (`journalctl -u polywan`, lines `hook finished` and `hook failed`); `polywan notify-test` runs every hook once and prints how each ended. A hook runs only for the event types in its `events`, as `notify.hook_user`, inside the service's sandbox (see [hooks](configuration.md#hooks)).
+Each hook's end, with its exit status and output, is in the log (`journalctl -u polywan`, lines `hook finished` and `hook failed`); `polywan notify-test` runs every hook once and prints how each ended. A hook runs only for the event types in its `events`, as `notify.hook_user`, inside the service's sandbox (see [hooks](configuration.md#hooks)); a hook that works from a shell but fails under the service may be stopped by the sandbox (see [below](#a-hook-or-the-mail-program-fails-only-under-the-service)).
 
 - `hook_user_invalid` in the status: the account `notify.hook_user` names now has UID 0 or primary group GID 0, which would run hooks with root's privileges, so no hook runs. Give the account another UID and primary group, or set `notify.hook_user` to another unprivileged account such as `nobody` and run `polywan reload`; hooks run again at the next event, and the warning goes away.
 - `hooks not run: hook user "NAME" not found` in the log: the account was removed after PolyWAN started. Create it again, or name another one and reload.
+
+## A hook or the mail program fails only under the service
+
+Under the packaged unit, hooks and the mail program run inside the service's sandbox (`systemctl cat polywan`), which can block a program that works from your shell. Read the error first: `polywan notify-test` runs every channel through the daemon and prints how each ended, with its error output. Errors such as `Permission denied`, `Operation not permitted` or `Read-only file system`, or a program killed by signal 31, point to the sandbox; other differences from your shell (the hook runs as `notify.hook_user`, with no supplementary groups, from `/` and with a minimal environment) can explain the failure too, so check those as well. `polywan notify-test --offline`, run with the service stopped, tests outside the sandbox: a success there does not prove that the sandbox is the cause, only that it may be.
+
+What the sandbox forbids hooks, and what to do:
+
+- Writing outside PolyWAN's own directories, the rest of the file system being read-only: create a directory the hook user (`nobody` unless `notify.hook_user` names another) can write, then allow it with a drop-in (`systemctl edit polywan`, then `systemctl restart polywan`):
+
+  ```sh
+  install -d -o nobody -g "$(id -gn nobody)" /var/lib/myhook
+  ```
+
+  ```ini
+  [Service]
+  ReadWritePaths=/var/lib/myhook
+  ```
+
+  Use that directory instead of `/tmp`, which is private to the service, to leave files for other programs.
+- Runtimes with a just-in-time compiler (Node.js, Java, .NET, LuaJIT), which need memory both writable and executable; shell and Python scripts are not affected. The drop-in:
+
+  ```ini
+  [Service]
+  MemoryDenyWriteExecute=no
+  ```
+
+- Reading files under `/home` or `/root`, which are hidden: keep the hook's files elsewhere, for example under `/etc` or `/usr/local`.
+- Files readable by others: the service creates files readable by their owner alone (umask 0077); set the mode in the hook itself (`umask 022` at its start, or `chmod`).
+- Anything that needs privileges or other system access (sudo or setuid programs, devices, containers, sockets other than IPv4, IPv6, Unix and netlink): hooks run unprivileged by design, so hand the work to another service. With the directory above, a path unit starts it whenever the hook writes a file there:
+
+  ```ini
+  # /etc/systemd/system/myhook.path
+  [Path]
+  PathChanged=/var/lib/myhook/request
+
+  [Install]
+  WantedBy=multi-user.target
+  ```
+
+  ```ini
+  # /etc/systemd/system/myhook.service
+  [Service]
+  Type=oneshot
+  ExecStart=/usr/local/sbin/myhook-privileged
+  ```
+
+  Then `systemctl daemon-reload && systemctl enable --now myhook.path`, and let the hook write `/var/lib/myhook/request`.
+
+Each drop-in loosens the sandbox for PolyWAN too: add only what the hook needs. For the mail program, see [email](email.md): msmtp submitting to a server works inside the sandbox unchanged, while local mail servers' `sendmail` commands need what the sandbox forbids.
 
 ## Behind a hotel or café login page
 

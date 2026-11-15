@@ -140,6 +140,16 @@ pub(crate) fn codes_documentation() -> String {
     )
 }
 
+/// Where the documentation of this release explains what the service's
+/// sandbox forbids hooks and the mail program, and how to allow it.
+pub(crate) fn sandbox_documentation() -> String {
+    format!(
+        "{}/blob/v{}/docs/troubleshooting.md#a-hook-or-the-mail-program-fails-only-under-the-service",
+        env!("CARGO_PKG_REPOSITORY"),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 /// The human output of `check-config` (§9): grouped by code, each finding
 /// as its summary (after its line, if any), then its detail below it, and
 /// where each code is explained.
@@ -993,7 +1003,14 @@ pub async fn notify_test(socket: &Path, json: bool) -> Result<()> {
     }
     let reports: Vec<crate::notifytest::Report> =
         serde_json::from_value(r.value["channels"].clone()).context("the response has no channel reports")?;
-    print_reports(&reports, json)
+    let printed = print_reports(&reports, json);
+    if printed.is_err() && !json && !reports.is_empty() {
+        crate::say!(
+            "Check each failed channel's error above. If PolyWAN runs under the packaged systemd unit, its sandbox may block the program: the checks and exceptions are in {}",
+            sandbox_documentation()
+        );
+    }
+    printed
 }
 
 /// `notify-test --offline` (FR-MAIL-4): as root, with trusted executables

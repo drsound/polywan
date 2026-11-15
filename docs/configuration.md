@@ -362,7 +362,7 @@ A hook is a program run for every event of the selected types (the types are lis
 
 `detection_changed` and `offload_changed` reach hooks damped, as in the log and the event history: at most one event per object every 10 seconds, summing up the changes in between (see [events](api.md#get-v1events)). A hook selected for every type receives them; list the types you want in `events` to leave them out.
 
-Its standard output and error, up to 64 KiB each, and its exit status are logged. Under the packaged unit, a hook runs inside the service's sandbox: the file system is read-only except for PolyWAN's own directories, home directories are hidden, `/tmp` is private, and only IPv4, IPv6, Unix and netlink sockets can be opened. `polywan notify-test` runs every hook once with a test event.
+Its standard output and error, up to 64 KiB each, and its exit status are logged. Under the packaged unit, a hook runs inside the service's sandbox: the file system is read-only except for PolyWAN's own directories, home directories are hidden, `/tmp` is private, only pseudo devices such as `/dev/null` can be opened, only IPv4, IPv6, Unix and netlink sockets can be created, no namespaces can be created, memory cannot be both writable and executable (runtimes with a just-in-time compiler, such as Node.js and Java, need an exception), and the files it creates are readable by their owner alone. [A hook or the mail program fails only under the service](troubleshooting.md#a-hook-or-the-mail-program-fails-only-under-the-service) says how to check whether the sandbox is the cause and what to do. `polywan notify-test` runs every hook once with a test event, inside the sandbox.
 
 ## api
 

@@ -4,6 +4,7 @@
 
 - Linux 6.1 or later; the daemon refuses to start on older kernels.
 - nftables 1.0.6 or later, for the default managed firewall mode.
+- The protocol names database `/etc/protocols`, which nftables reads: distributions install it, except some minimal Debian-based systems, where the package `netbase` provides it (the Debian package depends on it).
 - x86_64, aarch64 or armv7 (for example a Raspberry Pi with a 64-bit or a 32-bit system).
 - Root: PolyWAN runs as root, confined by the sandbox of its systemd unit. It does not run as another user.
 - systemd is the supported service manager, but not required: without it, PolyWAN runs in the foreground and logs to standard error.
@@ -44,7 +45,7 @@ The package installs:
 - the group `polywan` (through `systemd-sysusers`), with no members: its members control the daemon (see [API](api.md#who-can-do-what));
 - the example configuration `/usr/share/doc/polywan/examples/config.toml`, not an active configuration.
 
-It depends on `nftables` and suggests `msmtp`, for [email](email.md).
+It depends on `nftables` and `netbase` and suggests `msmtp`, for [email](email.md).
 
 Then:
 

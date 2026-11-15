@@ -19,7 +19,7 @@ NotifyAccess=main
 ExecStart=/usr/bin/polywan run
 ExecReload=/usr/bin/polywan reload
 # After any exit of the daemon, SIGKILL included: no flowtable of PolyWAN's
-# outlives it. Without "-": the unit ends failed only when the removal
+# outlives it. Without "-": the unit ends failed also when the removal
 # fails, with offload's guarantees unavailable (FR-OFL-9).
 ExecStopPost=/usr/bin/polywan remove-offload
 Restart=always
@@ -48,10 +48,36 @@ RuntimeDirectory=polywan
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
 
+# The sandbox. Hooks, the sendmail program and nft run inside it too, so
+# each setting below also applies to them; the security page explains each.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+# Only pseudo devices (null, zero, random...): PolyWAN opens no device.
+PrivateDevices=yes
+# Modules load only when the kernel requests them (nftables expressions),
+# never by an explicit modprobe from the service.
+ProtectKernelModules=yes
+# The kernel log is neither read nor written (the generator, which writes
+# it, runs under the system manager, outside this unit).
+ProtectKernelLogs=yes
+# Control groups are read (groups attach programs to their directories,
+# which needs no write), never changed.
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# No namespaces: PolyWAN works in the host's network namespace.
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# No memory both writable and executable: PolyWAN has no just-in-time
+# compiler; a hook written for a runtime that has one needs an exception.
+MemoryDenyWriteExecute=yes
+# Files are created for root alone unless PolyWAN sets their mode itself
+# (the API sockets).
+UMask=0077
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # CAP_SETUID and CAP_SETGID run hooks as notify.hook_user, CAP_KILL stops
 # their process groups, CAP_CHOWN gives the API sockets their groups.
@@ -60,6 +86,8 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # them, groups are unavailable and say so.
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_KILL CAP_CHOWN CAP_BPF
 SystemCallFilter=@system-service bpf
+# SystemCallArchitectures= stays unrestricted: the armv7 binary can run
+# under an arm64 system manager, whose native architecture it is not.
 
 [Install]
 WantedBy=multi-user.target

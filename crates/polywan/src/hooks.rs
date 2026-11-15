@@ -212,7 +212,9 @@ pub async fn run_logged(spec: Spec, kind: &str) -> End {
     if o.end.success() {
         info!(hook = %program, event = kind, stdout = %o.stdout.escaped(), stderr = %o.stderr.escaped(), "hook finished");
     } else {
-        warn!(hook = %program, event = kind, end = %o.end, stdout = %o.stdout.escaped(), stderr = %o.stderr.escaped(), "hook failed");
+        // Under the packaged unit, the service's sandbox may be what
+        // stopped it: where its limits and exceptions are.
+        warn!(hook = %program, event = kind, end = %o.end, stdout = %o.stdout.escaped(), stderr = %o.stderr.escaped(), sandbox = %crate::cli::sandbox_documentation(), "hook failed");
     }
     o.end
 }

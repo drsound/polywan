@@ -73,7 +73,8 @@ Version: $debversion
 Architecture: $arch
 Maintainer: $maintainer
 Installed-Size: $size
-Depends: nftables (>= 1.0.6), systemd | systemd-standalone-sysusers | systemd-sysusers
+Depends: nftables (>= 1.0.6), netbase, systemd | systemd-standalone-sysusers | systemd-sysusers
+Recommends: default-dbus-system-bus | dbus-system-bus, libpam-systemd, dbus-user-session
 Suggests: msmtp
 Section: net
 Priority: optional
