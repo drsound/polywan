@@ -3,7 +3,8 @@
 //! under the reduced feature they concern; the paths, the uplinks and the
 //! selections; the sections the configuration uses (overlays, VPN
 //! default, kill switch, portal-login window, groups, notifications); the
-//! `info` findings last. `--details` adds each finding's detail and the
+//! `info` findings last, then where each code is explained when any
+//! finding is shown. `--details` adds each finding's detail and the
 //! other sections (bindings, offload, UDP recovery, incidents).
 //!
 //! It reads the document as JSON, so that a client tolerates fields and
@@ -182,9 +183,12 @@ pub(crate) fn render(s: &Value, details: bool, now: SystemTime) -> String {
         udp_recovery(&mut o, s);
         incidents(&mut o, s);
     }
-    // `info` findings last.
+    // `info` findings last, then where each code is explained.
     for f in findings.iter().filter(|f| text(&f["severity"]) == "info") {
         finding(&mut o, f, "");
+    }
+    if !findings.is_empty() {
+        let _ = writeln!(o, "Each code is explained at {}", crate::cli::codes_documentation());
     }
     o
 }
@@ -645,7 +649,8 @@ mod tests {
 
     /// §9: the summary line first, the reduced feature with its finding,
     /// the other warnings, the paths with readiness and active set, the
-    /// sections the configuration uses, the info findings last; the
+    /// sections the configuration uses, the info findings last, then where
+    /// each code is explained; the
     /// details and the other sections only with `--details`.
     #[test]
     fn the_human_form_follows_section_9() {
@@ -665,7 +670,12 @@ mod tests {
             at("kill switch on, packets rejected: forward 3, output 0, final 1")
                 < at("info: wifi is behind a login page")
         );
-        assert!(t.trim_end().lines().last().unwrap().starts_with("info: "), "{t}");
+        let mut last = t.trim_end().lines().rev();
+        assert!(
+            last.next().unwrap().starts_with("Each code is explained at https://"),
+            "{t}"
+        );
+        assert!(last.next().unwrap().starts_with("info: "), "{t}");
         for absent in [
             "Remove the rule.",
             "bindings uplink",
