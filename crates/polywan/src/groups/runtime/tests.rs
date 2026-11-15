@@ -1570,6 +1570,29 @@ fn launch_task(fake: &Fake, groups: Vec<GroupSpec>) -> Task<Fake> {
     task(fake, setup(groups, Availability::Available))
 }
 
+/// A launch's scope, whatever control group runs the tests (a system
+/// service on CI runners, which the repair's shape check refuses).
+const LAUNCH_SCOPE: &str = "/system.slice/run-r1.scope";
+
+/// Launcher group 1's attachment of [`LAUNCH_SCOPE`] as ID `id`, without
+/// its pin.
+fn insert_launch_attachment(t: &mut Task<Fake>, id: u64) {
+    t.attachments.insert(
+        (Number::new(1).unwrap(), id),
+        Attachment {
+            group: Number::new(1).unwrap(),
+            key: GroupKey::Launcher("web".into()),
+            cgroup: LAUNCH_SCOPE.into(),
+            cgroup_id: id,
+            pin: pin_path(1, id),
+            in_place: false,
+            coverage_unknown: false,
+            since: now(),
+            origin: None,
+        },
+    );
+}
+
 #[tokio::test]
 async fn fr_grp_3_a_launch_is_recorded_before_its_pin_and_idempotent() {
     let fake = Fake::default();
@@ -2038,15 +2061,17 @@ async fn fr_grp_3_a_failed_removal_is_retried() {
 async fn fr_grp_3_a_launch_pin_removed_by_someone_else_is_made_again() {
     let fake = Fake::default();
     let mut t = launch_task(&fake, vec![launcher(1, "web")]);
-    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    t.started = true;
+    // The launch's attachment, its pin removed.
+    fake.0.lock().unwrap().cgroups.insert(LAUNCH_SCOPE.into(), 500);
+    insert_launch_attachment(&mut t, 500);
     let pin = pin_path(1, 500);
-    fake.0.lock().unwrap().pins.remove(&pin);
     t.launch_all = true;
     t.pass().await;
     {
         let w = fake.0.lock().unwrap();
         assert!(w.pins.contains_key(&pin), "attached and pinned again");
-        assert_eq!(w.attaches, 2);
+        assert_eq!(w.attaches, 1);
     }
     assert_eq!(t.attachments.len(), 1);
     assert!(
@@ -2057,12 +2082,12 @@ async fn fr_grp_3_a_launch_pin_removed_by_someone_else_is_made_again() {
     {
         let mut w = fake.0.lock().unwrap();
         w.pins.remove(&pin);
-        w.cgroups.insert(own_cgroup(), 600);
+        w.cgroups.insert(LAUNCH_SCOPE.into(), 600);
     }
     t.launch_all = true;
     t.pass().await;
     assert!(t.attachments.is_empty());
-    assert_eq!(fake.0.lock().unwrap().attaches, 2);
+    assert_eq!(fake.0.lock().unwrap().attaches, 1);
 }
 
 /// Codex R3, R4: on a 32-bit kernel (the inode is the ID's low half) the
@@ -2074,22 +2099,8 @@ async fn fr_grp_3_no_repair_on_a_32_bit_kernel() {
     let mut t = launch_task(&fake, vec![launcher(1, "web")]);
     t.started = true;
     let id = (1u64 << 32) | 500;
-    let path = own_cgroup();
-    fake.0.lock().unwrap().cgroups.insert(path.clone(), 500);
-    t.attachments.insert(
-        (Number::new(1).unwrap(), id),
-        Attachment {
-            group: Number::new(1).unwrap(),
-            key: GroupKey::Launcher("web".into()),
-            cgroup: path,
-            cgroup_id: id,
-            pin: pin_path(1, id),
-            in_place: false,
-            coverage_unknown: false,
-            since: now(),
-            origin: None,
-        },
-    );
+    fake.0.lock().unwrap().cgroups.insert(LAUNCH_SCOPE.into(), 500);
+    insert_launch_attachment(&mut t, id);
     t.launch_all = true;
     t.pass().await;
     {

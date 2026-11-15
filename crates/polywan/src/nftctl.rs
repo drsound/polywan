@@ -369,6 +369,11 @@ pub async fn run_within(nft: &Path, args: &[&str], input: Option<&str>, deadline
     if trust.has_errors() {
         return Err(trust.errors().join("; "));
     }
+    run_trusted(nft, args, input, deadline).await
+}
+
+/// [`run_within`] past the trust check.
+async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: Duration) -> Result<String, String> {
     let mut child = Command::new(nft)
         .args(args)
         // IMPL-10: only the daemon notifies systemd.
@@ -1363,18 +1368,15 @@ mod tests {
     /// the deadline; the ending of its process group runs apart.
     #[tokio::test]
     async fn a_run_past_its_deadline_answers_at_the_deadline() {
-        // A root-owned directory (the test binary's), as `nft_path` needs.
-        let dir = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join(format!("polywan-nftctl-deadline-{}", std::process::id()));
+        // Past the trust check, which needs root-owned directories: the
+        // deadline holds for any user running the tests.
+        let dir = std::env::temp_dir().join(format!("polywan-nftctl-deadline-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("nft");
         std::fs::write(&script, "#!/bin/sh\nsleep 30 &\nexec sleep 30\n").unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let started = std::time::Instant::now();
-        let r = run_within(&script, &["list", "ruleset"], None, Duration::from_millis(200)).await;
+        let r = run_trusted(&script, &["list", "ruleset"], None, Duration::from_millis(200)).await;
         let elapsed = started.elapsed();
         assert!(r.as_ref().is_err_and(|e| e.contains("did not finish")), "{r:?}");
         assert!(elapsed < Duration::from_millis(400), "{elapsed:?}");
