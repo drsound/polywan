@@ -844,7 +844,7 @@ fn as33_flowtable_inspection_and_external_mode() -> Result<()> {
     assert!(f.log().contains("flowtable inet ftm f"), "{}", f.log());
     r.sh("nft delete table inet ftm")?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, 1)?;
     std::thread::sleep(Duration::from_millis(500));
     assert!(
         !f.log().contains("status_recovered"),
@@ -1487,7 +1487,7 @@ fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()>
         fam,
     ))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, 1)?;
     // A path added by reload starts down and needs `rise` passed rounds.
     wait_members(&t, fam, &["ppp0", "wanb"], Duration::from_secs(20))?;
     std::thread::sleep(Duration::from_secs(1));
@@ -1524,13 +1524,13 @@ fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()>
     }
     std::fs::remove_file(&writes)?;
     assert!(held, "the manifest was observed without id 4 while the lane held it");
-    f.wait_log(&t, "config_reloaded", 2, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, 2)?;
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(20))?;
 
     // The removed name re-added gets its id back; the others stay reserved.
     f.write_config(&polywan::family(&ab(), fam))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 3, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, 3)?;
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(20))?;
     assert_eq!(
         uplink_bindings(&f)?,
@@ -2202,7 +2202,7 @@ fn as37_removed_uplink_connections_are_rejected_not_moved(fam: Family) -> Result
     )?;
     f.write_config(&polywan::family(&ups[1..], fam))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, 1)?;
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(5))?;
     t.wait_for("C's path route withdrawn", Duration::from_secs(5), || {
         Ok(path_route(&t, fam, 1001)?.is_empty())

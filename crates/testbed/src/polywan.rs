@@ -200,6 +200,10 @@ pub fn config(uplinks: &[UplinkSpec], families: &[Family], health: &HealthSpec, 
     s + extra
 }
 
+/// How long a reload's application may take under the gate's load, from
+/// the signal to its `config_reloaded` ([`Polywan::wait_reloaded`]).
+pub const RELOAD_APPLIED: Duration = Duration::from_secs(20);
+
 /// The daemon under test and its files.
 pub struct Polywan {
     daemon: Option<Daemon>,
@@ -752,6 +756,28 @@ impl Polywan {
             self.ensure_running()?;
             Ok(self.log().matches(needle).count() >= count)
         })
+    }
+
+    /// Waits for the `count`-th `config_reloaded` in the log: emitted when a
+    /// reload's application completes (FR-EV-1 as amended in package 17b),
+    /// a pass and its nftables and offload changes after the commit, which
+    /// under the gate's load on min took over 5 s (package 17's gate). On a
+    /// timeout, the reloads' log lines since the start (commit, rejection,
+    /// applications), so that a slow application tells itself apart from
+    /// a missing event.
+    pub fn wait_reloaded(&self, t: &Topology, count: usize) -> Result<Duration> {
+        let waited = self
+            .wait_log(t, "config_reloaded", count, RELOAD_APPLIED)
+            .with_context(|| {
+                let keys = ["reload", "committed", "applied", "config_reloaded", "SIGHUP"];
+                self.log()
+                    .lines()
+                    .filter(|l| keys.iter().any(|k| l.contains(k)))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })?;
+        eprintln!("MEASURE config_reloaded {count} after {waited:?}");
+        Ok(waited)
     }
 
     /// Waits until the daemon has exited (a refused startup).

@@ -82,7 +82,7 @@ fn as45b_reload_hands_ipv6_back_without_touching_ipv4() -> Result<()> {
     std::thread::sleep(Duration::from_secs(1));
     f.write_config(&polywan::ipv4(&ab()))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, 1)?;
     t.wait_for("IPv6 handed back", Duration::from_secs(10), || {
         Ok(ipv6_artifacts(&t)?.is_empty() && sysctl_values(&t, &IPV6_SETTINGS)? == before)
     })?;
@@ -124,7 +124,7 @@ fn as19_reload_adds_ipv6_to_running_ipv4_uplinks() -> Result<()> {
     std::fs::write(&flag, "")?;
     f.write_config(&config(&Family::ALL))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, 1)?;
     f.wait_log(&t, "apply_failed", 1, Duration::from_secs(10))?;
     // Paths added by reload start down and need `rise` passed rounds: once
     // both are up, they stay out of the balancing route while their

@@ -4612,6 +4612,11 @@ impl Daemon {
             return;
         }
         let clean = round.removals == self.removals_seen;
+        debug!(
+            clean,
+            removals = self.removals_seen.saturating_sub(round.removals),
+            "full reconciliation round complete (FR-COEX-4)"
+        );
         self.full_round = None;
         // FR-OFL-9: `offload_retirement_failed` and `offload_install_failed`
         // end at this round's first pass that finds nothing to repair
@@ -12868,6 +12873,16 @@ impl Daemon {
                     }
                     if full && inspected && !stale && !self.inspect_again {
                         self.full_round_done(false);
+                    } else if full {
+                        // AS-17's report (register: a conflict not cleared
+                        // under the gate's load): why this listing does not
+                        // complete the round.
+                        debug!(
+                            inspected,
+                            stale,
+                            again = self.inspect_again,
+                            "full reconciliation's inspection to be repeated"
+                        );
                     }
                     self.dirty = true;
                 }

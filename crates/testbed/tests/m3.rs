@@ -186,11 +186,11 @@ fn impl6_unreadable_state_and_drain_pruning() -> Result<()> {
     // Removing A clears its intent; re-added, it is not drained.
     f.write_config(&polywan::ipv4(&ab()[1..]))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, 1)?;
     assert!(names(&drain)?.is_empty(), "pruned on reload");
     f.write_config(&polywan::ipv4(&ab()))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 2, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, 2)?;
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(15))?;
     f.stop()?;
     std::fs::write(&drain, "{\"version\": 7, \"drained\": []}\n")?;
@@ -522,7 +522,7 @@ fn as48_policy_marked_traffic_from_a_router_address_is_balanced(fam: Family) -> 
     // are balanced too, whatever their mark (FR-ROUTE-3).
     f.write_config(&polywan::family(&ab(), fam))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, 1)?;
     connect()?;
     let (after_a, after_b) = (counter_value(&t, "a")?, counter_value(&t, "b")?);
     assert!(
@@ -579,7 +579,7 @@ fn as06_deterministic_loss_violates_the_loss_gate(fam: Family) -> Result<()> {
     let health = with_gates("max_loss = 0.2\n");
     f.write_config(&polywan::config(&ab(), &[fam], &health, "", ""))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, 1)?;
     // Events before the gate (a startup flap) are not the scenario's.
     let gated = f.latest_event()?;
     t.drop_probe_echoes(Uplink::A, 3)?;
@@ -649,7 +649,7 @@ fn as39_quality_gates_with_unequal_target_rtts(fam: Family) -> Result<()> {
     wait_steady(&t, &f, fam)?;
     f.write_config(&config("100ms"))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, 1)?;
     // Full windows: rounds run to completion, a sample per target, more
     // than quality_min_samples samples and five RTTs and differences.
     let full = QUALITY_WINDOW * targets.len() as u64;
@@ -948,7 +948,7 @@ fn api_socket_lifecycle() -> Result<()> {
     ));
     f.write_config(&restricted)?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(10))?;
+    f.wait_reloaded(&t, 1)?;
     let daemon_gid = t
         .router()
         .sh("getent group daemon | cut -d: -f3")?
@@ -1036,7 +1036,7 @@ fn api_socket_lifecycle() -> Result<()> {
     // Disabled: removed.
     f.write_config(&api("status_socket = \"\"\n"))?;
     f.reload()?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(10))?;
+    f.wait_reloaded(&t, 1)?;
     t.wait_for("the status socket removed", Duration::from_secs(5), || {
         Ok(!status.exists())
     })?;
@@ -1504,7 +1504,7 @@ fn a_reload_signal_keeps_a_drain_being_written() -> Result<()> {
         drain.join().expect("the drain")
     })?;
     succeeded(drained)?;
-    f.wait_log(&t, "config_reloaded", 1, Duration::from_secs(15))?;
+    f.wait_reloaded(&t, 1)?;
     f.wait_settled(&t)?;
     let status = f.status()?;
     let a = status["uplinks"]

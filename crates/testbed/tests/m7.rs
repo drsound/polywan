@@ -2058,7 +2058,7 @@ fn as73_a_reload_and_a_foreign_change_between_the_phases() -> Result<()> {
     f.reload()?;
     std::thread::sleep(Duration::from_millis(700));
     std::fs::remove_file(&hold)?;
-    f.wait_log(&t, "config_reloaded", reloaded + 1, Duration::from_secs(5))?;
+    f.wait_reloaded(&t, reloaded + 1)?;
     t.wait_for("the flowtable again", Duration::from_secs(3), || flowtable_exists(&t))?;
     wait_quiet(&t, &f)?;
     let log = f.log();
