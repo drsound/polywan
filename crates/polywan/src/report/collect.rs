@@ -289,6 +289,11 @@ pub async fn events(socket: &Path) -> Result<Events, String> {
                 after = Some(last);
             }
             let empty = events.is_empty();
+            // Events left out for their size end the history: the cursor
+            // moves past them (`truncated` says they are missing).
+            if empty {
+                after = Some(after.map_or(latest, |a| a.max(latest)));
+            }
             all.extend(events);
             let reached = after.is_none_or(|a| a >= latest);
             if reached || empty {

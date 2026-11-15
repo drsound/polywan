@@ -154,6 +154,21 @@ fn only_the_finding_waits_for_the_grace() {
         1,
         "the finding's change rides on overlay_changed"
     );
+    // The overlay removed (a reload) while its finding is active: its end
+    // rides on overlay_changed, `new` absent (PK17-1).
+    let without = crate::config::resolved(
+        "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n",
+    );
+    t.derive(&without, &s);
+    let (events, changed) = t.observe(&without, now + GRACE, &BTreeSet::new());
+    assert!(changed && t.findings.is_empty());
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(matches!(events[0].body, EventBody::OverlayChanged { new: None, .. }));
+    assert_eq!(
+        (events[0].findings[0].code, events[0].findings[0].new),
+        (Code::OverlayNotDerived, None)
+    );
+    assert!(t.observe(&without, now + GRACE, &BTreeSet::new()).0.is_empty());
 }
 
 #[test]

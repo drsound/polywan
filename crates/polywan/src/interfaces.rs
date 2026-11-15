@@ -42,7 +42,8 @@ pub struct Interface {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kernel_kind: Option<String>,
     pub up: bool,
-    /// The current hardware address.
+    /// The current hardware address; an IP tunnel's local address as an
+    /// IP address (its link-layer address is that address).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,9 +135,12 @@ pub fn list(seen: &Observed<'_>, wifi: impl Fn(&str) -> bool, config: Option<&Co
         .filter(|l| l.name != "lo")
         .map(|l| {
             let kind = kind_of(l, &wifi);
-            let current = (!l.stack.address.is_empty()).then(|| address_text(&l.stack.address));
+            let tunnel = tunnel_address(&l.stack.address);
+            let current = (!l.stack.address.is_empty())
+                .then(|| tunnel.map_or_else(|| address_text(&l.stack.address), |a| a.to_string()));
             let permanent = l.permanent_address.as_deref().map(address_text);
             let address_note = match (&l.permanent_address, current.is_some()) {
+                _ if tunnel.is_some() => None,
                 (None, true) => Some("no_permanent_address"),
                 (Some(p), true) if *p != l.stack.address => Some(if l.stack.address[0] & 0x02 != 0 {
                     "locally_administered_differs_from_permanent"
@@ -247,7 +251,12 @@ pub fn text(l: &Listing) -> String {
                 None if i.permanent_address.is_some() => " (permanent)".to_owned(),
                 None => String::new(),
             };
-            out += &format!("  hardware address {a}{note}\n");
+            let what = if a.parse::<std::net::IpAddr>().is_ok() {
+                "tunnel address"
+            } else {
+                "hardware address"
+            };
+            out += &format!("  {what} {a}{note}\n");
         }
         if !i.addresses.is_empty() {
             out += &format!("  addresses {}\n", i.addresses.join(", "));
@@ -363,6 +372,18 @@ pub async fn listing(cfg: Option<&Config>, state: ConfigRead) -> Result<Listing>
         }
     }
     Ok(assemble(&sys, cfg, state))
+}
+
+/// A link-layer address that is an IP address: an IP tunnel's local
+/// address (ipip, sit, gre and vti give 4 bytes, ip6tnl, ip6gre and vti6
+/// give 16), shown as the address it is, as `ip link` shows it, so that it
+/// reads, and the diagnostic report redacts it, as an address (FR-API-9).
+fn tunnel_address(bytes: &[u8]) -> Option<std::net::IpAddr> {
+    match bytes.len() {
+        4 => <[u8; 4]>::try_from(bytes).ok().map(std::net::IpAddr::from),
+        16 => <[u8; 16]>::try_from(bytes).ok().map(std::net::IpAddr::from),
+        _ => None,
+    }
 }
 
 /// What the listing reads: every main-table route (only the default
@@ -529,5 +550,42 @@ mod tests {
         );
         assert!(t.contains("IPv4 default route via 192.0.2.1, metric 100"), "{t}");
         assert!(!t.contains("randomi"), "{t}");
+    }
+
+    /// An IP tunnel's link-layer address is its local address (4 bytes
+    /// for sit, 16 for ip6tnl): shown as that address, so that the
+    /// diagnostic report redacts it like any other (FR-API-9).
+    #[test]
+    fn tunnel_link_addresses_are_shown_as_addresses() {
+        let v6: std::net::Ipv6Addr = "2620:fe::fe".parse().unwrap();
+        let mut links = BTreeMap::new();
+        for l in [
+            link(2, "sit1", Some("sit"), &[149, 112, 112, 112], None),
+            link(3, "t6", Some("ip6tnl"), &v6.octets(), None),
+            link(4, "sit0", Some("sit"), &[0, 0, 0, 0], None),
+        ] {
+            links.insert(l.index, l);
+        }
+        let seen = Observed {
+            links: &links,
+            addresses: Vec::new(),
+            routes: Vec::new(),
+        };
+        let l = Listing {
+            interfaces: list(&seen, |_| false, None),
+            config: ConfigRead::Read,
+        };
+        let by = |n: &str| l.interfaces.iter().find(|i| i.name == n).unwrap();
+        assert_eq!(by("sit1").address.as_deref(), Some("149.112.112.112"));
+        assert_eq!(by("sit1").address_note, None);
+        assert_eq!(by("t6").address.as_deref(), Some("2620:fe::fe"));
+        assert_eq!(by("sit0").address.as_deref(), Some("0.0.0.0"));
+        let shown = text(&l);
+        assert!(shown.contains("  tunnel address 149.112.112.112\n"), "{shown}");
+        assert!(shown.contains("  tunnel address 2620:fe::fe\n"), "{shown}");
+        assert!(
+            !shown.contains("95:70:70:70") && !shown.contains("hardware address"),
+            "{shown}"
+        );
     }
 }

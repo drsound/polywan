@@ -631,7 +631,7 @@ The daemon keeps the last 1000 events, or fewer when they exceed 4 MiB, in memor
 
 - `reset` is true when `instance` names another run of the daemon (it restarted) or `after` is beyond the last event: the response then starts from the oldest event kept.
 - `truncated` is true when events after `after` were evicted before they could be read, or left out: an event larger than 256 KiB is never kept (the log says so), and a response whose range covers its place says `truncated`.
-- `latest` is the sequence number of the newest event the daemon holds.
+- `latest` is the sequence number of the newest event, one left out for its size included. A response without events whose `latest` is beyond `after` follows events left out (`truncated` is true): continue from `latest`, not from the last `seq` received.
 
 Event fields: `seq` (increasing within a run), `instance`, `time` (RFC 3339, UTC), `type`, `object` (its `kind` and `name`, with `uplink` and `family` where they apply), `message` (human-readable), `code` and `related` for an event about one finding, and the fields of its type:
 

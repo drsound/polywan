@@ -564,6 +564,19 @@ impl Tracker {
         let kill_switch = cfg.routing.overlay_kill_switch;
         let mut events = Vec::new();
         let mut last = BTreeMap::new();
+        // FR-EV-1, FR-API-7: the findings whose lifecycle this event is,
+        // each by its code and object (one `vpn_default_not_chosen` per
+        // route), with its substance: a material change (a tie that
+        // becomes a multipath route) is reported, also under one code.
+        let findings = |ds: &[Detection]| -> crate::events::Substances {
+            ds.iter()
+                .filter(|d| d.code.meta().lifecycle == Some(crate::doc::EventType::VpnDefaultChanged))
+                .filter_map(|d| {
+                    let severity = *d.code.meta().runtime.first()?;
+                    Some(((d.code, d.object.clone()), (severity, d.substance())))
+                })
+                .collect()
+        };
         for (f, d) in compute(cfg, identification, system, now) {
             let o = outcome(system, f, &d, kill_switch);
             let old = self.last.get(&f);
@@ -571,15 +584,6 @@ impl Tracker {
             // each by its code and object (one `vpn_default_not_chosen` per
             // route), with its substance: a material change (a tie that
             // becomes a multipath route) is reported, also under one code.
-            let findings = |ds: &[Detection]| -> crate::events::Substances {
-                ds.iter()
-                    .filter(|d| d.code.meta().lifecycle == Some(crate::doc::EventType::VpnDefaultChanged))
-                    .filter_map(|d| {
-                        let severity = *d.code.meta().runtime.first()?;
-                        Some(((d.code, d.object.clone()), (severity, d.substance())))
-                    })
-                    .collect()
-            };
             let before = old.map(|o| findings(&o.detections)).unwrap_or_default();
             let active = findings(&o.detections);
             if old.map(|o| &o.published) != Some(&o.published) || before != active {
@@ -600,23 +604,25 @@ impl Tracker {
             }
             last.insert(f, o);
         }
-        // A family no longer managed ends what it had.
+        // A family no longer managed ends what it had, its findings
+        // included (FR-EV-1).
         for (f, old) in &self.last {
-            if !last.contains_key(f) && old.published.state != VpnDefaultState::None {
-                events.push(
-                    NewEvent::new(
-                        EventBody::VpnDefaultChanged {
-                            old: Some(old.published.state),
+            let ended = findings(&old.detections);
+            if !last.contains_key(f) && (old.published.state != VpnDefaultState::None || !ended.is_empty()) {
+                let mut e = NewEvent::new(
+                    EventBody::VpnDefaultChanged {
+                        old: Some(old.published.state),
+                        new: None,
+                        vpn_default: VpnDefaultChange {
+                            old: Some(old.published.clone()),
                             new: None,
-                            vpn_default: VpnDefaultChange {
-                                old: Some(old.published.clone()),
-                                new: None,
-                            },
                         },
-                        format!("{} VPN default: no longer managed", f.title()),
-                    )
-                    .object(Object::family(*f)),
-                );
+                    },
+                    format!("{} VPN default: no longer managed", f.title()),
+                )
+                .object(Object::family(*f));
+                e.findings = crate::events::finding_changes(&ended, &crate::events::Substances::new());
+                events.push(e);
             }
         }
         self.last = last;

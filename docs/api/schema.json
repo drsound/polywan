@@ -1849,7 +1849,7 @@
           "type": "string"
         },
         "latest": {
-          "description": "The sequence number of the newest event of the history (0 before\nthe first): a client reading the history up to now stops there.",
+          "description": "The sequence number of the newest event (0 before the first), one\nleft out for its size included: a client reading the history up to\nnow stops there, and a page without events whose `latest` is beyond\nthe cursor moves the cursor to it.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -3851,7 +3851,7 @@
       "description": "One interface.",
       "properties": {
         "address": {
-          "description": "The current hardware address.",
+          "description": "The current hardware address; an IP tunnel's local address as an\nIP address (its link-layer address is that address).",
           "type": [
             "string",
             "null"

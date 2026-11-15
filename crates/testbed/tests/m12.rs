@@ -292,6 +292,19 @@ fn appeared_after(t: &Topology, f: &Polywan, after: u64, code: Code, object: &st
 /// appearances keeps it.
 fn ends(t: &Topology, f: &Polywan, code: Code, object: &str, act: impl FnOnce() -> Result<()>) -> Result<Value> {
     let was = finding_of(&f.status()?, code, object).context("active before its end")?;
+    ends_after(t, f, &was, code, object, act)
+}
+
+/// [`ends`] of the finding `was`, as [`appears`] returned it: one the daemon
+/// may end at once by itself (a repair) need not be active any more.
+fn ends_after(
+    t: &Topology,
+    f: &Polywan,
+    was: &Value,
+    code: Code,
+    object: &str,
+    act: impl FnOnce() -> Result<()>,
+) -> Result<Value> {
     act()?;
     let mut last = Value::Null;
     f.wait_status(
@@ -472,7 +485,8 @@ fn as92_every_feature_in_the_status_document() -> Result<()> {
     })?;
     expect_code(&x, Code::KillSwitchCompromised);
     assert_eq!(x["feature"], "kill_switch", "{x:#}");
-    ends(&t, &f, Code::KillSwitchCompromised, "polywan", || Ok(()))?;
+    // The table is repaired at once: the finding may have ended already.
+    ends_after(&t, &f, &x, Code::KillSwitchCompromised, "polywan", || Ok(()))?;
     two_level_texts()
 }
 
@@ -1839,6 +1853,39 @@ fn as101_a_report_as_root_redacts_every_section() -> Result<()> {
     f.wait_status(&t, "the local probe target", Duration::from_secs(15), |s| {
         finding(s, Code::ProbeTargetLocal).is_some()
     })?;
+    // IP tunnels with public local addresses: their link-layer address is
+    // that address (4 bytes for sit, 16 for ip6tnl), which the interfaces
+    // section shows as an address, so that it is redacted.
+    let (sit, ip6) = (format!("sit{run}"), format!("t6{run}"));
+    t.router().run(
+        "ip",
+        [
+            "tunnel",
+            "add",
+            &sit,
+            "mode",
+            "sit",
+            "local",
+            "149.112.112.112",
+            "remote",
+            "192.0.2.250",
+        ],
+    )?;
+    t.router().run(
+        "ip",
+        [
+            "-6",
+            "tunnel",
+            "add",
+            &ip6,
+            "mode",
+            "ip6ip6",
+            "local",
+            "2620:fe::fe",
+            "remote",
+            "2001:db8::250",
+        ],
+    )?;
     let s = f.status()?;
     expect_code(&s, Code::WireguardEndpointName);
     expect_code(&s, Code::ProbeTargetLocal);
@@ -1880,6 +1927,10 @@ fn as101_a_report_as_root_redacts_every_section() -> Result<()> {
         "9.9.9.9".to_owned(),
         "1.1.1.1".to_owned(),
         "\\u0039".to_owned(),
+        "149.112.112.112".to_owned(),
+        "95:70:70:70".to_owned(),
+        "2620:fe::fe".to_owned(),
+        "26:20:00:fe".to_owned(),
         old.clone(),
         new.clone(),
         overlay.clone(),
@@ -1890,6 +1941,23 @@ fn as101_a_report_as_root_redacts_every_section() -> Result<()> {
         assert!(!report.contains(s.as_str()), "{s} in the report:\n{report}");
     }
     assert!(report.contains("192.0.2."), "documentation addresses are kept");
+    let interfaces = report_section(&report, "Interfaces");
+    for (name, placeholder) in [(&sit, "<ipv4-"), (&ip6, "<ipv6-")] {
+        // The entry: its name's line and the indented lines below it.
+        let entry: Vec<&str> = interfaces
+            .lines()
+            .skip_while(|l| !l.starts_with(&format!("{name}  ")))
+            .enumerate()
+            .take_while(|(i, l)| *i == 0 || l.starts_with("  "))
+            .map(|(_, l)| l)
+            .collect();
+        assert!(
+            entry
+                .iter()
+                .any(|l| l.trim_start().starts_with(&format!("tunnel address {placeholder}"))),
+            "{name}:\n{interfaces}"
+        );
+    }
     assert!(report.contains("lan"), "interface names are kept");
     assert!(report.contains("<hostname>") && report.contains("<name-"), "{report}");
     // One placeholder for 8.8.8.8: the first target of the configuration.

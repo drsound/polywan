@@ -883,7 +883,7 @@ fn as98_a_rule_without_priority_added_while_running() -> Result<()> {
         let named = format!("priority {priority}");
         f.wait_status(&t, "the foreign rule reported", Duration::from_secs(5), |s| {
             s["findings"]["entries"].as_array().into_iter().flatten().any(|x| {
-                x["code"] == "foreign_rule_before_range" && x["detail"].as_str().is_some_and(|d| d.contains(&named))
+                x["code"] == "foreign_rule_before_range" && x["summary"].as_str().is_some_and(|d| d.contains(&named))
             })
         })
         .with_context(|| {

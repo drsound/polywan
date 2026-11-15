@@ -575,8 +575,8 @@ impl Diagnostic {
         summary: impl Into<String>,
         detail: impl Into<String>,
     ) -> Diagnostic {
-        let (summary, detail) = (summary.into(), detail.into());
-        crate::doc::finding::debug_check(code, &summary, &detail);
+        let detail = detail.into();
+        let summary = crate::doc::finding::checked(code, summary.into(), &detail);
         Diagnostic {
             line: None,
             key: key.into(),
@@ -694,8 +694,8 @@ impl Diagnostic {
 
     /// New texts, checked as the constructors check them.
     pub fn set_texts(&mut self, summary: impl Into<String>, detail: impl Into<String>) {
-        let (summary, detail) = (summary.into(), detail.into());
-        crate::doc::finding::debug_check(self.code, &summary, &detail);
+        let detail = detail.into();
+        let summary = crate::doc::finding::checked(self.code, summary.into(), &detail);
         self.summary = summary;
         self.detail = detail;
     }

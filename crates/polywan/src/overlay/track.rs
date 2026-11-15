@@ -548,10 +548,44 @@ impl Tracker {
         self.refused.retain(|i, _| configured.contains(i.as_str()));
         self.had_default.retain(|(id, _)| ids.contains(id));
         self.tunnels.retain(|i, _| configured.contains(i.as_str()));
-        self.published.retain(|i, _| configured.contains(i.as_str()));
         self.derived.retain(|i, _| configured.contains(i.as_str()));
-        let wall = SystemTime::now();
         let mut events = Vec::new();
+        // An overlay removed while a finding about it was active: the
+        // finding's end is its lifecycle event's (FR-EV-1), `new` absent.
+        let removed: Vec<String> = self
+            .published
+            .keys()
+            .filter(|i| !configured.contains(i.as_str()))
+            .cloned()
+            .collect();
+        for i in removed {
+            let old = self.published.remove(&i);
+            let ended: crate::events::Substances = self
+                .findings
+                .iter()
+                .filter(|f| f.object().name.as_str() == i)
+                .map(|f| {
+                    (
+                        (f.code(), f.object().clone()),
+                        (f.severity(), f.substance().into_owned()),
+                    )
+                })
+                .collect();
+            if ended.is_empty() {
+                continue;
+            }
+            let mut e = NewEvent::new(
+                EventBody::OverlayChanged {
+                    old: old.and_then(|s| serde_json::to_value(s).ok()),
+                    new: None,
+                },
+                format!("overlay {i}: no longer configured"),
+            )
+            .object(crate::doc::Object::new(ObjectKind::Overlay, &i));
+            e.findings = crate::events::finding_changes(&ended, &crate::events::Substances::new());
+            events.push(e);
+        }
+        let wall = SystemTime::now();
         let mut findings = Vec::new();
         let final_guard = *Layout::of(cfg).priorities().end();
         for o in &self.current {

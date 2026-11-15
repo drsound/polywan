@@ -137,11 +137,38 @@ pub fn two_level(summary: &str, detail: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// [`two_level`] at every constructor of a finding or a diagnostic: a
-/// defect of the producer, so debug builds (the unit tests and the
-/// namespace suite) stop on it; a release build keeps the finding, since
-/// a text defect must never hide what the finding reports.
-pub fn debug_check(code: Code, summary: &str, detail: &str) {
+/// A summary on one line: the control characters an external value
+/// brings into it (a path, a key or a parser's message quoting the file)
+/// written out as escapes (`\u{a}`), never a second line (FR-API-7). The
+/// escape ends with `}`, not a word character, so that the bug report's
+/// address and name rules still see what follows it.
+pub fn one_line(summary: String) -> String {
+    if !summary.chars().any(char::is_control) {
+        return summary;
+    }
+    let mut out = String::with_capacity(summary.len() + 8);
+    for c in summary.chars() {
+        if c.is_control() {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The summary on one line ([`one_line`]), and [`two_level`] at every
+/// constructor of a finding or a diagnostic: a defect of the producer, so
+/// debug builds (the unit tests and the namespace suite) stop on it; a
+/// release build keeps the finding, since a text defect must never hide
+/// what the finding reports.
+pub fn checked(code: Code, summary: String, detail: &str) -> String {
+    let summary = one_line(summary);
+    debug_check(code, &summary, detail);
+    summary
+}
+
+fn debug_check(code: Code, summary: &str, detail: &str) {
     if let Err(e) = two_level(summary, detail) {
         debug_assert!(
             false,
@@ -203,8 +230,8 @@ impl Finding {
         since: String,
     ) -> Result<Finding, InvalidFinding> {
         check(code, code.meta().runtime.contains(&severity), severity, &object)?;
-        let (summary, detail) = (summary.into(), detail.into());
-        debug_check(code, &summary, &detail);
+        let detail = detail.into();
+        let summary = checked(code, summary.into(), &detail);
         Ok(Finding {
             code,
             related: Vec::new(),
@@ -334,8 +361,8 @@ impl CheckFinding {
             Channel::FailedStep => severity == CheckSeverity::Error,
         };
         check(code, allowed, (channel, severity), &object)?;
-        let (summary, detail) = (summary.into(), detail.into());
-        debug_check(code, &summary, &detail);
+        let detail = detail.into();
+        let summary = checked(code, summary.into(), &detail);
         Ok(CheckFinding {
             code,
             related: Vec::new(),
@@ -539,17 +566,28 @@ mod tests {
         );
     }
 
+    /// An external value that brings a line break into a summary (a path,
+    /// a key the parser quotes) is written out, never a second line, and
+    /// stops no debug build (PK17-3).
     #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "the summary is more than one line")]
-    fn a_diagnostic_with_a_long_summary_stops_a_debug_build() {
-        let _ = crate::config::Diagnostic::new(
-            Code::SipHelper,
-            CheckSeverity::Warning,
-            Object::new(ObjectKind::Rule, "inet t c handle 1"),
-            "",
-            "one\ntwo",
-            "Remove it. Why: it matters.",
+    fn control_characters_of_external_values_are_written_out() {
+        let d = crate::config::Diagnostic::new(
+            Code::UntrustedPath,
+            CheckSeverity::Error,
+            Object::daemon(),
+            "firewall.nft_path",
+            "firewall.nft_path: /usr/sbin/nft\nx\u{1b}[2J cannot be checked",
+            "Check that the path exists. Why: it could not be checked.",
         );
+        assert_eq!(
+            d.summary(),
+            "firewall.nft_path: /usr/sbin/nft\\u{a}x\\u{1b}[2J cannot be checked"
+        );
+        let refused = crate::config::parse("\"a\\nb\" = 1\n").unwrap_err();
+        assert!(
+            refused.iter().all(|d| two_level(d.summary(), d.detail()).is_ok()),
+            "{refused:?}"
+        );
+        assert!(refused[0].summary().contains("a\\u{a}b"), "{refused:?}");
     }
 }

@@ -511,6 +511,7 @@ pub async fn events(socket: &Path, follow: bool, json: bool) -> Result<()> {
             notice(NoticeKind::Truncated, "older events were evicted from the history");
         }
         let end = *history_end.get_or_insert(page.latest);
+        let mut last = None;
         for raw in &page.events {
             let e: Value = serde_json::from_str(raw.get()).unwrap_or_default();
             if !follow && e["seq"].as_u64().is_some_and(|s| s > end) {
@@ -521,8 +522,9 @@ pub async fn events(socket: &Path, follow: bool, json: bool) -> Result<()> {
             } else {
                 print_event(&e);
             }
-            after = e["seq"].as_u64().or(after);
+            last = e["seq"].as_u64().or(last);
         }
+        after = next_cursor(after, page.reset, last, page.latest);
         // A page holds at most 1000 events and 4 MiB (FR-API-2): without
         // `follow`, the history ends at its newest event at the first
         // answer, or at an empty page (evicted meanwhile, or a restart).
@@ -531,6 +533,19 @@ pub async fn events(socket: &Path, follow: bool, json: bool) -> Result<()> {
         if !follow && done {
             return Ok(());
         }
+    }
+}
+
+/// The cursor after a page (FR-API-2): its last event; a reset drops the
+/// earlier run's cursor; a page without events whose `latest` is beyond
+/// the cursor (events left out for their size) moves it to `latest`, so
+/// that the next request waits instead of answering the same page again.
+fn next_cursor(after: Option<u64>, reset: bool, last: Option<u64>, latest: u64) -> Option<u64> {
+    let after = if reset { None } else { after };
+    match last {
+        Some(seq) => Some(seq),
+        None if latest > after.unwrap_or(0) => Some(latest),
+        None => after,
     }
 }
 
@@ -1044,6 +1059,24 @@ mod tests {
     use super::*;
     use crate::doc::Code;
     use crate::doc::testing::expect_code;
+
+    /// The follower's cursor (PK17-2, PK17-5): the last event, past events
+    /// left out for their size, and from scratch after a restart, also
+    /// when the new run's first page is empty.
+    #[test]
+    fn the_cursor_moves_past_left_out_events_and_restarts() {
+        assert_eq!(next_cursor(Some(4), false, Some(9), 9), Some(9));
+        assert_eq!(next_cursor(Some(9), false, None, 9), Some(9), "nothing new");
+        assert_eq!(next_cursor(Some(9), false, None, 10), Some(10), "10 left out");
+        assert_eq!(next_cursor(None, false, None, 3), Some(3), "only left-out events");
+        assert_eq!(next_cursor(Some(100), true, None, 0), None, "a new run without events");
+        assert_eq!(
+            next_cursor(Some(100), true, None, 2),
+            Some(2),
+            "a new run's left-out events"
+        );
+        assert_eq!(next_cursor(Some(100), true, Some(5), 5), Some(5));
+    }
 
     fn candidate(name: &str, text: &str) -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!("polywan-cli-{}-{name}", std::process::id()));

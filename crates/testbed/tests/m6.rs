@@ -877,8 +877,27 @@ fn as75_flows_from_an_undeclared_bridge_are_reported() -> Result<()> {
     f.wait_event(cursor, "udp_flows_recovered", "1 deleted", 1, Duration::from_secs(25))
         .with_context(|| f.log())?;
     evaluated_on_time(&f, cursor, "a")?;
-    assert!(!kept(&t, &lan[0])?, "the LAN's flow is moved");
-    assert!(kept(&t, &engine)?, "the engine's flow is never deleted");
+    // A first sighting on min under the suite's load (package 17's gate):
+    // the LAN's entry still had its id after "1 deleted". The entries and
+    // the event say which was deleted, or whether a re-created entry got
+    // the same id (a hypothesis, not measured).
+    let now = conntrack(&t)?;
+    let diagnosis = || {
+        format!(
+            "LAN before {:?}\nLAN now {:?}\nengine before {:?}\nengine now {:?}\nevents {:?}",
+            lan[0],
+            udp_entry(&now, lan[0].original.src, port_of(&lan[0])),
+            engine,
+            udp_entry(&now, engine.original.src, port_of(&engine)),
+            f.events_json(cursor).ok()
+        )
+    };
+    assert!(!kept(&t, &lan[0])?, "the LAN's flow is moved\n{}", diagnosis());
+    assert!(
+        kept(&t, &engine)?,
+        "the engine's flow is never deleted\n{}",
+        diagnosis()
+    );
     let s = f.status()?;
     let w = finding(&s, Code::UdpUndeclaredFlows).context("the undeclared flows reported")?;
     assert_eq!(w["object"]["name"], "a/ipv4", "{w}");

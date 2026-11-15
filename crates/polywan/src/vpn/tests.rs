@@ -396,3 +396,28 @@ fn the_tracker_reports_each_change_once() {
     assert_eq!(e[0].findings[0].code, Code::VpnDefaultNotCopied);
     assert!(t.observe(&cfg, &ident(&cfg, &s), &s, Instant::now()).is_empty());
 }
+
+/// A family no longer managed (a reload) ends its findings in its event
+/// (PK17-1, FR-EV-1).
+#[test]
+fn a_family_no_longer_managed_ends_its_findings() {
+    let both = cfg("");
+    let mut t = Tracker::default();
+    let mut multi = uplinks4();
+    multi.push(route(None, &[(TUN0, None), (WANA, Some("192.0.2.1"))], 50));
+    let s = system(multi);
+    let _ = t.observe(&both, &ident(&both, &s), &s, Instant::now());
+    let v6_only = crate::config::resolved(
+        "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv6]\nnat = \"masquerade\"\n",
+    );
+    let e = t.observe(&v6_only, &ident(&v6_only, &s), &s, Instant::now());
+    let ended = e
+        .iter()
+        .find(|e| e.object == Object::family(Family::V4))
+        .expect("the family's event");
+    assert_eq!(ended.findings.len(), 1, "{ended:?}");
+    assert_eq!(
+        (ended.findings[0].code, ended.findings[0].new),
+        (Code::VpnDefaultNotCopied, None)
+    );
+}

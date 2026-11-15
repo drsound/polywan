@@ -335,6 +335,10 @@ pub struct Ring {
     /// `truncated`. A retained event separates two ranges, so they are
     /// bounded with the history.
     left_out: VecDeque<(u64, u64)>,
+    /// The newest sequence number given, an event left out for its size
+    /// included: what the notification watch says, so that a page and a
+    /// wait agree on where the history ends.
+    newest: u64,
 }
 
 /// One response of `GET /v1/events` (FR-API-2).
@@ -344,8 +348,10 @@ pub struct EventsPage {
     pub instance: String,
     pub reset: bool,
     pub truncated: bool,
-    /// The sequence number of the newest event of the history (0 before
-    /// the first): a client reading the history up to now stops there.
+    /// The sequence number of the newest event (0 before the first), one
+    /// left out for its size included: a client reading the history up to
+    /// now stops there, and a page without events whose `latest` is beyond
+    /// the cursor moves the cursor to it.
     pub latest: u64,
     /// Oldest first.
     pub events: Vec<StoredEvent>,
@@ -358,10 +364,12 @@ impl Ring {
             events: VecDeque::new(),
             bytes: 0,
             left_out: VecDeque::new(),
+            newest: 0,
         }
     }
 
     fn push(&mut self, seq: u64, json: StoredEvent) {
+        self.newest = self.newest.max(seq);
         if json.len() > EVENT_BYTES {
             tracing::warn!(
                 seq,
@@ -390,8 +398,10 @@ impl Ring {
         }
     }
 
+    /// The newest sequence number, an event left out for its size
+    /// included (a client's cursor advances past it).
     pub fn latest(&self) -> u64 {
-        self.events.back().map_or(0, |(s, _)| *s)
+        self.newest
     }
 
     /// The events after `after` of instance `instance`, at most `limit` and
@@ -668,6 +678,13 @@ mod tests {
             "a page ending before it"
         );
         assert_eq!(r.page(None, None, 1, RING_BYTES).latest, 6);
+        // A trailing event left out (PK17-2): `latest` names it, so that a
+        // client's cursor moves past it and its next wait waits.
+        r.push(7, StoredEvent::raw(EVENT_BYTES + 1));
+        let p = r.page(Some("i1"), Some(6), 10, RING_BYTES);
+        assert_eq!((p.events.len(), p.truncated, p.latest), (0, true, 7));
+        let p = r.page(Some("i1"), Some(7), 10, RING_BYTES);
+        assert_eq!((p.reset, p.truncated, p.events.len()), (false, false, 0));
         // An interior gap stays known while later ranges come and go.
         let mut r = Ring::new("i1".into());
         r.push(1, StoredEvent::raw(10));

@@ -409,3 +409,21 @@ fn non_ascii_text_keeps_its_characters() {
         "é<ipv4-1> <hostname> <argument removed> ünd"
     );
 }
+
+/// A control character written out in a finding's summary (PK17-3/4)
+/// leaves what follows it to the address rule: `\u{a}` ends with a
+/// character that is not a word character.
+#[test]
+fn escaped_control_characters_leave_addresses_found() {
+    let summary = crate::doc::finding::one_line("path /x\n8.8.8.8\t2001:4860::8888 is missing".to_owned());
+    let out = red(&summary);
+    assert!(!out.contains("8.8.8.8") && !out.contains("2001:4860::8888"), "{out}");
+    assert!(
+        out.contains("\\u{a}<ipv4-1>") && out.contains("\\u{9}<ipv6-1>"),
+        "{out}"
+    );
+    let mut r = r();
+    r.host("myhost");
+    let out = r.text(&crate::doc::finding::one_line("seen on\nmyhost".to_owned()));
+    assert!(!out.contains("myhost") && out.contains("<hostname>"), "{out}");
+}
