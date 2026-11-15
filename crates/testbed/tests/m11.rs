@@ -1294,11 +1294,22 @@ fn attach_pid(
         "exec \"$0\" attach {group} --pid {} --socket \"$1\"",
         if pid == "self" { "$$" } else { pid }
     );
-    Ok(c.args(["sh", "-c", &script])
+    c.args(["sh", "-c", &script])
         .arg(public_polywan(t)?)
-        .arg(f.control_socket())
-        .stdin(std::process::Stdio::null())
-        .output()?)
+        .arg(f.control_socket());
+    Ok(in_system_scope(&c).stdin(std::process::Stdio::null()).output()?)
+}
+
+/// `c` in a transient scope of the system manager, as a login session's
+/// processes are: a client targeting its own process meets the same
+/// refusal wherever the suite runs (a session, or a system service such
+/// as a CI runner's, which would be refused as a service's instead).
+fn in_system_scope(c: &std::process::Command) -> std::process::Command {
+    let mut s = std::process::Command::new("systemd-run");
+    s.args(["--scope", "--quiet", "--collect", "--"])
+        .arg(c.get_program())
+        .args(c.get_args());
+    s
 }
 
 /// AS-90: `attach NAME --pid` on the caller's process in a scope of its
@@ -1399,16 +1410,12 @@ fn as90_attach_pid_within_the_callers_own_manager() -> Result<()> {
         "invalid_scope",
         "outside its manager",
     )?;
-    let out = t.as_nobody(
-        &["p15u"],
-        "sh",
-        &[
-            "-c",
-            "exec \"$0\" attach web --pid $$ --socket \"$1\"",
-            &public_polywan(&t)?.display().to_string(),
-            &f.control_socket().display().to_string(),
-        ],
-    )?;
+    let mut c = t.ns(Node::Router).command("setpriv");
+    c.args(["--reuid=65534", "--regid=65534", "--groups=p15u", "sh", "-c"])
+        .arg("exec \"$0\" attach web --pid $$ --socket \"$1\"")
+        .arg(public_polywan(&t)?)
+        .arg(f.control_socket());
+    let out = in_system_scope(&c).stdin(std::process::Stdio::null()).output()?;
     refused(&out, "no_user_manager", "a caller without a user manager")?;
     drop(sleeper);
     wait_detached(&t, f, "launcher:web", "the scope ended")?;

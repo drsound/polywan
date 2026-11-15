@@ -60,6 +60,10 @@ cd "$repo"
 if [ -n "$prebuilt" ]; then
   bindir=$(cd "$prebuilt" && pwd)
 else
+  # Line tables only: panics keep their files and lines, while full debug
+  # information made every executable about 440 MB, twenty of them twice
+  # (the build and this copy), more than a CI runner's disk holds.
+  export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}
   # The daemon under test has the hooks of the acceptance scenarios
   # (crates/polywan/src/test_hooks.rs).
   cargo build --target $target -p testbed --bin polywan-testbed -p polywan --bin polywan \
