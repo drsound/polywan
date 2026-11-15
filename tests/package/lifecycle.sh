@@ -42,13 +42,17 @@ hooks= suite= as34=
 while [ $# -gt 2 ]; do
 	case $1 in
 	--hooks) hooks=$2; shift 2 ;;
-	--suite) suite=$(cd "$2" && pwd); shift 2 ;;
+	--suite) suite=$(cd "$2" && pwd) || { echo "$0: no directory $2" >&2; exit 2; }; shift 2 ;;
 	--as34) as34=1; shift ;;
 	*) break ;;
 	esac
 done
 if [ $# -ne 2 ] || [ ! -e "$1" ] || [ ! -e "$2" ] || { [ -n "$as34" ] && [ -z "$suite" ]; }; then
 	echo "usage: $0 [--hooks BINARY] [--suite BINDIR [--as34]] PACKAGE EARLIER" >&2
+	exit 2
+fi
+if [ -n "$suite" ] && { [ ! -x "$suite/pkg" ] || [ ! -x "$suite/polywan-testbed" ]; }; then
+	echo "$0: $suite has no pkg or polywan-testbed executable" >&2
 	exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
@@ -308,6 +312,28 @@ fresh() { # a clean host with the topology, PACKAGE (or $1) installed and config
 	topology
 	install_pkg "${1:-$package}" || bad "install: $(cat "$out")"
 	configure
+}
+# recover_run ID: a pkg.rs scenario's run left behind: the services
+# stopped, PolyWAN's objects removed by cleanup in that run's router
+# namespace (its pinned group links are the host's), then the run destroyed
+# by the testbed, which undoes its record (the unit's drop-in, the
+# configuration), also when the cleanup failed. Fails if either step
+# failed.
+recover_run() {
+	local router=/run/netns/tb-$1-router rc=0
+	echo "  recovering run $1"
+	systemctl stop $UNIT $SVC >/dev/null 2>&1
+	if [ -e "$router" ] && [ -x /usr/bin/polywan ] && [ -e $CONFIG ]; then
+		timeout --signal=KILL 120 nsenter --net="$router" polywan cleanup >"$out" 2>&1 || {
+			sed 's/^/         /' "$out"
+			rc=1
+		}
+	fi
+	timeout --signal=KILL 300 "$tb" down "$1" >"$out" 2>&1 || {
+		sed 's/^/         /' "$out"
+		rc=1
+	}
+	return $rc
 }
 # Install again, clean up offline, remove and purge: the documented
 # recovery.
@@ -914,8 +940,17 @@ if [ -n "$suite" ]; then
 	if [ "$sd" -le 252 ]; then
 		echo "  skip systemd $sd gives a unit with NetworkNamespacePath= the host's /sys"
 	else
-		for name in $("$suite/pkg" --list --ignored | sed -n 's/: test$//p'); do
+		tb=$suite/polywan-testbed
+		list=$("$suite/pkg" --list --ignored 2>&1)
+		lrc=$?
+		names=$(printf '%s\n' "$list" | sed -n 's/: test$//p')
+		if [ $lrc -ne 0 ] || [ -z "$names" ]; then
+			bad "pkg lists its scenarios ($lrc): $list"
+		fi
+		for name in $names; do
 			reset
+			runs=$("$tb" list) || { bad "polywan-testbed list failed: stopping"; echo "== $failures failed"; exit 1; }
+			runs=$(echo $runs)
 			# Each scenario installs the release it starts from; its
 			# topology, unit drop-in and configuration are its own.
 			timeout --signal=KILL 900 env POLYWAN_PKG_FORMAT="$FORMAT" POLYWAN_PKG_PACKAGE="$package" \
@@ -927,11 +962,25 @@ if [ -n "$suite" ]; then
 				# What the scenarios measure and record (the first line
 				# printed follows libtest's "test NAME ... ").
 				sed -E 's/^test [a-z0-9_]+ \.\.\. //' "$out" |
-					grep -E '^(kernel |fixture |/var/lib/polywan/|/run/polywan/|A after |flow across |the session was reset)' |
+					grep -E '^(kernel |fixture |/var/lib/polywan/|/run/polywan/|A after |flow across |fresh connections |restart: |upgrade: )' |
 					cut -c1-300 | sed 's/^/         /'
 			else
 				tail -80 "$out" | cut -c1-600 | sed 's/^/         /'
 			fi
+			# A run the scenario left (killed by its timeout, its guards
+			# never ran) is recovered before the next reset, or the test
+			# stops: the next scenario must start on a clean host.
+			left=$("$tb" list) || { bad "polywan-testbed list failed: stopping"; echo "== $failures failed"; exit 1; }
+			for id in $left; do
+				case " $runs " in *" $id "*) continue ;; esac
+				if recover_run "$id"; then
+					bad "$name left its run $id (recovered)"
+				else
+					bad "$name left its run $id, which could not be recovered: stopping"
+					echo "== $failures failed"
+					exit 1
+				fi
+			done
 		done
 	fi
 fi

@@ -386,7 +386,15 @@ fn undo_one(r: &Ns, entry: &Owned) -> Result<()> {
             netns::host("systemctl", ["try-restart", unit])?;
         }
         Owned::RouterDropIn { path, unit } => {
-            netns::host("systemctl", ["stop", unit])?;
+            // A unit no longer loaded (its package removed) has nothing to
+            // stop; one not known to be stopped keeps its drop-in.
+            let _ = netns::host("systemctl", ["stop", unit]);
+            let state = crate::unit::property(unit, "ActiveState")?;
+            ensure!(
+                matches!(state.as_str(), "inactive" | "failed"),
+                "{unit} is {state}, not stopped: its namespace drop-in {} is kept",
+                path.display()
+            );
             remove_file(path)?;
             netns::host("systemctl", ["daemon-reload"])?;
         }

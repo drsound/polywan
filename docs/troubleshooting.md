@@ -190,6 +190,8 @@ With a non-default `api.socket`, the unit's `ExecReload=` needs a drop-in with `
 
 With the default `on_shutdown = "keep"`, stopping the daemon leaves its routing in place on purpose: routing keeps working, without health checks. To remove it, run `polywan cleanup` while the daemon is stopped.
 
+PolyWAN's flowtable (flow offload) is different: the service removes it after every exit of the daemon, a crash included. Killing the whole service yourself (`systemctl kill --signal=KILL polywan`) can also kill that removal while it starts, and leave the flowtable until the next successful start, which removes it first (the packaged unit restarts after its configured delay of 5 seconds). A removal that fails leaves it too, and the unit ends failed. To remove it at once, run `polywan remove-offload`. To end a stuck daemon, `systemctl kill --kill-whom=main --signal=KILL polywan` kills the daemon alone and leaves the removal to run.
+
 If a cleanup was interrupted (the unit's stop timeout of 30 s expired, the system lost power, a kernel operation failed), the manifest in `/var/lib/polywan` is kept: run `polywan cleanup` again; it removes what is left, with the same configuration or the recorded settings, and deletes the manifest only when everything is gone. If the package was removed while the cleanup was skipped (the daemon was still running, or the configuration was missing or not at the default path), the removal printed instructions; with the binary gone, install it again (package or static binary) and run `polywan cleanup --config PATH`.
 
 ## polywan status cannot connect

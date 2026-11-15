@@ -30,7 +30,7 @@ pub enum Kind {
     Health,
     /// The runtime record of the state directory's path (IMPL-5).
     StateDir,
-    Launch,
+    /// The attachment record, whose entries also hold the launches (§12.5).
     Attachment,
     /// The runtime directory's clock record (FR-OFL-3's pppd reader).
     Clock,
@@ -47,7 +47,6 @@ impl Kind {
             Kind::Run => "run",
             Kind::Health => "health",
             Kind::StateDir => "state-dir",
-            Kind::Launch => "launch",
             Kind::Attachment => "attachment",
             Kind::Clock => "clock",
         }

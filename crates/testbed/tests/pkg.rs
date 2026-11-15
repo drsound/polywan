@@ -36,6 +36,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -703,9 +704,9 @@ fn as96_offload_objects_of_a_killed_earlier_daemon_are_removed_by_the_new_binary
             ),
         )?;
         testbed::netns::host("systemctl", ["daemon-reload"])?;
-        // The main process alone, as a crash or the OOM killer ends it:
-        // killing the unit's whole control group can also hit the
-        // `ExecStopPost=` that systemd starts at once (seen on systemd 257).
+        // A crash of the main process alone: killing the unit's whole
+        // control group can also hit the `ExecStopPost=` that systemd
+        // starts at once (seen on systemd 257; docs/troubleshooting.md).
         testbed::netns::host(
             "systemctl",
             ["kill", "--kill-whom=main", "--signal=KILL", installed::UNIT],
@@ -834,15 +835,54 @@ const DATA_FILES: [(&str, &str, &str); 8] = [
     ("clock", RUNTIME, "clock"),
 ];
 
+/// The discard diagnostic of each data file of [`DATA_FILES`], by kind
+/// word: the text before the file's path; the path follows, then ":
+/// format 9".
+fn discard_diagnostic(word: &str) -> &'static str {
+    match word {
+        "window" => "window record discarded: ",
+        "overlays" => "the overlay record is not used: ",
+        "drain" => "drain state discarded: ",
+        "email" => "the email state has another format and was discarded: ",
+        "run" => "run record discarded: ",
+        "health" => "the health checkpoint is ignored (",
+        "attachment" => "the attachment record is not used: ",
+        "clock" => "clock record discarded: ",
+        _ => unreachable!("{word}"),
+    }
+}
+
+/// Fresh connections from the client to a test server of each family,
+/// a round every 200 ms until `stop`: protected traffic made while the
+/// daemon restarts (the egress capture holds its packets), and their
+/// results; `ready` is set once a round of both families completed. A
+/// connection that fails is a result; the agent failing ends it with the
+/// error.
+fn probe_until(t: &Topology, stop: &AtomicBool, ready: &AtomicBool) -> Result<Vec<testbed::ConnResult>> {
+    let mut all = Vec::new();
+    while !stop.load(Ordering::Relaxed) {
+        for fam in Family::ALL {
+            let dst = servers(fam, 5, 1, TCP_PORT);
+            all.extend(t.connect_to(Node::Client, &dst, 1, false, Duration::from_millis(500))?);
+        }
+        ready.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(all)
+}
+
 /// AS-96: an upgrade with every data file of another format (written at
 /// the barrier between the restart's stop and its start, format 9 in
-/// each header), B drained, A's gateway retained beside an undeclared
-/// VPN's default route, traffic running through the overlay under the
-/// kill switch: each file is discarded with one log line naming it, the
-/// drain state's naming B, which starts undrained; A's retention may end
-/// (`gateway_lost`, the checkpoint discarded); none of the tunnel's
-/// traffic leaves directly. The configuration uses every feature whose
-/// file the start reads (an overlay, email, a registered service).
+/// each header), B drained, A's IPv4 gateway retained beside an
+/// undeclared VPN's default route, traffic of both families running
+/// through the overlay under the kill switch and fresh connections made
+/// throughout: each file is discarded with one log line naming it and the
+/// format, the drain state's naming B, which starts undrained; A's
+/// retention may end (`gateway_lost`, the checkpoint discarded); none of
+/// the tunnel's traffic leaves directly, and fresh connections go through
+/// the tunnel again after the start. The configuration uses every
+/// feature whose file the start reads (an overlay, email, a registered
+/// service).
 #[test]
 #[ignore = "needs root, systemd and the package: run by tests/package/lifecycle.sh --suite"]
 fn as96_data_files_of_another_format_are_discarded_at_the_upgrade() -> Result<()> {
@@ -879,7 +919,7 @@ fn as96_data_files_of_another_format_are_discarded_at_the_upgrade() -> Result<()
         "sendmail = \"/usr/bin/true\"\n",
     );
     c.write_config(&overlay_config(
-        &[fam],
+        &Family::ALL,
         &["wg0"],
         "overlay_kill_switch = true",
         &format!("{SVC_POLICY}{email}"),
@@ -915,72 +955,114 @@ fn as96_data_files_of_another_format_are_discarded_at_the_upgrade() -> Result<()
                 .unwrap_or_default()
         )
     })?;
-    assert_through_tunnel(&t, fam, "before the upgrade")?;
+    for f in Family::ALL {
+        assert_through_tunnel(&t, f, "before the upgrade")?;
+    }
     let flows = t.start_flows(
         Node::Client,
-        (1..4).map(|n| testbed::plan::server(fam, n)),
+        Family::ALL
+            .into_iter()
+            .flat_map(|f| (1..3).map(move |n| testbed::plan::server(f, n))),
         Duration::from_millis(100),
     )?;
     let mut egress = t.capture_uplinks()?;
     let mark = egress.mark()?;
     let mut written = Vec::new();
-    let out = c.upgrade_at(Barrier::Split, |_| {
-        for (word, dir, name) in DATA_FILES {
-            let path = Path::new(dir).join(name);
-            let existing = fs::read(&path).ok();
-            // The body after a header, kept; the drain state names B.
-            let body = match (word, &existing) {
-                ("drain", _) => b"{\"drained\":[\"b\"]}".to_vec(),
-                (_, Some(text)) => match text.iter().position(|b| *b == b'\n') {
-                    Some(i) if text.starts_with(b"polywan ") => text[i + 1..].to_vec(),
-                    _ => text.clone(),
-                },
-                (_, None) => b"{}".to_vec(),
-            };
-            let mut text = format!("polywan {word} 2 9\n").into_bytes();
-            text.extend_from_slice(&body);
-            fs::write(&path, &text).with_context(|| format!("writing {}", path.display()))?;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-            eprintln!(
-                "fixture {}: {}",
-                path.display(),
-                if existing.is_some() {
-                    "the daemon's, rewritten"
-                } else {
-                    "new"
-                }
-            );
-            written.push(path);
+    let (stop, ready) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (out, probes) = std::thread::scope(|scope| {
+        let prober = scope.spawn(|| probe_until(&t, &stop, &ready));
+        // The upgrade begins once the prober made a round of both families.
+        let first = t.wait_for("a first round of fresh connections", Duration::from_secs(10), || {
+            Ok(ready.load(Ordering::Relaxed) || prober.is_finished())
+        });
+        if first.is_err() || prober.is_finished() {
+            stop.store(true, Ordering::Relaxed);
+            return (None, prober.join().expect("the prober"));
         }
-        Ok(())
-    })?;
-    c.assert_upgrade_output(&out);
+        let out = c.upgrade_at(Barrier::Split, |_| {
+            for (word, dir, name) in DATA_FILES {
+                let path = Path::new(dir).join(name);
+                let existing = fs::read(&path).ok();
+                // The body after a header, kept; the drain state names B.
+                let body = match (word, &existing) {
+                    ("drain", _) => b"{\"drained\":[\"b\"]}".to_vec(),
+                    (_, Some(text)) => match text.iter().position(|b| *b == b'\n') {
+                        Some(i) if text.starts_with(b"polywan ") => text[i + 1..].to_vec(),
+                        _ => text.clone(),
+                    },
+                    (_, None) => b"{}".to_vec(),
+                };
+                let mut text = format!("polywan {word} 2 9\n").into_bytes();
+                text.extend_from_slice(&body);
+                fs::write(&path, &text).with_context(|| format!("writing {}", path.display()))?;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+                eprintln!(
+                    "fixture {}: {}",
+                    path.display(),
+                    if existing.is_some() {
+                        "the daemon's, rewritten"
+                    } else {
+                        "new"
+                    }
+                );
+                written.push((word, path));
+            }
+            Ok(())
+        });
+        // Until the daemon serves again: the prober's last rounds follow the
+        // start.
+        let _ = c.f.wait_settled(&t);
+        stop.store(true, Ordering::Relaxed);
+        (Some(out), prober.join().expect("the prober"))
+    });
+    let probes = probes?;
+    c.assert_upgrade_output(&out.context("the prober made no round of both families before the upgrade")??);
     c.f.wait_settled(&t)?;
     let log = c.f.log();
-    for path in &written {
-        let lines: Vec<&str> = log
-            .lines()
-            .filter(|l| l.contains(&path.display().to_string()))
-            .collect();
-        assert!(
-            !lines.is_empty(),
-            "{} discarded with a log line:\n{log}",
+    for (word, path) in &written {
+        let diagnostic = format!("{}{}: format 9", discard_diagnostic(word), path.display());
+        let lines: Vec<&str> = log.lines().filter(|l| l.contains(&diagnostic)).collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "{} discarded with one line ({diagnostic}):\n{log}",
             path.display()
         );
         eprintln!("{}: {}", path.display(), lines[0]);
     }
     assert!(
-        log.contains("drain state discarded") && log.contains("(b were drained)"),
+        log.contains("every uplink starts undrained (b were drained)"),
         "the drained uplink named:\n{log}"
     );
     let s = c.f.status()?;
     let b = s["uplinks"]
         .as_array()
         .and_then(|u| u.iter().find(|u| u["name"] == "b"))
-        .cloned()
-        .unwrap_or_default();
-    assert_ne!(b["drained"], true, "B starts undrained: {b}");
+        .with_context(|| format!("no uplink b in the status: {s}"))?;
+    assert_eq!(b["drained"], false, "B starts undrained: {b}");
     eprintln!("A after the upgrade: {}", polywan::path(&s, "a", fam));
+    // Fresh protected connections after the start, and across it: what
+    // succeeded went through the tunnel.
+    for f in Family::ALL {
+        assert_through_tunnel(&t, f, "after the upgrade")?;
+    }
+    for f in Family::ALL {
+        ensure!(
+            probes.iter().any(|p| p.dst.is_ipv4() == (f == Family::V4)),
+            "no fresh {f} connection was tried across the upgrade"
+        );
+    }
+    let ok: Vec<_> = probes.iter().filter(|p| p.outcome == Outcome::Ok).collect();
+    assert!(
+        ok.iter()
+            .all(|p| p.observed.map(|o| tunnel_of(o.ip())) == Some(Some(Tunnel::Wireguard(1)))),
+        "fresh connections across the upgrade went through the tunnel: {ok:?}"
+    );
+    eprintln!(
+        "fresh connections across the upgrade: {} through the tunnel, {} failed",
+        ok.len(),
+        probes.len() - ok.len()
+    );
     std::thread::sleep(Duration::from_secs(1));
     no_server_traffic(&egress.since(&mark)?, "the tunnel's traffic across the upgrade");
     for r in flows.into_iter().map(|f| f.stop()).collect::<Result<Vec<_>>>()? {
@@ -1041,12 +1123,23 @@ fn as96_a_downgrade_with_a_later_manifest_stops_with_the_clean_start_procedure()
     Ok(())
 }
 
-/// A private network on A's link (FR-KS-12): provider A holds its first
-/// address, the router only an on-link route through wana.
+/// A private network on A's link in each family (FR-KS-12): provider A
+/// holds its first address, the router only an on-link route through
+/// wana (m5's).
 fn private_on_a(t: &Topology) -> Result<()> {
     t.ns(Node::IspA).ip("addr add 10.71.0.1/24 dev wan")?;
+    t.ns(Node::IspA).ip("addr add fd71::1/64 dev wan nodad")?;
     t.router().ip("route add 10.71.0.0/24 dev wana")?;
+    t.router().ip("-6 route add fd71::/64 dev wana")?;
     Ok(())
+}
+
+/// The private host and its network in `fam`.
+fn private_host(fam: Family) -> (&'static str, &'static str) {
+    match fam {
+        Family::V4 => ("10.71.0.1", "10.71.0.0/24"),
+        Family::V6 => ("fd71::1", "fd71::/64"),
+    }
 }
 
 /// Whether the running kernel is one of those that see a new interval set
@@ -1057,37 +1150,39 @@ fn set_commit_bug() -> bool {
     matches!((v.next().flatten(), v.next().flatten()), (Some(7), Some(0..=2)))
 }
 
-/// AS-97 (the package's cell): the kill switch with the local network
-/// allowed, a long-lived TCP connection from the router to port 445 of
-/// the private on-link host (the transport of an SMB session), across a
-/// restart and an upgrade with `on_shutdown = "keep"` (the default): the
-/// filter and its exception stay while the daemon is stopped, and the
-/// same connection exchanges throughout, within the continuity bound. On
-/// Linux 7.0 to 7.2 a start can reset it (a kernel defect, m5's
-/// `set_commit_bug`), which is reported, not failed; the kernel's release
-/// is printed.
+/// AS-97 (the package's cell), in both families: the kill switch with the
+/// local network allowed, a long-lived TCP connection from the router to
+/// port 445 of the private on-link host (the transport of an SMB session),
+/// one for the restart and one for the upgrade with `on_shutdown =
+/// "keep"` (the default), each exchanging before the operation: the filter
+/// and its exception stay while the daemon is stopped, and the same
+/// connection exchanges throughout, within the continuity bound. On Linux
+/// 7.0 to 7.2 a start can reset it (a kernel defect, m5's
+/// `set_commit_bug`), which is reported per operation, not failed; the
+/// kernel's release is printed.
 #[test]
 #[ignore = "needs root, systemd and the package: run by tests/package/lifecycle.sh --suite"]
 fn as97_a_local_session_survives_the_restart_and_the_upgrade() -> Result<()> {
-    let fam = Family::V4;
     let t = topology();
     let mut c = Case::new(&t)?;
     private_on_a(&t)?;
     let _servers = serve_in(&t, Node::IspA)?;
     c.write_config(&overlay_config(
-        &[fam],
+        &Family::ALL,
         &["wg0"],
         "overlay_kill_switch = true\noverlay_kill_switch_allow_local_network = true",
         "",
     ))?;
     c.start()?;
-    c.f.wait_status(&t, "the local network allowed", Duration::from_secs(5), |s| {
-        // A's IPv4 local networks, as m5's `local_of` reads them.
-        s["kill_switch"]["local_networks"]
-            .as_array()
-            .and_then(|v| v.iter().find(|l| l["uplink"] == "a"))
-            .and_then(|l| l["families"]["ipv4"]["allowed"]["entries"].as_array())
-            .is_some_and(|e| e.iter().any(|p| p == "10.71.0.0/24"))
+    c.f.wait_status(&t, "the local networks allowed", Duration::from_secs(5), |s| {
+        // A's local networks, as m5's `local_of` reads them.
+        Family::ALL.iter().all(|f| {
+            s["kill_switch"]["local_networks"]
+                .as_array()
+                .and_then(|v| v.iter().find(|l| l["uplink"] == "a"))
+                .and_then(|l| l["families"][f.to_string().as_str()]["allowed"]["entries"].as_array())
+                .is_some_and(|e| e.iter().any(|p| p == private_host(*f).1))
+        })
     })?;
     eprintln!(
         "kernel {}",
@@ -1095,30 +1190,47 @@ fn as97_a_local_session_survives_the_restart_and_the_upgrade() -> Result<()> {
             .unwrap_or_default()
             .trim()
     );
-    let dst = std::net::SocketAddr::new("10.71.0.1".parse()?, testbed::plan::TCP_PORT_SMB);
-    let session = t.start_flow_to(Node::Router, dst, Duration::from_millis(100))?;
-    // The restart.
-    c.svc.stop()?;
-    assert!(stages_installed(&t), "keep: the filter stays while stopped");
-    std::thread::sleep(Duration::from_millis(500));
-    c.start()?;
-    // The upgrade.
-    let out = c.upgrade_at(Barrier::Split, |c| {
-        ensure!(stages_installed(c.t), "keep: the filter stays during the upgrade");
+    for op in ["restart", "upgrade"] {
+        // Live before the operation: each flow has exchanged its first
+        // message once started.
+        let sessions = Family::ALL
+            .iter()
+            .map(|f| {
+                let dst = std::net::SocketAddr::new(private_host(*f).0.parse()?, testbed::plan::TCP_PORT_SMB);
+                Ok((*f, t.start_flow_to(Node::Router, dst, Duration::from_millis(100))?))
+            })
+            .collect::<Result<Vec<_>>>()?;
         std::thread::sleep(Duration::from_millis(500));
-        Ok(())
-    })?;
-    c.assert_upgrade_output(&out);
-    c.f.wait_installed(&t)?;
-    std::thread::sleep(Duration::from_secs(1));
-    let r = session.stop()?;
-    if set_commit_bug() && r.errno == Some(104) {
-        eprintln!("the session was reset at a start (Linux 7.0 to 7.2): {r:?}");
-        return Ok(());
+        if op == "restart" {
+            c.svc.stop()?;
+            assert!(stages_installed(&t), "keep: the filter stays while stopped");
+            std::thread::sleep(Duration::from_millis(500));
+            c.start()?;
+        } else {
+            let out = c.upgrade_at(Barrier::Split, |c| {
+                ensure!(stages_installed(c.t), "keep: the filter stays during the upgrade");
+                std::thread::sleep(Duration::from_millis(500));
+                Ok(())
+            })?;
+            c.assert_upgrade_output(&out);
+            c.f.wait_installed(&t)?;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        for (fam, session) in sessions {
+            let r = session.stop()?;
+            if set_commit_bug() && r.errno == Some(104) {
+                eprintln!("{op}: the {fam} session was reset at a start (Linux 7.0 to 7.2): {r:?}");
+                continue;
+            }
+            assert!(
+                r.continuous(Duration::from_secs(2)),
+                "{op}: the same {fam} connection throughout: {r:?}"
+            );
+            eprintln!(
+                "{op}: the {fam} session continuous ({} exchanges, longest gap {} ms)",
+                r.received, r.max_gap_ms
+            );
+        }
     }
-    assert!(
-        r.continuous(Duration::from_secs(2)),
-        "the same connection throughout: {r:?}"
-    );
     Ok(())
 }
