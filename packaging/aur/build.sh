@@ -17,7 +17,9 @@ fi
 out=$1
 shift
 root=$(cd "$(dirname "$0")/../.." && pwd)
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)
+# POLYWAN_PACKAGE_VERSION: another version for the package (the package
+# lifecycle test's earlier release, tests/package/lifecycle.sh).
+version=${POLYWAN_PACKAGE_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)}
 # The Debian package's version, as the release names its file (GitHub
 # would rename a pre-release's ~, so the release writes a dot).
 debver=$(printf %s "$version" | sed 's/-/./')-1

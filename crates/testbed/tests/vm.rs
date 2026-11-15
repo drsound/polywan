@@ -2908,6 +2908,93 @@ fn vm_hook_sandbox_exceptions() {
 
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_package_lifecycle() {
+    // AS-96 for the .rpm and the AUR package (the .deb's runs on the CI
+    // runner and the gate's hosts): tests/package/lifecycle.sh on the
+    // targets of those formats, with the package built from this revision,
+    // the same build packaged with a lower version as the earlier release
+    // (run-vm.sh), and the daemon with the test hooks (a cleanup failing
+    // midway). The script builds its own namespaces and never touches the
+    // machine's networking; its check list goes to the case's log.
+    const DIR: &str = "/var/tmp/polywan-lifecycle";
+    each_where(
+        "vm_package_lifecycle",
+        |c| matches!(c.package, PackageFormat::Rpm | PackageFormat::Aur),
+        |m, c| {
+            let p = packages().context("POLYWAN_VM_PACKAGES: the packages built by run-vm.sh")?;
+            m.sh(&format!("rm -rf {DIR} && mkdir -p {DIR}/tests/package {DIR}/earlier"))?;
+            for f in ["lifecycle.sh", "pm.sh"] {
+                m.push(&p.join("lifecycle").join(f), &format!("{DIR}/tests/package/{f}"))?;
+            }
+            m.push(&p.join("polywan-hooks"), &format!("{DIR}/polywan-hooks"))?;
+            let (package, earlier) = match c.package {
+                PackageFormat::Rpm => {
+                    m.push(
+                        &package_file(&p, "polywan-", ".x86_64.rpm")?,
+                        &format!("{DIR}/polywan.rpm"),
+                    )?;
+                    m.push(
+                        &package_file(&p.join("earlier"), "polywan-", ".x86_64.rpm")?,
+                        &format!("{DIR}/earlier/polywan.rpm"),
+                    )?;
+                    (format!("{DIR}/polywan.rpm"), format!("{DIR}/earlier/polywan.rpm"))
+                }
+                _ => {
+                    for (local, remote) in [
+                        (p.join("aur"), format!("{DIR}/aur")),
+                        (p.join("earlier/aur"), format!("{DIR}/earlier/aur")),
+                    ] {
+                        m.sh(&format!("mkdir -p {remote}"))?;
+                        for e in std::fs::read_dir(&local).with_context(|| format!("reading {}", local.display()))? {
+                            let e = e?;
+                            m.push(&e.path(), &format!("{remote}/{}", e.file_name().to_string_lossy()))?;
+                        }
+                    }
+                    (format!("{DIR}/aur"), format!("{DIR}/earlier/aur"))
+                }
+            };
+            m.sh(&format!("chmod 0755 {DIR}/polywan-hooks"))?;
+            let out = m.ssh_bounded(
+                &format!("bash {DIR}/tests/package/lifecycle.sh --hooks {DIR}/polywan-hooks {package} {earlier} 2>&1"),
+                Duration::from_secs(40 * 60),
+            )?;
+            let log = String::from_utf8_lossy(&out.stdout);
+            eprintln!("{}: lifecycle.sh\n{log}", m.name());
+            ensure!(
+                out.status.success(),
+                "lifecycle.sh failed ({}): {}",
+                out.status,
+                failed_checks(&log)
+            );
+            m.sh(&format!("rm -rf {DIR}"))?;
+            // The script's own reset leaves nothing (no guest operation
+            // ran, so the case has no record for case.teardown).
+            let left = m.sh("systemctl is-active polywan.service || true; \
+                 ls -d /etc/polywan /var/lib/polywan /usr/bin/polywan 2>/dev/null || true; \
+                 ip netns list")?;
+            ensure!(left.trim() == "inactive", "left behind: {left}");
+            Ok(())
+        },
+    );
+}
+
+/// The failed checks of lifecycle.sh's output, with the line of their
+/// section.
+fn failed_checks(log: &str) -> String {
+    let mut section = "";
+    let mut failed = Vec::new();
+    for line in log.lines() {
+        if line.starts_with("== ") {
+            section = line;
+        } else if line.trim_start().starts_with("FAIL") {
+            failed.push(format!("{section}: {}", line.trim()));
+        }
+    }
+    failed.join("\n")
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_as85_delayed_email_survives_a_restart_and_a_reboot() {
     // AS-85 (vm part, email): with the mail program failing, the delayed
     // messages and the time sending began to fail survive `systemctl

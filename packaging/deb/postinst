@@ -4,8 +4,21 @@
 # running daemon and keeps the administrator's enablement and masking. The
 # unit handling is what debhelper writes for dh_installsystemd --no-enable
 # --no-start with restart after upgrade; deb-systemd-invoke honours local
-# service policy (policy-rc.d).
+# service policy (policy-rc.d). A restart denied or failed is reported, never
+# failing the upgrade.
 set -e
+
+# After an upgrade's restart of the daemon whose main process was $1 (0 or
+# empty: none): a daemon that still runs the earlier version, or that did
+# not start again, is reported with what to do; the upgrade succeeds.
+restarted() {
+	[ -n "$1" ] && [ "$1" != 0 ] || return 0
+	if [ "$(systemctl show -p MainPID --value polywan.service 2>/dev/null)" = "$1" ]; then
+		echo "polywan: restart the service to use the new version: systemctl restart polywan (it still runs the earlier version: its restart was denied or failed)" >&2
+	elif ! systemctl is-active --quiet polywan.service; then
+		echo "polywan: polywan.service did not start again after the upgrade; see why with: systemctl status polywan; journalctl -u polywan" >&2
+	fi
+}
 
 if [ "$1" = configure ] || [ "$1" = abort-upgrade ] || [ "$1" = abort-deconfigure ] || [ "$1" = abort-remove ]; then
 	# The basename, so that an administrator's /etc/sysusers.d/polywan.conf
@@ -22,7 +35,11 @@ if [ "$1" = configure ] || [ "$1" = abort-upgrade ] || [ "$1" = abort-deconfigur
 	if [ -z "$DPKG_ROOT" ] && [ -d /run/systemd/system ]; then
 		systemctl --system daemon-reload >/dev/null || true
 		if [ -n "$2" ]; then
+			pid=$(systemctl show -p MainPID --value polywan.service 2>/dev/null) || pid=
+			# Its own messages (a denial by policy-rc.d, systemctl's error)
+			# go to standard error.
 			deb-systemd-invoke try-restart polywan.service >/dev/null || true
+			restarted "$pid"
 		fi
 	fi
 fi

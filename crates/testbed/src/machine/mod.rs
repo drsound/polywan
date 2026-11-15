@@ -637,6 +637,12 @@ impl Machine {
         self.ssh.run(command, None, self.scaled(SSH_TIMEOUT), &self.beat)
     }
 
+    /// [`Machine::ssh`] with its own bound (scaled by the machine's time
+    /// scale), for long commands.
+    pub fn ssh_bounded(&self, command: &str, timeout: Duration) -> Result<std::process::Output> {
+        self.ssh.run(command, None, self.scaled(timeout), &self.beat)
+    }
+
     /// Runs a shell command in the guest; its standard output, or an error
     /// with its standard error.
     pub fn sh(&self, command: &str) -> Result<String> {

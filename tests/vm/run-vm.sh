@@ -10,8 +10,11 @@
 # release builds it (no test hooks) and its packages, the .deb
 # (packaging/deb/build.sh), the .rpm (packaging/rpm/build.sh) and the AUR
 # package's directory (packaging/aur/build.sh, built by makepkg in the
-# guest), in DIR/packages; the static testbed binary, which also goes into
-# the guests, and the cases' test executable (crates/testbed/tests/vm.rs).
+# guest), and for the package lifecycle's case their earlier release (a
+# lower version), the daemon with the test hooks and
+# tests/package/lifecycle.sh, in DIR/packages; the static testbed binary,
+# which also goes into the guests, and the cases' test executable
+# (crates/testbed/tests/vm.rs).
 # For the emulated armv7 machine, the same from the release's armv7 target
 # in DIR/armv7 (polywan, polywan-testbed) and the armhf .deb in
 # DIR/packages; the testbed's TLS crate compiles its C parts with clang
@@ -49,6 +52,16 @@ if [ -n "$build" ]; then
   packaging/deb/build.sh amd64 "$bindir/polywan" "$bindir/packages"
   packaging/rpm/build.sh x86_64 "$bindir/polywan" "$bindir/packages"
   packaging/aur/build.sh "$bindir/packages/aur" "$bindir"/packages/polywan_*_amd64.deb
+  # The package lifecycle's case (tests/package/lifecycle.sh): the same
+  # build packaged with a lower version as the earlier release, the daemon
+  # with the test hooks, the script itself.
+  mkdir -p "$bindir/packages/earlier" "$bindir/packages/lifecycle"
+  POLYWAN_PACKAGE_VERSION=0.0.1 packaging/deb/build.sh amd64 "$bindir/polywan" "$bindir/packages/earlier"
+  POLYWAN_PACKAGE_VERSION=0.0.1 packaging/rpm/build.sh x86_64 "$bindir/polywan" "$bindir/packages/earlier"
+  POLYWAN_PACKAGE_VERSION=0.0.1 packaging/aur/build.sh "$bindir/packages/earlier/aur" "$bindir"/packages/earlier/polywan_*_amd64.deb
+  cargo build --target $target -p polywan --bin polywan --features polywan/test-hooks
+  cp "$target_dir/$target/debug/polywan" "$bindir/packages/polywan-hooks"
+  cp tests/package/lifecycle.sh tests/package/pm.sh "$bindir/packages/lifecycle/"
   cargo build --target $target -p testbed --bin polywan-testbed
   cp "$target_dir/$target/debug/polywan-testbed" "$bindir/"
   arm=armv7-unknown-linux-musleabihf

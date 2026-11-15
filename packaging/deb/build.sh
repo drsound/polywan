@@ -23,7 +23,9 @@ amd64 | arm64 | armhf) ;;
 esac
 umask 022
 root=$(cd "$(dirname "$0")/../.." && pwd)
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)
+# POLYWAN_PACKAGE_VERSION: another version for the package (the package
+# lifecycle test's earlier release, tests/package/lifecycle.sh).
+version=${POLYWAN_PACKAGE_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)}
 # A pre-release sorts before its release: 2.0.0-rc.1 is 2.0.0~rc.1.
 debversion=$(printf %s "$version" | sed 's/-/~/')-1
 maintainer="Alessandro Zarrilli <alessandro@zarrilli.net>"

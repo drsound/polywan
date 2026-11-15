@@ -198,8 +198,11 @@ case $job in
     if [ "$arch" = amd64 ]; then
       # Install, upgrade, removal and purge (DIST-1); the daemon runs in a
       # network namespace of its own.
+      # The earlier release of the upgrade cases: the same build packaged
+      # with a lower version, never published (outside OUTDIR).
       step "package lifecycle"
-      $sudo tests/package/lifecycle.sh "$out/deb-$arch"/*.deb
+      POLYWAN_PACKAGE_VERSION=0.0.1 packaging/deb/build.sh "$arch" "$bin" "$tmp/earlier"
+      $sudo tests/package/lifecycle.sh "$out/deb-$arch"/*.deb "$tmp/earlier"/*.deb
     fi
     ;;
 

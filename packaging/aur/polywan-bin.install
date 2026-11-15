@@ -31,7 +31,8 @@ pre_remove() {
 		return 0
 	fi
 	if [ -d /run/systemd/system ]; then
-		systemctl --system stop polywan.service >/dev/null 2>&1 || true
+		# systemctl's error, if any, goes to standard error.
+		systemctl --system stop polywan.service >/dev/null || true
 		if systemctl is-active --quiet polywan.service; then
 			_polywan_report "cleanup skipped: polywan.service is still running (its stop was denied or failed)"
 			return 0
