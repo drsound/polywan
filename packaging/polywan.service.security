@@ -1,9 +1,12 @@
 # The sandbox of polywan.service as systemd-analyze security --offline=yes
 # judges it (tests/gate.sh checks): every setting listed must still pass,
 # and the overall exposure, times ten, must not exceed the threshold.
-# Measured 2026-11-15: exposure 3.2 with systemd 257 (Debian 13) and 259
-# (Ubuntu 26.04), 3.4 with systemd 252 (Debian 12), which scores more
-# settings. Change this file together with the unit and docs/security.md.
+# Measured 2026-11-15, offline: 3.2 with systemd 257 (Debian 13) and 259
+# (Ubuntu 26.04), 3.4 with systemd 252 (Debian 12). Online, the installed
+# unit (with only an ordering drop-in of the vm level) scores 3.2 on
+# systemd 252, 257, 259 and 262 (Debian 12 and 13, Fedora 44, AlmaLinux
+# 10, Arch, Ubuntu 26.04). Change this file together with the unit and
+# docs/security.md.
 threshold 32
 AmbientCapabilities
 CapabilityBoundingSet_CAP_AUDIT
