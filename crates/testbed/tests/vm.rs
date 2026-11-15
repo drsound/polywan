@@ -2774,6 +2774,138 @@ fn drain_cycle(m: &Machine, n: usize) -> Result<()> {
     Ok(())
 }
 
+/// The outcome of each hook in an online `notify-test`, by program.
+fn hook_outcomes(m: &Machine) -> Result<Vec<(String, String, String)>> {
+    let out = m.ssh("polywan notify-test --json")?;
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).with_context(|| {
+        format!(
+            "notify-test: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })?;
+    Ok(answer["channels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["channel"] == "hook")
+        .map(|c| {
+            (
+                c["program"].as_str().unwrap_or("?").to_owned(),
+                c["outcome"].as_str().unwrap_or("?").to_owned(),
+                c["stderr"].as_str().unwrap_or("").trim().to_owned(),
+            )
+        })
+        .collect())
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_hook_sandbox_exceptions() {
+    // The exceptions docs/troubleshooting.md gives for hooks stopped by the
+    // packaged unit's sandbox ("A hook or the mail program fails only under
+    // the service"), each failing without its drop-in and working with it,
+    // under the installed package's unit: a hook writing a directory
+    // provisioned for the hook user (ReadWritePaths=); a hook mapping
+    // memory both writable and executable as a just-in-time compiler does
+    // (MemoryDenyWriteExecute=no; Python's mmap stands in for a JIT
+    // runtime, which the targets do not install); a hook handing work to
+    // another service through a path unit watching that directory.
+    // Without the drop-in, a failed online notify-test points to the
+    // documentation.
+    const DIR: &str = "/var/lib/tb-hook";
+    const RAN: &str = "/run/tb-handoff-ran";
+    each_where(
+        "vm_hook_sandbox_exceptions",
+        |c| c.mode == Mode::Router,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            let python = m.sh("command -v python3 || true")?.trim().to_owned();
+            m.sh(&format!(
+                "set -e; install -d -o nobody -g \"$(id -gn nobody)\" -m 0755 {DIR}; \
+                 printf '#!/bin/sh\\necho ok > {DIR}/written\\n' > /usr/local/bin/tb-write; \
+                 printf '#!/bin/sh\\ndate > {DIR}/request\\n' > /usr/local/bin/tb-handoff; \
+                 chmod 0755 /usr/local/bin/tb-write /usr/local/bin/tb-handoff; \
+                 printf '[Path]\\nPathChanged={DIR}/request\\n[Install]\\nWantedBy=multi-user.target\\n' \
+                   > /etc/systemd/system/tb-handoff.path; \
+                 printf '[Service]\\nType=oneshot\\nExecStart=/bin/sh -c \"date > {RAN}\"\\n' \
+                   > /etc/systemd/system/tb-handoff.service; \
+                 systemctl daemon-reload; systemctl start tb-handoff.path"
+            ))?;
+            let mut hooks = vec!["/usr/local/bin/tb-write", "/usr/local/bin/tb-handoff"];
+            if python.is_empty() {
+                eprintln!("{}: no python3: the just-in-time case skipped", m.name());
+            } else {
+                m.sh(&format!(
+                    "printf '#!{python}\\nimport mmap\\nmmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)\\n' \
+                       > /usr/local/bin/tb-jit && chmod 0755 /usr/local/bin/tb-jit"
+                ))?;
+                hooks.push("/usr/local/bin/tb-jit");
+            }
+            let mut config = polywan_config(&[Uplink::A, Uplink::B], spec.host);
+            for h in &hooks {
+                config += &format!("\n[[notify.hook]]\ncommand = [\"{h}\"]\n");
+            }
+            write_guest_config(m, &config)?;
+            let answer = guest_reload(m)?;
+            ensure!(answer["result"] == "applied", "the reload: {answer}");
+
+            // Without the drop-in: every hook fails, and the human output
+            // points to the documentation.
+            let before = hook_outcomes(m)?;
+            eprintln!("{}: without the drop-in: {before:?}", m.name());
+            ensure!(
+                before.len() == hooks.len() && before.iter().all(|(_, o, _)| o == "failed"),
+                "without the drop-in: {before:?}"
+            );
+            let human = m.ssh("polywan notify-test")?;
+            let text = String::from_utf8_lossy(&human.stdout);
+            ensure!(
+                !human.status.success() && text.contains("#a-hook-or-the-mail-program-fails-only-under-the-service"),
+                "the pointer: {text}"
+            );
+            ensure!(
+                m.sh(&format!("test -e {RAN} && echo ran || true"))?.trim().is_empty(),
+                "handed off without the drop-in"
+            );
+
+            // The documented drop-in.
+            m.sh(&format!(
+                "set -e; mkdir -p /etc/systemd/system/polywan.service.d; \
+                 printf '[Service]\\nReadWritePaths={DIR}\\nMemoryDenyWriteExecute=no\\n' \
+                   > /etc/systemd/system/polywan.service.d/hooks.conf; \
+                 systemctl daemon-reload; systemctl restart polywan"
+            ))?;
+            routes(m, "after the drop-in")?;
+            let after = hook_outcomes(m)?;
+            eprintln!("{}: with the drop-in: {after:?}", m.name());
+            ensure!(
+                after.len() == hooks.len() && after.iter().all(|(_, o, _)| o == "succeeded"),
+                "with the drop-in: {after:?}"
+            );
+            ensure!(m.sh(&format!("cat {DIR}/written"))?.trim() == "ok", "the written file");
+            m.wait_for(
+                "the path unit's service run",
+                Duration::from_secs(10),
+                Duration::from_secs(1),
+                || {
+                    Ok(m.sh(&format!("test -e {RAN} && echo ran || true"))?
+                        .contains("ran")
+                        .then_some(()))
+                },
+            )?;
+
+            m.sh(&format!(
+                "rm -f /etc/systemd/system/polywan.service.d/hooks.conf; systemctl stop tb-handoff.path; \
+                 rm -f /etc/systemd/system/tb-handoff.path /etc/systemd/system/tb-handoff.service {RAN}; \
+                 systemctl daemon-reload; systemctl restart polywan"
+            ))?;
+            teardown_clean(m)?;
+            Ok(())
+        },
+    );
+}
+
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_as85_delayed_email_survives_a_restart_and_a_reboot() {
@@ -3245,6 +3377,31 @@ fn vm_packaged_unit_routes_over_the_pairs() {
                 enable: true,
             },
         )?;
+        // The installed unit's exposure as this target's systemd scores it
+        // online (recorded for the security page; the gate checks the
+        // source file offline, packaging/polywan.service.security).
+        // Each command checked on its own, so that an error is never
+        // recorded as a score; the drop-ins named, since the fragment's hash
+        // alone does not identify the effective unit.
+        let version = m.sh("systemctl --version")?;
+        let fragment = m.sh("systemctl show -P FragmentPath polywan")?;
+        let hash = m.sh(&format!("sha256sum {}", fragment.trim()))?;
+        let dropins = m.sh("systemctl show -P DropInPaths polywan")?;
+        let analysis = m.sh("systemd-analyze security --no-pager polywan")?;
+        let overall = analysis
+            .lines()
+            .rev()
+            .find(|l| l.contains("Overall exposure level"))
+            .with_context(|| format!("no overall exposure in: {analysis}"))?;
+        eprintln!(
+            "{}: sandbox score: {} | {} | drop-ins: [{}] | {}",
+            m.name(),
+            version.lines().next().unwrap_or_default(),
+            hash.trim(),
+            dropins.trim(),
+            overall.trim()
+        );
+        eprintln!("{}: sandbox analysis:\n{analysis}", m.name());
         let devices: Vec<&str> = uplinks.iter().map(|u| u.l3_iface()).collect();
         let routed = |m: &Machine, when: &str| -> Result<()> {
             let s = balancing(m, &devices, when)?;
@@ -5113,10 +5270,12 @@ fn group_entry(s: &serde_json::Value, key: &str) -> serde_json::Value {
         .unwrap_or_default()
 }
 
-/// The findings of `code` in a status or a check-config answer.
+/// The findings of `code` in a status (a bounded list, `findings.entries`)
+/// or a check-config answer (a plain `findings` array).
 fn findings_with(s: &serde_json::Value, code: &str) -> Vec<serde_json::Value> {
     s["findings"]["entries"]
         .as_array()
+        .or_else(|| s["findings"].as_array())
         .into_iter()
         .flatten()
         .filter(|x| x["code"] == code)
