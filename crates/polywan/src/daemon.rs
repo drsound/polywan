@@ -1858,7 +1858,13 @@ pub async fn run(opts: Options) -> Result<()> {
         match state_dir.window() {
             Ok(Data::Found(w)) => Ok(Some(w)),
             Ok(Data::Missing) => Ok(None),
-            Ok(Data::Discarded { error, .. }) | Err(error) => Err(error.to_string()),
+            // IMPL-5: one log line naming it; it then counts as missing
+            // (`bootstrap_record_missing`).
+            Ok(Data::Discarded { error, .. }) => {
+                info!("window record discarded: {error}");
+                Err(error.to_string())
+            }
+            Err(error) => Err(error.to_string()),
         }
     };
     // FR-KS-12, IMPL-5: what the overlays routed when last present.
@@ -2357,7 +2363,7 @@ pub async fn run(opts: Options) -> Result<()> {
     // FR-OFL-3: the clock offsets this boot's earlier runs saw.
     if !opts.dry_run {
         let rt = &mut d.offload;
-        rt.ppp_clock = crate::offload::pppd::Clock::load(state::runtime_dir(&opts.lock), &d.boot_id);
+        rt.ppp_clock = crate::offload::pppd::Clock::load_at_start(state::runtime_dir(&opts.lock), &d.boot_id);
         rt.may_hold = offload_left;
         rt.removal_failed = offload_left;
         rt.left_at_start = offload_left;

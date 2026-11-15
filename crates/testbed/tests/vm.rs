@@ -2913,9 +2913,11 @@ fn vm_package_lifecycle() {
     // runner and the gate's hosts): tests/package/lifecycle.sh on the
     // targets of those formats, with the package built from this revision,
     // the same build packaged with a lower version as the earlier release
-    // (run-vm.sh), and the daemon with the test hooks (a cleanup failing
-    // midway). The script builds its own namespaces and never touches the
-    // machine's networking; its check list goes to the case's log.
+    // (run-vm.sh), the daemon with the test hooks (a cleanup failing
+    // midway) and the upgrade cases under traffic (the pkg test executable
+    // with the testbed binary, --suite). The script builds its own
+    // namespaces and never touches the machine's networking; its check
+    // list goes to the case's log.
     const DIR: &str = "/var/tmp/polywan-lifecycle";
     each_where(
         "vm_package_lifecycle",
@@ -2927,6 +2929,10 @@ fn vm_package_lifecycle() {
                 m.push(&p.join("lifecycle").join(f), &format!("{DIR}/tests/package/{f}"))?;
             }
             m.push(&p.join("polywan-hooks"), &format!("{DIR}/polywan-hooks"))?;
+            m.sh(&format!("mkdir -p {DIR}/suite"))?;
+            for f in ["pkg", "polywan-testbed"] {
+                m.push(&p.join("suite").join(f), &format!("{DIR}/suite/{f}"))?;
+            }
             let (package, earlier) = match c.package {
                 PackageFormat::Rpm => {
                     m.push(
@@ -2953,10 +2959,14 @@ fn vm_package_lifecycle() {
                     (format!("{DIR}/aur"), format!("{DIR}/earlier/aur"))
                 }
             };
-            m.sh(&format!("chmod 0755 {DIR}/polywan-hooks"))?;
+            m.sh(&format!(
+                "chmod 0755 {DIR}/polywan-hooks {DIR}/suite/pkg {DIR}/suite/polywan-testbed"
+            ))?;
             let out = m.ssh_bounded(
-                &format!("bash {DIR}/tests/package/lifecycle.sh --hooks {DIR}/polywan-hooks {package} {earlier} 2>&1"),
-                Duration::from_secs(40 * 60),
+                &format!(
+                    "bash {DIR}/tests/package/lifecycle.sh --hooks {DIR}/polywan-hooks --suite {DIR}/suite {package} {earlier} 2>&1"
+                ),
+                Duration::from_secs(90 * 60),
             )?;
             let log = String::from_utf8_lossy(&out.stdout);
             eprintln!("{}: lifecycle.sh\n{log}", m.name());

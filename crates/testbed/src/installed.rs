@@ -9,8 +9,14 @@
 //! and `ExecStopPost=` and adds the hooks' `Environment=`, so that the shipped
 //! package stays free of test features (SPEC.md §14.1).
 //!
+//! The package lifecycle's cases (`crates/testbed/tests/pkg.rs`, AS-96) drive
+//! the same unit in a run's own router namespace instead: a drop-in sets
+//! `NetworkNamespacePath=` to it, binds the router's `/etc` entries as `ip
+//! netns exec` mounts them, and appends the daemon's output to the run's
+//! `daemon.log`; the unit is otherwise the package's.
+//!
 //! Every change is recorded in the run's ownership record ([`crate::root`]):
-//! the run's teardown stops the service it started, removes the drop-in and
+//! the run's teardown stops the service it started, removes the drop-ins and
 //! the binary, and puts the configuration back as it found it.
 
 use std::fmt::Write as _;
@@ -37,6 +43,8 @@ pub const BINARY: &str = "/usr/bin/polywan";
 pub const INSTRUMENTED: &str = "/usr/local/libexec/polywan-test/polywan";
 /// The drop-in that runs it; last in name order, so that it wins.
 pub const DROPIN: &str = "/etc/systemd/system/polywan.service.d/zz-polywan-testbed.conf";
+/// The drop-in that runs the unit in a run's own router namespace.
+pub const ROUTER_DROPIN: &str = "/etc/systemd/system/polywan.service.d/zz-polywan-testbed-router.conf";
 
 /// The package's service, driven by a case. Every value is a path or a
 /// command, so that each phase of a case (a separate process) can make
@@ -47,16 +55,21 @@ pub struct InstalledService {
 }
 
 impl Topology {
-    /// The installed service of this run's machine; the router must be the
-    /// machine's root namespace, where systemd starts it.
+    /// The installed service of this run's router: in the machine's root
+    /// namespace ([`RouterNs::Root`]), where systemd starts it, or in the
+    /// run's own router namespace ([`RouterNs::Own`]), where the drop-in
+    /// [`ROUTER_DROPIN`] puts it (the manager reloaded). The unit must be
+    /// stopped: one running would stay in the namespace it runs in.
     pub fn installed_service(&self) -> Result<InstalledService> {
-        ensure!(
-            self.options().router == RouterNs::Root,
-            "the installed service runs in the root network namespace: build with RouterNs::Root"
-        );
-        Ok(InstalledService {
+        let s = InstalledService {
             dir: self.dir().to_owned(),
-        })
+        };
+        match self.options().router {
+            RouterNs::Root => {}
+            RouterNs::Own => s.put_in_router(self)?,
+            RouterNs::Process(_) => bail!("the installed service runs in the root namespace or in its own router"),
+        }
+        Ok(s)
     }
 }
 
@@ -69,6 +82,32 @@ impl InstalledService {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         Ok(InstalledService { dir: dir.to_owned() })
+    }
+
+    /// The drop-in [`ROUTER_DROPIN`] for `t`'s own router namespace,
+    /// recorded first: the run's teardown stops the unit before removing
+    /// it.
+    fn put_in_router(&self, t: &Topology) -> Result<()> {
+        ensure!(
+            unit::property(UNIT, "ActiveState")? != "active",
+            "{UNIT} runs already: it would stay in its namespace"
+        );
+        let log = unit::plain(&t.dir().join("daemon.log"))?;
+        let mut text = format!(
+            "# polywan-testbed: the installed unit in the run's router namespace.\n[Service]\nNetworkNamespacePath=/run/netns/{}\n",
+            t.router().name()
+        );
+        text += &t.router_etc_binds()?;
+        let _ = writeln!(text, "StandardOutput=append:{log}\nStandardError=append:{log}");
+        let path = Path::new(ROUTER_DROPIN);
+        self.make_dirs(path.parent().context("drop-in path")?)?;
+        self.record_once(Owned::RouterDropIn {
+            path: path.into(),
+            unit: UNIT.into(),
+        })?;
+        write_new(path, &text, 0o644)?;
+        netns::host("systemctl", ["daemon-reload"])?;
+        Ok(())
     }
 
     /// Writes the case's configuration to [`CONFIG`] (root-owned; mode
@@ -338,7 +377,7 @@ fn unit_texts() -> Result<Vec<String>> {
     let dropins = unit::property(UNIT, "DropInPaths")?;
     std::iter::once(fragment.as_str())
         .chain(dropins.split_whitespace())
-        .filter(|p| *p != DROPIN)
+        .filter(|p| *p != DROPIN && *p != ROUTER_DROPIN)
         .map(|p| fs::read_to_string(p).with_context(|| format!("reading {p}")))
         .collect()
 }

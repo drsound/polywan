@@ -1,7 +1,7 @@
 //! Test agents, run inside namespaces as `polywan-testbed agent ...`.
 //!
-//! - `serve` (internet node): TCP on [`TCP_PORT`] and [`TCP_PORT_HTTPS`]
-//!   writes the peer address as the first line, then echoes; UDP on
+//! - `serve` (internet node): TCP on [`TCP_PORT`], [`TCP_PORT_HTTPS`] and
+//!   [`TCP_PORT_SMB`] writes the peer address as the first line, then echoes; UDP on
 //!   [`UDP_PORT`] answers each datagram with the peer address; UDP on
 //!   [`UDP_SINK_PORT`] only logs. Every accepted connection and datagram is
 //!   appended to a JSON-lines log, so one-way flows can be attributed too.
@@ -34,7 +34,7 @@ use nix::sys::socket::{
 };
 use serde::Serialize;
 
-use crate::plan::{TCP_PORT, TCP_PORT_HTTPS, UDP_PORT, UDP_SINK_PORT, canonical};
+use crate::plan::{TCP_PORT, TCP_PORT_HTTPS, TCP_PORT_SMB, UDP_PORT, UDP_SINK_PORT, canonical};
 use crate::traffic::{ConnResult, FlowReport, Outcome, ServerEvent};
 
 fn canon(sa: SocketAddr) -> SocketAddr {
@@ -61,7 +61,7 @@ pub fn serve(log_path: Option<&str>) -> Result<()> {
     }));
     let any = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
     let mut handles = Vec::new();
-    for port in [TCP_PORT, TCP_PORT_HTTPS] {
+    for port in [TCP_PORT, TCP_PORT_HTTPS, TCP_PORT_SMB] {
         // Dual-stack: IPv4 clients appear as IPv4-mapped addresses.
         let l = TcpListener::bind(SocketAddr::new(any, port)).with_context(|| format!("binding TCP {port}"))?;
         let log = log.clone();

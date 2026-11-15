@@ -297,6 +297,9 @@ pub fn servers(family: Family, count: u8) -> Vec<IpAddr> {
 pub const TCP_PORT: u16 = 7000;
 /// Additional TCP port served like [`TCP_PORT`] (for TCP probes).
 pub const TCP_PORT_HTTPS: u16 = 443;
+/// Additional TCP port served like [`TCP_PORT`]: SMB's, for the
+/// long-lived local session of AS-97 (the transport of an SMB session).
+pub const TCP_PORT_SMB: u16 = 445;
 /// UDP port of the test servers: answers every datagram with the peer address.
 pub const UDP_PORT: u16 = 7001;
 /// UDP sink: datagrams are logged, never answered (one-way flows).

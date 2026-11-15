@@ -4,7 +4,7 @@
 # purge, with the maintainer scripts run by the package manager as on a
 # real system.
 #
-# Usage: lifecycle.sh [--hooks BINARY] [--suite BINDIR] PACKAGE EARLIER
+# Usage: lifecycle.sh [--hooks BINARY] [--suite BINDIR [--as34]] PACKAGE EARLIER
 #   PACKAGE         the package under test: a .deb, an .rpm, or the AUR
 #                   package (its built .pkg.tar.* file, or the directory
 #                   packaging/aur/build.sh writes, built here by makepkg)
@@ -13,8 +13,16 @@
 #                   scripts): the earlier release of the upgrade cases
 #   --hooks BINARY  the daemon built with the test hooks (run-suite.sh
 #                   builds one): a cleanup failing midway during removal
-#   --suite BINDIR  the namespace suite built by run-suite.sh: AS-34's
-#                   scenarios against the installed package
+#   --suite BINDIR  the namespace suite built by run-suite.sh (its pkg and
+#                   polywan-testbed are enough): the upgrade cases under
+#                   traffic, overlays and the daemon's state
+#                   (crates/testbed/tests/pkg.rs), each after a reset, the
+#                   package's own unit in a topology's router namespace;
+#                   skipped on systemd 252 and older, which gives such a
+#                   unit the host's /sys
+#   --as34          with --suite, AS-34's scenarios against the installed
+#                   package too (BINDIR's unit and this repository's
+#                   tests/vm/run-suite.sh)
 #
 # Needs root on a disposable test host with systemd as PID 1, the package's
 # manager, nftables (>= 1.0.6), iproute2, flock, unshare and an overlay
@@ -27,19 +35,20 @@
 # operation that can run `polywan cleanup` runs inside it (nsenter --net,
 # which keeps a chroot test's answer), so the host's networking is never
 # changed. The output lists every check; the exit status is 1 if one
-# failed.
+# failed. One run at a time on a host (an exclusive lock).
 set -u
 
-hooks= suite=
+hooks= suite= as34=
 while [ $# -gt 2 ]; do
 	case $1 in
 	--hooks) hooks=$2; shift 2 ;;
 	--suite) suite=$(cd "$2" && pwd); shift 2 ;;
+	--as34) as34=1; shift ;;
 	*) break ;;
 	esac
 done
-if [ $# -ne 2 ] || [ ! -e "$1" ] || [ ! -e "$2" ]; then
-	echo "usage: $0 [--hooks BINARY] [--suite BINDIR] PACKAGE EARLIER" >&2
+if [ $# -ne 2 ] || [ ! -e "$1" ] || [ ! -e "$2" ] || { [ -n "$as34" ] && [ -z "$suite" ]; }; then
+	echo "usage: $0 [--hooks BINARY] [--suite BINDIR [--as34]] PACKAGE EARLIER" >&2
 	exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
@@ -51,6 +60,8 @@ FORMAT=$(pm_format "$1") || { echo "$0: $1 is not a package" >&2; exit 2; }
 [ -d /run/systemd/system ] || { echo "$0: needs systemd as PID 1" >&2; exit 2; }
 # `ip netns del` relies on systemd's shared mounts to remove a namespace.
 [ "$(findmnt -no PROPAGATION /)" = shared ] || { echo "$0: / is not a shared mount" >&2; exit 2; }
+exec 7>/run/polywan-lifecycle.lock
+flock -n 7 || { echo "$0: another lifecycle test runs on this host" >&2; exit 2; }
 if pm_known || [ -e /etc/polywan ] || [ -e /var/lib/polywan ]; then
 	echo "$0: polywan is installed or configured on this host" >&2
 	exit 2
@@ -281,6 +292,9 @@ reset() {
 	# The enablement that pacman's removal leaves, as Arch Linux's packages do.
 	rm -f /etc/systemd/system/*.wants/$UNIT
 	rm -rf $DROPIN /etc/polywan $STATE $STATE-target /run/polywan $CUSTOM_STATE $CUSTOM_RUN
+	# Pinned group links that a cleanup left (the host runs no other
+	# PolyWAN: the script refuses to start where one is installed).
+	rm -rf /sys/fs/bpf/polywan
 	systemctl daemon-reload
 	systemctl reset-failed $UNIT $SVC >/dev/null 2>&1
 	getent group polywan >/dev/null && groupdel polywan
@@ -895,6 +909,34 @@ EOF
 fi
 
 if [ -n "$suite" ]; then
+	section "upgrades under traffic, overlays and the daemon's state (pkg.rs)"
+	sd=$(systemctl --version | awk 'NR == 1 { print $2 }')
+	if [ "$sd" -le 252 ]; then
+		echo "  skip systemd $sd gives a unit with NetworkNamespacePath= the host's /sys"
+	else
+		for name in $("$suite/pkg" --list --ignored | sed -n 's/: test$//p'); do
+			reset
+			# Each scenario installs the release it starts from; its
+			# topology, unit drop-in and configuration are its own.
+			timeout --signal=KILL 900 env POLYWAN_PKG_FORMAT="$FORMAT" POLYWAN_PKG_PACKAGE="$package" \
+				POLYWAN_PKG_EARLIER="$earlier" POLYWAN_PKG_PM="$here/pm.sh" POLYWAN_TESTBED_BIN="$suite/polywan-testbed" \
+				"$suite/pkg" --ignored --exact "$name" --test-threads=1 --nocapture >"$out" 2>&1
+			rc=$?
+			check "$name" [ $rc -eq 0 ]
+			if [ $rc -eq 0 ]; then
+				# What the scenarios measure and record (the first line
+				# printed follows libtest's "test NAME ... ").
+				sed -E 's/^test [a-z0-9_]+ \.\.\. //' "$out" |
+					grep -E '^(kernel |fixture |/var/lib/polywan/|/run/polywan/|A after |flow across |the session was reset)' |
+					cut -c1-300 | sed 's/^/         /'
+			else
+				tail -80 "$out" | cut -c1-600 | sed 's/^/         /'
+			fi
+		done
+	fi
+fi
+
+if [ -n "$as34" ]; then
 	section "AS-34 against the installed package"
 	fresh
 	(cd "$repo" && tests/vm/run-suite.sh --host --unit --installed --bindir "$suite" -- as34) >"$out" 2>&1

@@ -47,11 +47,14 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - name: Install the packaging tools
-        # qemu-user for the arm binaries, the lifecycle's tools on amd64.
+        # qemu-user for the arm binaries, the lifecycle's tools on amd64,
+        # with the namespace suite's build and its topology for the upgrade
+        # cases under traffic (pkg.rs).
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends lintian \
-            ${{ matrix.qemu && 'qemu-user' || '' }} ${{ matrix.arch == 'amd64' && 'mmdebstrap nftables' || '' }}
+            ${{ matrix.qemu && 'qemu-user' || '' }} \
+            ${{ matrix.arch == 'amd64' && 'mmdebstrap nftables musl-tools jq iproute2 dnsmasq-base udhcpc iputils-ping wireguard-tools openvpn' || '' }}
       # The static build, its checks, the Debian package and, on amd64,
       # the package lifecycle (DIST-1).
       - run: tests/gate.sh release ${{ matrix.target }} target/dist

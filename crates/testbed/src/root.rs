@@ -201,6 +201,12 @@ pub(crate) enum Owned {
     /// A systemd drop-in of `unit`: removed, then `daemon-reload`, and the
     /// unit restarted if it runs (back on what the drop-in replaced).
     DropIn { path: PathBuf, unit: String },
+    /// The drop-in that runs `unit` in the run's own router namespace
+    /// (the package lifecycle's cases, [`crate::installed`]): the unit is
+    /// stopped first, then the drop-in removed and the manager reloaded,
+    /// never restarted, so that the unit never starts in the host's
+    /// namespace.
+    RouterDropIn { path: PathBuf, unit: String },
     /// A service the run started: stopped, or restarted if it was active
     /// before.
     Started { unit: String, was_active: bool },
@@ -378,6 +384,11 @@ fn undo_one(r: &Ns, entry: &Owned) -> Result<()> {
             remove_file(path)?;
             netns::host("systemctl", ["daemon-reload"])?;
             netns::host("systemctl", ["try-restart", unit])?;
+        }
+        Owned::RouterDropIn { path, unit } => {
+            netns::host("systemctl", ["stop", unit])?;
+            remove_file(path)?;
+            netns::host("systemctl", ["daemon-reload"])?;
         }
         Owned::Started { unit, was_active } => {
             netns::host("systemctl", [if *was_active { "restart" } else { "stop" }, unit])?;

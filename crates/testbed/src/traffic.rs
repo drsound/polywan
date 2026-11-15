@@ -303,10 +303,29 @@ impl Topology {
         dsts: impl IntoIterator<Item = IpAddr>,
         interval: Duration,
     ) -> Result<Vec<Flow>> {
+        self.start_flows_to(
+            node,
+            dsts.into_iter().map(|d| SocketAddr::new(d, plan::TCP_PORT)),
+            interval,
+        )
+    }
+
+    /// [`Topology::start_flow`] to another port of a test server
+    /// ([`plan::TCP_PORT_SMB`]).
+    pub fn start_flow_to(&self, node: Node, dst: SocketAddr, interval: Duration) -> Result<Flow> {
+        let mut flows = self.start_flows_to(node, [dst], interval)?;
+        Ok(flows.remove(0))
+    }
+
+    fn start_flows_to(
+        &self,
+        node: Node,
+        dsts: impl IntoIterator<Item = SocketAddr>,
+        interval: Duration,
+    ) -> Result<Vec<Flow>> {
         let mut children = dsts
             .into_iter()
             .map(|dst| {
-                let dst = SocketAddr::new(dst, plan::TCP_PORT);
                 let mut c = self.ns(node).command(self.agent_bin());
                 c.args(["agent", "flow", "--interval-ms", &interval.as_millis().to_string()])
                     .arg(dst.to_string())

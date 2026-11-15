@@ -31,8 +31,10 @@
 # --vm and --host go to tests/vm/run-suite.sh (--bindir DIR runs binaries
 # built elsewhere).
 # release: the static release build of TARGET (PLAT-3), its checks, the
-# Debian package with lintian, and on amd64 the package's lifecycle; the
-# binary and the package are left in OUTDIR (default target/dist).
+# Debian package with lintian, and on amd64 the package's lifecycle, its
+# upgrade cases under traffic included (the namespace suite built for
+# them); the binary and the package are left in OUTDIR (default
+# target/dist).
 # vm-level: the vm test level (§14.1 item 3) on the machines of
 # POLYWAN_VM_CONFIG, its build included (tests/vm/run-vm.sh): before every
 # release, part of no other job.
@@ -199,10 +201,15 @@ case $job in
       # Install, upgrade, removal and purge (DIST-1); the daemon runs in a
       # network namespace of its own.
       # The earlier release of the upgrade cases: the same build packaged
-      # with a lower version, never published (outside OUTDIR).
+      # with a lower version, never published (outside OUTDIR). The
+      # namespace suite's build gives the upgrade cases under traffic
+      # (pkg.rs) and the daemon with the test hooks (a cleanup failing
+      # midway).
       step "package lifecycle"
       POLYWAN_PACKAGE_VERSION=0.0.1 packaging/deb/build.sh "$arch" "$bin" "$tmp/earlier"
-      $sudo tests/package/lifecycle.sh "$out/deb-$arch"/*.deb "$tmp/earlier"/*.deb
+      suite=$(tests/vm/run-suite.sh --build-only | tail -n 1)
+      $sudo tests/package/lifecycle.sh --hooks "$suite/polywan" --suite "$suite" \
+        "$out/deb-$arch"/*.deb "$tmp/earlier"/*.deb
     fi
     ;;
 

@@ -226,6 +226,9 @@ pub struct Polywan {
     /// The main processes of this run's earlier starts, for
     /// [`Polywan::exit_report`].
     started: Vec<u32>,
+    /// A view on the installed package's daemon ([`Topology::installed_polywan`]):
+    /// its files are the package's, never written or removed here.
+    installed: bool,
 }
 
 impl Topology {
@@ -262,9 +265,37 @@ impl Topology {
             unit: crate::unit::shipped_unit(),
             unit_options: Default::default(),
             started: Vec::new(),
+            installed: false,
         };
         f.write_config(config)?;
         Ok(f)
+    }
+
+    /// A view on the daemon of the installed package that
+    /// [`crate::installed::InstalledService`] drives in this run's router
+    /// namespace: the package's default paths (configuration, state
+    /// directory, lock, sockets), the installed CLI, the run's
+    /// `daemon.log`. It neither starts, stops nor configures the daemon
+    /// and removes nothing when dropped; [`Polywan::mark_log`] marks each
+    /// start in the log.
+    pub fn installed_polywan(&self) -> Result<Polywan> {
+        let log = self.dir().join("daemon.log");
+        Ok(Polywan {
+            daemon: None,
+            log_start: fs::metadata(&log).map(|m| m.len() as usize).unwrap_or(0),
+            dir: PathBuf::from("/run/polywan"),
+            state: PathBuf::from("/var/lib/polywan"),
+            config: PathBuf::from(crate::installed::CONFIG),
+            lock: PathBuf::from("/run/polywan/lock"),
+            log,
+            bin: PathBuf::from(crate::installed::BINARY),
+            router_ns: self.router().name().to_owned(),
+            env: Vec::new(),
+            unit: None,
+            unit_options: Default::default(),
+            started: Vec::new(),
+            installed: true,
+        })
     }
 }
 
@@ -274,6 +305,10 @@ impl Polywan {
     /// (`/run/polywan`, group `polywan`) unless the configuration has its own
     /// `[api]` table: parallel runs must not share sockets.
     pub fn write_config(&self, config: &str) -> Result<()> {
+        anyhow::ensure!(
+            !self.installed,
+            "the installed daemon's configuration is written by InstalledService::write_config"
+        );
         // The run's state directory, a top-level key: before any table.
         let mut text = format!("state_dir = \"{}\"\n{config}", self.state.display());
         if !text.contains("\n[api]") {
@@ -310,6 +345,7 @@ impl Polywan {
 
     /// Starts `run --config` with more `run` options (`--reset-state`).
     pub fn start_with(&mut self, t: &Topology, options: &[&str]) -> Result<()> {
+        anyhow::ensure!(!self.installed, "the installed daemon is started by InstalledService");
         let config = self.config.display().to_string();
         let mut run = vec!["run", "--config", &config];
         run.extend_from_slice(options);
@@ -744,6 +780,12 @@ impl Polywan {
         )
     }
 
+    /// The log from now on: the installed daemon's next start
+    /// ([`Topology::installed_polywan`]), which this view does not make.
+    pub fn mark_log(&mut self) {
+        self.log_start = fs::metadata(&self.log).map(|m| m.len() as usize).unwrap_or(0);
+    }
+
     /// The log of the daemon since its last start.
     pub fn log(&self) -> String {
         let all = fs::read(&self.log).unwrap_or_default();
@@ -877,7 +919,9 @@ impl Polywan {
 impl Drop for Polywan {
     fn drop(&mut self) {
         drop(self.daemon.take());
-        let _ = fs::remove_dir_all(&self.dir);
+        if !self.installed {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
     }
 }
 

@@ -157,17 +157,7 @@ impl Topology {
         );
         let _ = writeln!(s, "NetworkNamespacePath=/run/netns/{}", self.router().name());
         let _ = writeln!(s, "BindReadOnlyPaths={}:{}", plain(binary)?, plain(bound)?);
-        // What `ip netns exec` mounts over /etc (an entry with a target).
-        let etc = self.netns_etc(crate::plan::Node::Router);
-        if let Ok(entries) = fs::read_dir(&etc) {
-            let _ = writeln!(s, "# The router's /etc entries, as `ip netns exec` mounts them.");
-            for e in entries.flatten() {
-                let target = Path::new("/etc").join(e.file_name());
-                if target.exists() {
-                    let _ = writeln!(s, "BindReadOnlyPaths={}:{}", plain(&e.path())?, plain(&target)?);
-                }
-            }
-        }
+        s += &self.router_etc_binds()?;
         if !env.is_empty() {
             let _ = writeln!(s, "# Test hooks.");
             for (k, v) in env {
@@ -184,6 +174,26 @@ impl Topology {
         }
         if !options.extra.is_empty() {
             let _ = writeln!(s, "# The scenario's settings.\n{}", options.extra.trim_end());
+        }
+        Ok(s)
+    }
+}
+
+impl Topology {
+    /// The `BindReadOnlyPaths=` lines that give a unit in the router
+    /// namespace what `ip netns exec` mounts over `/etc` (an entry with a
+    /// target), with their comment; empty without entries.
+    pub(crate) fn router_etc_binds(&self) -> Result<String> {
+        let mut s = String::new();
+        let etc = self.netns_etc(crate::plan::Node::Router);
+        if let Ok(entries) = fs::read_dir(&etc) {
+            let _ = writeln!(s, "# The router's /etc entries, as `ip netns exec` mounts them.");
+            for e in entries.flatten() {
+                let target = Path::new("/etc").join(e.file_name());
+                if target.exists() {
+                    let _ = writeln!(s, "BindReadOnlyPaths={}:{}", plain(&e.path())?, plain(&target)?);
+                }
+            }
         }
         Ok(s)
     }
@@ -348,7 +358,7 @@ pub(crate) fn quote(word: &str) -> String {
 
 /// A path for settings that take it literally (`StandardOutput=`, and
 /// `BindReadOnlyPaths=`, which fails with a quoted path on systemd 257).
-fn plain(path: &Path) -> Result<String> {
+pub(crate) fn plain(path: &Path) -> Result<String> {
     let s = path.display().to_string();
     anyhow::ensure!(
         !s.contains(|c: char| c.is_whitespace() || matches!(c, ':' | '%' | '"' | '\\' | '\'')),

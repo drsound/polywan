@@ -11,8 +11,10 @@
 # (packaging/deb/build.sh), the .rpm (packaging/rpm/build.sh) and the AUR
 # package's directory (packaging/aur/build.sh, built by makepkg in the
 # guest), and for the package lifecycle's case their earlier release (a
-# lower version), the daemon with the test hooks and
-# tests/package/lifecycle.sh, in DIR/packages; the static testbed binary,
+# lower version), the daemon with the test hooks,
+# tests/package/lifecycle.sh and its upgrade cases under traffic (the
+# testbed's pkg test executable, in DIR/packages/suite with the testbed
+# binary), in DIR/packages; the static testbed binary,
 # which also goes into the guests, and the cases' test executable
 # (crates/testbed/tests/vm.rs).
 # For the emulated armv7 machine, the same from the release's armv7 target
@@ -64,6 +66,12 @@ if [ -n "$build" ]; then
   cp tests/package/lifecycle.sh tests/package/pm.sh "$bindir/packages/lifecycle/"
   cargo build --target $target -p testbed --bin polywan-testbed
   cp "$target_dir/$target/debug/polywan-testbed" "$bindir/"
+  mkdir -p "$bindir/packages/suite"
+  cp "$target_dir/$target/debug/polywan-testbed" "$bindir/packages/suite/"
+  cargo test --target $target -p testbed --test pkg --no-run --message-format=json \
+    | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true) | .executable' \
+    | while read -r exe; do cp "$exe" "$bindir/packages/suite/pkg"; done
+  [ -x "$bindir/packages/suite/pkg" ] || { echo "the pkg test executable was not built" >&2; exit 1; }
   arm=armv7-unknown-linux-musleabihf
   mkdir -p "$bindir/armv7"
   cargo build --release --locked --target $arm -p polywan --config "target.$arm.linker=\"rust-lld\""

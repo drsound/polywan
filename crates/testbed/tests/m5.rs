@@ -4092,10 +4092,11 @@ fn as97_discovery_and_broadcasts_with_the_key_on_and_off() -> Result<()> {
     Ok(())
 }
 
-/// AS-97 (namespace part), a long session to the local network's host
-/// across a restart and an upgrade (a stop and a start of the daemon) with
-/// `"keep"`: the filter and the exception stay, the session survives
-/// (FR-KS-7, FR-KS-12).
+/// AS-97 (namespace part), a long-lived TCP connection to port 445 of the
+/// local network's host (the transport of an SMB session) across a restart
+/// and an upgrade (a stop and a start of the daemon; the package's own
+/// upgrade is pkg.rs's) with `"keep"`: the filter and the exception stay,
+/// the connection survives (FR-KS-7, FR-KS-12).
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as97_a_local_session_survives_restarts_with_keep() -> Result<()> {
@@ -4114,7 +4115,8 @@ fn as97_a_local_session_survives_restarts_with_keep() -> Result<()> {
     f.wait_status(&t, "the local network", Duration::from_secs(5), |s| {
         lists(&local_of(s, "a", fam)["allowed"]["entries"], "10.71.0.0/24", None)
     })?;
-    let session = t.start_flow(Node::Router, "10.71.0.1".parse()?, Duration::from_millis(100))?;
+    let dst = std::net::SocketAddr::new("10.71.0.1".parse()?, testbed::plan::TCP_PORT_SMB);
+    let session = t.start_flow_to(Node::Router, dst, Duration::from_millis(100))?;
     for _ in ["restart", "upgrade"] {
         let status = f.stop()?;
         assert!(status.success(), "{status}");

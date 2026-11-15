@@ -498,6 +498,17 @@ impl Clock {
     /// (`boot_id` the boot's identifier; a record of another boot, or one
     /// that cannot be read, is ignored), kept there from now on.
     pub fn load(runtime_dir: &Path, boot_id: &str) -> Clock {
+        Clock::read(runtime_dir, boot_id, false)
+    }
+
+    /// [`Clock::load`] for the daemon's start, which reports a record of
+    /// another format as discarded with one log line naming it (IMPL-5);
+    /// the other readers (the first pass's, `check-config`'s) stay quiet.
+    pub fn load_at_start(runtime_dir: &Path, boot_id: &str) -> Clock {
+        Clock::read(runtime_dir, boot_id, true)
+    }
+
+    fn read(runtime_dir: &Path, boot_id: &str, report: bool) -> Clock {
         let path = runtime_dir.join(CLOCK_RECORD);
         let mut clock = Clock {
             record: Some((path.clone(), boot_id.to_owned())),
@@ -509,6 +520,15 @@ impl Clock {
                 clock.max = r.max;
             }
             Ok(_) => {}
+            Err(e)
+                if report
+                    && matches!(
+                        e.problem,
+                        crate::state::Problem::Format(_) | crate::state::Problem::Foreign(_)
+                    ) =>
+            {
+                tracing::info!("clock record discarded: {e}")
+            }
             Err(e) => tracing::debug!("{e}"),
         }
         clock
