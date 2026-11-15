@@ -145,6 +145,16 @@ pub struct ForgetAnswer {
     pub sockets_left: Option<bool>,
 }
 
+impl ForgetAnswer {
+    /// The group's number this forget released, whose sockets FR-MARK-4
+    /// looks for; `None` for any other kind or result.
+    pub fn released_group(&self) -> Option<crate::model::Number> {
+        (self.kind == crate::config::BindingKind::Group && self.result == ForgetResult::Released)
+            .then(|| u8::try_from(self.number).ok().and_then(crate::model::Number::new))
+            .flatten()
+    }
+}
+
 /// The answer of `reset-udp-flows` (FR-UDP-6, FR-API-3): the counts over
 /// every uplink, and each uplink's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

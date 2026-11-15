@@ -179,7 +179,7 @@ pub async fn run(socket: &Path, json: bool) -> Result<()> {
         correlate(&mut l, &s);
     }
     if json {
-        crate::say!("{}", String::from_utf8_lossy(&crate::doc::Document::to_json(&l)));
+        crate::doc::Document::print(&l);
     } else {
         crate::say!("{}", text(&l));
     }

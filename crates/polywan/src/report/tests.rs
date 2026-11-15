@@ -55,6 +55,38 @@ fn control_characters_are_written_out() {
 
 const CONFIG: &str = "# office router, ops@example.org\n[[uplink]]\nname = \"fiber\"\ninterface = \"eth0\"\n[uplink.ipv4]\ngateway = \"8.8.8.1\"\n\n[notify.email]\nto = [\"ops@example.org\"]\n\n[[notify.hook]]\ncommand = [\"/usr/local/bin/hook\", \"s3cr3t-T0ken\"]\n";
 
+/// The server names are read from the texts the producers write: a
+/// change of wording there must fail here, not silently stop the
+/// redaction (FR-API-9 (d)).
+#[test]
+fn server_names_are_found_in_the_producers_texts() {
+    let named = crate::endpoints::Named {
+        overlay: "wg0".into(),
+        host: "vpn.example.org".into(),
+        file: "/etc/wireguard/wg0.conf".into(),
+    };
+    let (summary, detail) = crate::endpoints::texts(&named);
+    let state = crate::tailscale::State {
+        backend: "Starting".into(),
+        health: Vec::new(),
+        control: Some(("hs.example.net".into(), 8080)),
+    };
+    let evidence = crate::tailscale::Evidence {
+        rejected: 1,
+        ..crate::tailscale::Evidence::default()
+    };
+    let (_, control) = crate::tailscale::texts("tailscale0", &state, std::time::Duration::from_secs(90), &evidence);
+    for (text, name) in [
+        (&summary, "vpn.example.org"),
+        (&detail, "vpn.example.org"),
+        (&control, "hs.example.net"),
+    ] {
+        let mut found = Vec::new();
+        collect::names_in_texts(text, &mut found);
+        assert!(found.iter().any(|n| n == name), "{name} not found in {text}");
+    }
+}
+
 fn collected() -> Collected {
     let capture = Capture {
         bytes: CONFIG.as_bytes().to_vec(),

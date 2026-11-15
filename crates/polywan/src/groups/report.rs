@@ -21,15 +21,6 @@ use super::runtime::{
     Snapshot, WatchLimit,
 };
 
-/// The degradation reasons the groups' findings can raise.
-pub const DEGRADING: [Code; 5] = [
-    Code::ConfigInvalid,
-    Code::GroupsUnavailable,
-    Code::GroupConflict,
-    Code::ServiceUnattached,
-    Code::HandshakeMismatch,
-];
-
 /// The status section.
 pub fn status(s: &Snapshot) -> GroupsStatus {
     let availability = match &s.tested {
@@ -692,7 +683,6 @@ mod tests {
         let v = serde_json::to_value(&f[0]).unwrap();
         assert_eq!(v["object"]["kind"], "group");
         assert_eq!(v["feature"], "groups");
-        assert!(DEGRADING.contains(&Code::ConfigInvalid));
     }
 
     #[test]
@@ -806,7 +796,7 @@ mod tests {
                 .unwrap()
                 .contains("--pid PID (a process of the scope)")
         );
-        assert!(f.iter().all(|x| !DEGRADING.contains(&x.code())), "none degrades");
+        assert!(f.iter().all(|x| x.severity() != Severity::Degraded), "none degrades");
 
         let st = serde_json::to_value(status(&s)).unwrap();
         assert_eq!(st["launches_not_followed"]["entries"][0]["reason"], "group_conflict");

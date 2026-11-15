@@ -105,7 +105,7 @@ pub async fn check_config(path: &Path, offline: bool, json: bool, lock: &Path) -
     let accepted = !diagnostics.iter().any(Diagnostic::is_error);
     if json {
         let answer = check_answer(path, digest, &diagnostics);
-        crate::say!("{}", String::from_utf8_lossy(&answer.to_json()));
+        answer.print();
     } else {
         print_grouped(&diagnostics);
         crate::say!("{}: {}", path.display(), if accepted { "valid" } else { "invalid" });
@@ -341,18 +341,6 @@ pub(crate) async fn get(socket: &Path, path: &str, timeout: Duration) -> Result<
     Ok(v)
 }
 
-/// `POST` on the control socket: the status and the JSON body (`null` if
-/// the body is not JSON).
-pub(crate) async fn post(
-    socket: &Path,
-    path: &str,
-    body: Option<String>,
-    timeout: Duration,
-) -> Result<(StatusCode, Value), client::Error> {
-    let (status, body) = client::request(socket, Method::POST, path, body, timeout).await?;
-    Ok((status, serde_json::from_slice(&body).unwrap_or_default()))
-}
-
 /// A response of the API as received (§9, FR-API-3).
 pub(crate) struct Response {
     pub status: StatusCode,
@@ -504,10 +492,7 @@ pub async fn events(socket: &Path, follow: bool, json: bool) -> Result<()> {
         let notice = |notice: NoticeKind, text: &str| {
             if json {
                 let instance = page.instance.clone();
-                crate::say!(
-                    "{}",
-                    String::from_utf8_lossy(&FollowNotice { notice, instance }.to_json())
-                );
+                FollowNotice { notice, instance }.print();
             } else {
                 crate::say!("({text})");
             }
@@ -687,7 +672,7 @@ fn print_unknown_reload() {
         findings: Vec::new(),
         generation: None,
     };
-    crate::say!("{}", String::from_utf8_lossy(&unknown.to_json()));
+    unknown.print();
 }
 
 /// `reload` (FR-API-3, FR-CFG-8, FR-CFG-9): the findings, or the applied
@@ -849,7 +834,7 @@ pub async fn forget(
         {
             let answer = forget_offline(config, kind, name, lock).await?;
             if json {
-                crate::say!("{}", String::from_utf8_lossy(&answer.to_json()));
+                answer.print();
             }
             serde_json::to_value(answer)?
         }
@@ -922,11 +907,7 @@ async fn forget_offline(
         }
     }
     // FR-MARK-4: a released group's sockets.
-    if let (crate::config::BindingKind::Group, crate::doc::ForgetResult::Released, Some(n)) = (
-        kind,
-        answer.result,
-        u8::try_from(answer.number).ok().and_then(crate::model::Number::new),
-    ) {
+    if let Some(n) = answer.released_group() {
         answer.sockets_left =
             crate::sockets::carrying(cfg.routing.fwmark_mask, crate::model::FieldValue::group(n)).await;
     }

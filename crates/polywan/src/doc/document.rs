@@ -21,6 +21,11 @@ pub trait Document: Serialize + sealed::Sealed {
     fn to_json(&self) -> Vec<u8> {
         serde_json::to_vec(self).unwrap_or_else(|_| br#"{"error":{"code":"internal","message":"internal"}}"#.to_vec())
     }
+
+    /// The serialised document on standard output, one line (`--json`).
+    fn print(&self) {
+        crate::say!("{}", String::from_utf8_lossy(&self.to_json()));
+    }
 }
 
 macro_rules! documents {

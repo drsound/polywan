@@ -24,7 +24,7 @@ fn table(t: u32) -> String {
 /// with the family in front.
 pub fn rule(m: &RuleMessage) -> String {
     let h = &m.header;
-    let family = msg::family(h.family).map_or("?", |f| if f == Family::V4 { "ipv4" } else { "ipv6" });
+    let family = msg::family(h.family).map_or("?", Family::key);
     let (mut prio, mut src, mut dst, mut tbl) = (0u32, None, None, u32::from(h.table));
     let mut rest = String::new();
     let (mut mark, mut mask, mut goto, mut spl, mut proto) = (None, None, None, None, None);
@@ -124,7 +124,7 @@ pub fn rule(m: &RuleMessage) -> String {
 
 /// A route as `ip route` prints it, with its table and family.
 pub fn route(r: &ObservedRoute, names: &BTreeMap<u32, String>) -> String {
-    let family = if r.family == Family::V4 { "ipv4" } else { "ipv6" };
+    let family = r.family.key();
     let dev = |i: u32| names.get(&i).cloned().unwrap_or_else(|| format!("if{i}"));
     let mut s = format!("{family} ");
     match r.kind {

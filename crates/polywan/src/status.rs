@@ -45,8 +45,8 @@ pub mod bound {
 }
 
 /// A free text of the status (a control group, a scope): printable, and
-/// cut with an indication beyond [`bound::TEXT`] bytes.
-pub fn text(s: &str) -> Bounded<{ bound::TEXT }> {
+/// cut with an indication beyond `N` bytes ([`bound::TEXT`] for most).
+pub fn text<const N: usize>(s: &str) -> Bounded<N> {
     Bounded::new(crate::doc::printable(s, usize::MAX))
 }
 
@@ -260,28 +260,24 @@ pub fn features(findings: &[Finding], off: impl Fn(crate::doc::Feature) -> bool)
             since: reducing.iter().map(|f| f.since()).min().map(str::to_owned),
         }
     };
+    let states = F::ALL.map(state);
+    let reduced = F::ALL
+        .into_iter()
+        .zip(&states)
+        .filter_map(|(f, s)| (s.state == FeatureState::Reduced).then_some(f))
+        .collect();
+    let [offload, udp_recovery, kill_switch, overlays, groups, notifications] = states;
     let mut out = Features {
-        offload: state(F::Offload),
-        udp_recovery: state(F::UdpRecovery),
-        kill_switch: state(F::KillSwitch),
-        overlays: state(F::Overlays),
-        groups: state(F::Groups),
-        notifications: state(F::Notifications),
-        reduced: Vec::new(),
+        offload,
+        udp_recovery,
+        kill_switch,
+        overlays,
+        groups,
+        notifications,
+        reduced,
         counts: BTreeMap::new(),
         by_severity: BTreeMap::new(),
     };
-    out.reduced = [
-        (F::Offload, &out.offload),
-        (F::UdpRecovery, &out.udp_recovery),
-        (F::KillSwitch, &out.kill_switch),
-        (F::Overlays, &out.overlays),
-        (F::Groups, &out.groups),
-        (F::Notifications, &out.notifications),
-    ]
-    .into_iter()
-    .filter_map(|(f, s)| (s.state == FeatureState::Reduced).then_some(f))
-    .collect();
     for f in findings {
         *out.counts.entry(f.code()).or_default() += 1;
         *out.by_severity.entry((f.code(), f.severity())).or_default() += 1;
@@ -289,12 +285,9 @@ pub fn features(findings: &[Finding], off: impl Fn(crate::doc::Feature) -> bool)
     out
 }
 
-/// At most this many groups of ended degraded findings are kept.
-pub const INCIDENTS_KEPT: usize = bound::INCIDENTS;
-
 /// FR-API-6's `findings`: the active findings, degraded ones first
 /// (FR-API-6's order), and the incidents.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct FindingsSection {
     #[serde(flatten)]
@@ -302,34 +295,16 @@ pub struct FindingsSection {
     pub incidents: Incidents,
 }
 
-impl Default for FindingsSection {
-    fn default() -> FindingsSection {
-        FindingsSection {
-            active: std::iter::empty().collect(),
-            incidents: Incidents::default(),
-        }
-    }
-}
-
 /// FR-API-7's incidents: the ended degraded findings grouped by code and
 /// object, the most recently ended first (`omitted`: the groups evicted
 /// beyond the bound), and per code the appearances of degraded
 /// findings since the daemon started, which no eviction lowers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Incidents {
     #[serde(flatten)]
-    pub ended: BoundedList<Incident, INCIDENTS_KEPT>,
+    pub ended: BoundedList<Incident, { bound::INCIDENTS }>,
     pub appearances: BTreeMap<crate::doc::Code, u64>,
-}
-
-impl Default for Incidents {
-    fn default() -> Incidents {
-        Incidents {
-            ended: std::iter::empty().collect(),
-            appearances: BTreeMap::new(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -400,7 +375,7 @@ impl IncidentLog {
             group.last = now.to_owned();
             group.count += 1;
             self.ended.push_front(group);
-            if self.ended.len() > INCIDENTS_KEPT {
+            if self.ended.len() > bound::INCIDENTS {
                 self.ended.pop_back();
                 self.evicted += 1;
             }
@@ -1586,8 +1561,8 @@ mod tests {
             log.observe(&[], "t8");
         }
         let p = log.published();
-        assert_eq!(p.ended.entries().len(), INCIDENTS_KEPT);
-        assert_eq!(p.ended.omitted(), 42 - INCIDENTS_KEPT);
+        assert_eq!(p.ended.entries().len(), bound::INCIDENTS);
+        assert_eq!(p.ended.omitted(), 42 - bound::INCIDENTS);
         assert_eq!(p.appearances[&Code::ForeignRuleAfterGuard], 40);
         assert_eq!(p.appearances[&Code::PolicyTransition], 2);
         // Warnings are no incidents.

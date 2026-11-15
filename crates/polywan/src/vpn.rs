@@ -17,7 +17,7 @@ use crate::config::Resolved;
 use crate::detect::Detection;
 use crate::doc::event::VpnDefaultChange;
 use crate::doc::{Code, Object, ObjectKind, VpnDefaultState};
-use crate::events::{EventBody, FindingChange, NewEvent};
+use crate::events::{EventBody, NewEvent};
 use crate::identify::Identification;
 use crate::model::Family;
 use crate::netlink::msg::{ObservedLink, ObservedRoute, TABLE_MAIN};
@@ -571,10 +571,13 @@ impl Tracker {
             // each by its code and object (one `vpn_default_not_chosen` per
             // route), with its substance: a material change (a tie that
             // becomes a multipath route) is reported, also under one code.
-            let findings = |ds: &[Detection]| -> BTreeMap<(Code, Object), (String, String)> {
+            let findings = |ds: &[Detection]| -> crate::events::Substances {
                 ds.iter()
                     .filter(|d| d.code.meta().lifecycle == Some(crate::doc::EventType::VpnDefaultChanged))
-                    .map(|d| ((d.code, d.object.clone()), (d.summary.clone(), d.detail.clone())))
+                    .filter_map(|d| {
+                        let severity = *d.code.meta().runtime.first()?;
+                        Some(((d.code, d.object.clone()), (severity, d.substance())))
+                    })
                     .collect()
             };
             let before = old.map(|o| findings(&o.detections)).unwrap_or_default();
@@ -592,18 +595,7 @@ impl Tracker {
                     event_message(f, &o.published),
                 )
                 .object(Object::family(f));
-                let keys: BTreeSet<&(Code, Object)> = before.keys().chain(active.keys()).collect();
-                for k in keys {
-                    if before.get(k) != active.get(k) {
-                        let severity = k.0.meta().runtime.first().copied();
-                        e.findings.push(FindingChange {
-                            code: k.0,
-                            object: k.1.clone(),
-                            old: severity.filter(|_| before.contains_key(k)),
-                            new: severity.filter(|_| active.contains_key(k)),
-                        });
-                    }
-                }
+                e.findings = crate::events::finding_changes(&before, &active);
                 events.push(e);
             }
             last.insert(f, o);

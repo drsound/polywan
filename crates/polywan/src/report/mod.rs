@@ -444,11 +444,7 @@ impl Section<'_> {
     fn line(&mut self, text: &str) -> bool {
         let mut line = shown(&self.r.text(text));
         if line.len() > LINE {
-            let mut end = LINE;
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
-            line.truncate(end);
+            line.truncate(crate::doc::text::boundary(&line, LINE));
             line.push_str(" (cut)");
         }
         if line.len() + 1 > self.room() {
@@ -544,8 +540,8 @@ impl Section<'_> {
     }
 }
 
-/// Control characters written out, so that every record stays one line
-/// and nothing in it can rewrite the terminal.
+/// Control and invisible characters written out, so that every record
+/// stays one line and nothing in it can rewrite or hide text.
 fn shown(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -553,9 +549,7 @@ fn shown(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push('\t'),
-            c if c.is_control()
-                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}') =>
-            {
+            c if c.is_control() || crate::doc::invisible(c) => {
                 let _ = write!(out, "\\u{{{:x}}}", c as u32);
             }
             c => out.push(c),

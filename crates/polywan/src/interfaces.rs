@@ -294,7 +294,7 @@ pub async fn run(config: &Path, json: bool) -> Result<()> {
     };
     let l = listing(cfg.as_ref(), state).await?;
     if json {
-        crate::say!("{}", String::from_utf8_lossy(&crate::doc::Document::to_json(&l)));
+        crate::doc::Document::print(&l);
     } else {
         crate::cli::write_stdout(format_args!("{}", text(&l)), false);
     }
@@ -314,18 +314,10 @@ pub async fn listing_bounded(
 ) -> (Listing, Vec<String>) {
     use netlink_packet_route::RouteNetlinkMessage;
     use std::ops::ControlFlow;
-    let scope = crate::system::Scope {
-        all_main: true,
-        ..crate::system::Scope::default()
-    };
+    let scope = scope();
     let mut sys = crate::system::System::default();
     let mut notes = Vec::new();
-    let mut filters = vec![("interfaces".to_owned(), msg::link_dump())];
-    for f in Family::ALL {
-        filters.push((format!("{f} addresses"), msg::address_dump(f)));
-        filters.push((format!("{f} routes"), msg::route_dump(f, Some(msg::TABLE_MAIN))));
-    }
-    for (what, filter) in filters {
+    for (what, filter) in dumps() {
         let (mut n, mut over) = (0usize, false);
         let dump = crate::netlink::dump_each(crate::netlink::Message::Route(filter), deadline, |m| {
             n += 1;
@@ -345,50 +337,24 @@ pub async fn listing_bounded(
             ControlFlow::Continue(())
         });
         let result = tokio::time::timeout(deadline, dump).await;
-        match result {
-            Ok(Ok(_)) if over => notes.push(format!("more {what} omitted, count unknown (at most {max})")),
-            Ok(Ok(true)) => notes.push(format!("the {what} changed while they were read")),
-            Ok(Ok(false)) => {}
-            Ok(Err(e)) => notes.push(format!("the {what} could not be read entirely ({e})")),
-            Err(_) => notes.push(format!(
-                "more {what} omitted, count unknown (no answer within {} s)",
-                deadline.as_secs()
-            )),
-        }
+        notes.extend(crate::report::collect::stopped(
+            result,
+            over,
+            &what,
+            &format!("at most {max}"),
+            deadline,
+        ));
     }
-    let seen = Observed {
-        links: &sys.links,
-        addresses: sys.addresses.values().collect(),
-        routes: sys.routes.values().collect(),
-    };
-    let wifi = |name: &str| {
-        let d = Path::new("/sys/class/net").join(name);
-        d.join("wireless").exists() || d.join("phy80211").exists()
-    };
-    (
-        Listing {
-            interfaces: list(&seen, wifi, cfg),
-            config: state,
-        },
-        notes,
-    )
+    (assemble(&sys, cfg, state), notes)
 }
 
 /// The listing, with the roles of `cfg` when given (`state` says whether
 /// it was read, or why not).
 pub async fn listing(cfg: Option<&Config>, state: ConfigRead) -> Result<Listing> {
     let client = crate::netlink::Client::new().context("netlink socket")?;
-    let scope = crate::system::Scope {
-        all_main: true,
-        ..crate::system::Scope::default()
-    };
+    let scope = scope();
     let mut sys = crate::system::System::default();
-    let mut filters = vec![msg::link_dump()];
-    for f in Family::ALL {
-        filters.push(msg::address_dump(f));
-        filters.push(msg::route_dump(f, Some(msg::TABLE_MAIN)));
-    }
-    for filter in filters {
+    for (_, filter) in dumps() {
         let d = crate::observer::dump(&client, filter)
             .await
             .map_err(|e| anyhow::anyhow!("netlink dump: {e}"))?;
@@ -396,6 +362,30 @@ pub async fn listing(cfg: Option<&Config>, state: ConfigRead) -> Result<Listing>
             sys.apply_message(&scope, m);
         }
     }
+    Ok(assemble(&sys, cfg, state))
+}
+
+/// What the listing reads: every main-table route (only the default
+/// routes are shown).
+fn scope() -> crate::system::Scope {
+    crate::system::Scope {
+        all_main: true,
+        ..crate::system::Scope::default()
+    }
+}
+
+/// The listing's dumps, each with what it reads in words.
+fn dumps() -> Vec<(String, netlink_packet_route::RouteNetlinkMessage)> {
+    let mut filters = vec![("interfaces".to_owned(), msg::link_dump())];
+    for f in Family::ALL {
+        filters.push((format!("{f} addresses"), msg::address_dump(f)));
+        filters.push((format!("{f} routes"), msg::route_dump(f, Some(msg::TABLE_MAIN))));
+    }
+    filters
+}
+
+/// The listing of what the dumps gave.
+fn assemble(sys: &crate::system::System, cfg: Option<&Config>, state: ConfigRead) -> Listing {
     let seen = Observed {
         links: &sys.links,
         addresses: sys.addresses.values().collect(),
@@ -405,10 +395,10 @@ pub async fn listing(cfg: Option<&Config>, state: ConfigRead) -> Result<Listing>
         let d = Path::new("/sys/class/net").join(name);
         d.join("wireless").exists() || d.join("phy80211").exists()
     };
-    Ok(Listing {
+    Listing {
         interfaces: list(&seen, wifi, cfg),
         config: state,
-    })
+    }
 }
 
 #[cfg(test)]

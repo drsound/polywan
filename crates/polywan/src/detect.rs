@@ -34,7 +34,25 @@ pub struct Detection {
     pub detail: String,
 }
 
+/// A check's diagnostic as a detection (its two texts kept).
+impl From<crate::config::Diagnostic> for Detection {
+    fn from(d: crate::config::Diagnostic) -> Detection {
+        Detection {
+            summary: d.summary().to_owned(),
+            detail: d.detail().to_owned(),
+            code: d.code,
+            object: d.object,
+        }
+    }
+}
+
 impl Detection {
+    /// Its substance, as [`Finding::substance`]'s default (FR-EV-1's
+    /// material change).
+    pub fn substance(&self) -> String {
+        format!("{}\n{}", self.summary, self.detail)
+    }
+
     /// Its runtime finding, with the one runtime severity its row gives.
     pub fn finding(&self, since: &str) -> Option<Finding> {
         let severity = *self.code.meta().runtime.first()?;

@@ -29,7 +29,7 @@ use crate::doc::{
     ObjectKind, PortalEndReason, ReloadResult, RepairedKind, SelectionReason, Severity, StartKind, StepKind,
     WriteResult,
 };
-use crate::events::{self, Bus, EventBody, FindingChange, NewEvent};
+use crate::events::{self, Bus, EventBody, NewEvent};
 use crate::external;
 use crate::forwarding;
 use crate::health::{self, Hysteresis, Machine, Reason, Round};
@@ -853,8 +853,8 @@ fn log_event(e: &NewEvent) {
     use crate::doc::EventType as T;
     let kind = e.body.type_str();
     let object = e.object.label();
+    let code = e.code.map(|c| c.as_str()).unwrap_or_default();
     let Some((old, new, changes)) = crate::damp::states(&e.body) else {
-        let code = e.code.map(|c| c.as_str()).unwrap_or_default();
         match e.body.event_type() {
             T::ApplyFailed | T::PathStateChanged => {}
             T::StatusDegraded
@@ -868,7 +868,6 @@ fn log_event(e: &NewEvent) {
         }
         return;
     };
-    let code = e.code.map(|c| c.as_str()).unwrap_or_default();
     let raised =
         e.code.is_some() && new.as_ref().and_then(|v| v.get("state")).and_then(|v| v.as_str()) == Some("active");
     let text = |v: &Option<serde_json::Value>| v.as_ref().map(ToString::to_string).unwrap_or_default();
@@ -1119,9 +1118,9 @@ struct Daemon {
     /// The incidents whose `detection_changed` the publications derive.
     detections: crate::incident::Incidents,
     /// The findings `offload_changed` last reported, by code and object,
-    /// with their severity (FR-EV-2).
-    /// With each finding's substance (FR-EV-1's material change).
-    offload_reported: BTreeMap<(Code, Object), (Severity, String)>,
+    /// with their severity (FR-EV-2) and substance (FR-EV-1's material
+    /// change).
+    offload_reported: events::Substances,
     command: Option<Active>,
     clearing: Option<Clearing>,
     /// Keys whose clear did not complete: retried at the next full
@@ -1343,7 +1342,6 @@ struct Daemon {
     conditions: Vec<Finding>,
     /// The last reload since the start (FR-API-6 `daemon`).
     last_reload: Option<status::LastReload>,
-    /// The committed reload whose application is awaited.
     /// Committed reloads awaiting their application, oldest first.
     reload_applying: Vec<ReloadApplication>,
     /// The number of the last committed reload ([`ReloadApplication::id`]).
@@ -2908,8 +2906,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     // FR-DISC-3's cold-start diagnostic, without the running daemon's
     // retained gateways (its status reports those).
     let discovered = discover::discover(cfg, &identification, &system, cfg.routing.route_protocol);
-    f.extend(checks::gateway_hidden(cfg, &identification, &system, &discovered));
-    f.extend(checks::gateway_nexthop_groups(cfg, &discovered));
+    f.extend(checks::gateway_findings(cfg, &identification, &system, &discovered));
     let ppp = ppp_once(cfg, &identification, &system, runtime_dir).await;
     let below = checks::below_configured(cfg, &identification, &ppp.inputs(&system.links, &system.bridge_vlans));
     let (found, ruleset, generation) = system_findings(&system, cfg, &identification, &below).await;
@@ -3574,8 +3571,7 @@ impl Daemon {
         }
         let (discovered, edges) = self.discover();
         // FR-DISC-3's cold-start diagnostic at startup.
-        let mut hidden = checks::gateway_hidden(&self.cfg, &self.identification, &self.system, &discovered);
-        hidden.extend(checks::gateway_nexthop_groups(&self.cfg, &discovered));
+        let hidden = checks::gateway_findings(&self.cfg, &self.identification, &self.system, &discovered);
         for w in &hidden.items {
             warn!("{} {w}", w.code.as_str());
         }
@@ -5990,11 +5986,7 @@ impl Daemon {
                 info!(kind = a.kind.word(), name = %a.name, number = a.number, result = a.result.as_str(), reason = a.reason.as_deref().unwrap_or(""), "forget");
                 // FR-MARK-4: a released group's sockets, read outside the
                 // State (INV-8) before the answer.
-                if let (config::BindingKind::Group, ForgetResult::Released, Some(n)) = (
-                    a.kind,
-                    a.result,
-                    u8::try_from(a.number).ok().and_then(crate::model::Number::new),
-                ) {
+                if let Some(n) = a.released_group() {
                     let mask = self.cfg.routing.fwmark_mask;
                     self.lanes.spawn(async move {
                         a.sockets_left = crate::sockets::carrying(mask, crate::model::FieldValue::group(n)).await;
@@ -7168,10 +7160,10 @@ impl Daemon {
     /// generation includes them, the handshakes are confirmed).
     fn check_reload_applied(&mut self) {
         let applied = self.applied_generation;
-        let (done, waiting) = std::mem::take(&mut self.reload_applying)
-            .into_iter()
-            .partition(|r| r.handshakes.is_none() && r.target.is_some_and(|t| applied >= t));
-        self.reload_applying = waiting;
+        let done: Vec<_> = self
+            .reload_applying
+            .extract_if(.., |r| r.handshakes.is_none() && r.target.is_some_and(|t| applied >= t))
+            .collect();
         for r in done {
             self.reload_applied(r, false);
         }
@@ -7469,7 +7461,7 @@ impl Daemon {
     /// their own would spend the damper's first event and delay the state
     /// change by 10 s (FR-EV-4; AS-74's suspension at startup on min).
     fn offload_findings(&mut self, findings: &[Finding]) {
-        let current: BTreeMap<(Code, Object), (Severity, String)> = findings
+        let current: events::Substances = findings
             .iter()
             .filter(|f| f.code().meta().lifecycle == Some(crate::doc::EventType::OffloadChanged))
             .map(|f| {
@@ -7499,17 +7491,7 @@ impl Daemon {
                 return;
             }
         }
-        let keys: BTreeSet<&(Code, Object)> = current.keys().chain(self.offload_reported.keys()).collect();
-        let changes: Vec<FindingChange> = keys
-            .into_iter()
-            .filter(|k| current.get(*k) != self.offload_reported.get(*k))
-            .map(|k| FindingChange {
-                code: k.0,
-                object: k.1.clone(),
-                old: self.offload_reported.get(k).map(|v| v.0),
-                new: current.get(k).map(|v| v.0),
-            })
-            .collect();
+        let changes = events::finding_changes(&self.offload_reported, &current);
         self.offload_reported = current;
         let pending = self
             .pending_events
@@ -8363,12 +8345,8 @@ impl Daemon {
             st.tailscale = Some(status::TailscaleStatus {
                 rejected: self.ks.overlay_rejections(&overlay, None).0,
                 overlay,
-                state: crate::doc::Bounded::new(crate::doc::printable(&state.backend, usize::MAX)),
-                health: state
-                    .health
-                    .iter()
-                    .map(|h| crate::doc::Bounded::new(crate::doc::printable(h, usize::MAX)))
-                    .collect(),
+                state: status::text(&state.backend),
+                health: state.health.iter().map(|h| status::text(h)).collect(),
             });
         }
         st
@@ -8590,8 +8568,7 @@ impl Daemon {
     /// input.
     fn evaluate(&mut self) -> Input {
         let (discovered, edges) = self.discover();
-        let mut found = checks::gateway_hidden(&self.cfg, &self.identification, &self.system, &discovered);
-        found.extend(checks::gateway_nexthop_groups(&self.cfg, &discovered));
+        let found = checks::gateway_findings(&self.cfg, &self.identification, &self.system, &discovered);
         let found = sip_findings(&found, &events::rfc3339(std::time::SystemTime::now()));
         self.status_dirty |= replace_findings(&mut self.gateway_findings, found);
         let mut input = Input::default();
@@ -8689,7 +8666,6 @@ impl Daemon {
                 let delay = gateway_warning();
                 if !*warned && since.elapsed() >= delay {
                     *warned = true;
-                    let u = self.cfg.uplink(key.uplink).expect("configured");
                     let delay = if delay.subsec_millis() == 0 {
                         format!("{} s", delay.as_secs())
                     } else {
@@ -8697,7 +8673,6 @@ impl Daemon {
                     };
                     // The causes come from the interface's settings, read
                     // outside the State task (IMPL-4).
-                    let _ = u;
                     let job = PersistJob::GatewayWarning {
                         path: key,
                         interface: interface.clone().unwrap_or_default(),
@@ -8834,15 +8809,8 @@ impl Daemon {
             .filter(|f| f.code() == Code::Ipv6GatewayMissing && waiting.contains(f.object()))
             .cloned()
             .collect();
-        if kept.len()
-            != self
-                .conditions
-                .iter()
-                .filter(|f| f.code() == Code::Ipv6GatewayMissing)
-                .count()
-        {
-            self.conditions_of(Code::Ipv6GatewayMissing, kept, None);
-        }
+        // Unchanged findings leave the slot as it is (`replace_findings`).
+        self.conditions_of(Code::Ipv6GatewayMissing, kept, None);
         for key in restored {
             if let Some((_, schedule)) = self.paths.get_mut(&key).and_then(|p| p.prober.as_mut()) {
                 schedule.immediate();
@@ -8919,12 +8887,7 @@ impl Daemon {
             if found.iter().any(|f| f.code == d.code && f.object == d.object) {
                 continue;
             }
-            found.push(detect::Detection {
-                summary: d.summary().to_owned(),
-                detail: d.detail().to_owned(),
-                code: d.code,
-                object: d.object,
-            });
+            found.push(d.into());
         }
         found.extend(detect::routes::observed(
             &self.cfg,
@@ -9026,12 +8989,7 @@ impl Daemon {
         )
         .items
         .into_iter()
-        .map(|d| detect::Detection {
-            summary: d.summary().to_owned(),
-            detail: d.detail().to_owned(),
-            code: d.code,
-            object: d.object,
-        })
+        .map(detect::Detection::from)
         .collect();
         for code in [Code::OffloadForeignRouting, Code::OffloadFwmarkRule] {
             self.offload_reason(code, found.iter().any(|d| d.code == code));
@@ -11835,10 +11793,10 @@ impl Daemon {
         // E1: a reload whose generation is not yet applied is partial, as
         // its answer.
         let applied = self.applied_generation;
-        let (hit, rest) = std::mem::take(&mut self.reload_applying)
-            .into_iter()
-            .partition(|r| r.target.is_none_or(|t| applied < t));
-        self.reload_applying = rest;
+        let hit: Vec<_> = self
+            .reload_applying
+            .extract_if(.., |r| r.target.is_none_or(|t| applied < t))
+            .collect();
         for mut r in hit {
             r.steps.push(ReloadStep {
                 code: Code::ApplyFailed,
@@ -12677,10 +12635,7 @@ impl Daemon {
         let new = Arc::unwrap_or_clone(config);
         // E1: an earlier reload that no pass took yet is applied with this
         // one: superseded. One whose target is set completes on its own.
-        let (superseded, kept) = std::mem::take(&mut self.reload_applying)
-            .into_iter()
-            .partition(|r| r.target.is_none());
-        self.reload_applying = kept;
+        let superseded: Vec<_> = self.reload_applying.extract_if(.., |r| r.target.is_none()).collect();
         for r in superseded {
             self.reload_applied(r, true);
         }

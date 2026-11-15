@@ -448,6 +448,26 @@ pub fn instance_id() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Findings of a state event's lifecycle (FR-EV-1), by code and object,
+/// each with its severity and substance ([`crate::doc::Finding::substance`]).
+pub type Substances = std::collections::BTreeMap<(Code, Object), (crate::doc::Severity, String)>;
+
+/// What changed between `before` and `after`: a finding that appeared,
+/// ended, or changed its severity or substance (FR-EV-1's material
+/// change), in (code, object) order.
+pub fn finding_changes(before: &Substances, after: &Substances) -> Vec<FindingChange> {
+    let keys: std::collections::BTreeSet<&(Code, Object)> = before.keys().chain(after.keys()).collect();
+    keys.into_iter()
+        .filter(|k| before.get(*k) != after.get(*k))
+        .map(|k| FindingChange {
+            code: k.0,
+            object: k.1.clone(),
+            old: before.get(k).map(|v| v.0),
+            new: after.get(k).map(|v| v.0),
+        })
+        .collect()
+}
+
 /// RFC 3339 in UTC with milliseconds (`2026-10-05T01:02:03.456Z`).
 pub fn rfc3339(t: SystemTime) -> String {
     let d = t.duration_since(UNIX_EPOCH).unwrap_or_default();

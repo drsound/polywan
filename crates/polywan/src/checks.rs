@@ -1267,6 +1267,19 @@ pub fn uid0_policies(config: &Resolved) -> Findings {
     f
 }
 
+/// The gateways' findings of the discovered paths: hidden by a VPN
+/// ([`gateway_hidden`]) and nexthop groups only ([`gateway_nexthop_groups`]).
+pub fn gateway_findings(
+    config: &Resolved,
+    identification: &Identification,
+    system: &System,
+    discovered: &BTreeMap<crate::model::PathKey, discover::Discovered>,
+) -> Findings {
+    let mut f = gateway_hidden(config, identification, system, discovered);
+    f.extend(gateway_nexthop_groups(config, discovered));
+    f
+}
+
 /// FR-DISC-3: paths whose only default routes use a nexthop group, which
 /// PolyWAN does not use (`gateway_nexthop_group`).
 pub fn gateway_nexthop_groups(

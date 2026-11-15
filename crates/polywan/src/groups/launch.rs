@@ -344,9 +344,17 @@ async fn ask(socket: &Path, group: &str) -> Result<super::handshake::Outcome, St
     let body = serde_json::json!({ "launcher": group }).to_string();
     let start = tokio::time::Instant::now();
     loop {
-        let r = crate::cli::post(socket, "/v1/launch", Some(body.clone()), REQUEST_TIMEOUT).await;
+        let r = crate::cli::call(
+            socket,
+            hyper::Method::POST,
+            "/v1/launch",
+            Some(body.clone()),
+            REQUEST_TIMEOUT,
+            false,
+        )
+        .await;
         match r {
-            Ok((status, v)) => match read(status, &v) {
+            Ok(r) => match read(r.status, &r.value) {
                 Reading::Outcome(o) => return Ok(o),
                 Reading::Busy(_) if start.elapsed() < BUSY_FOR => {
                     tokio::time::sleep(RETRY_EVERY).await;

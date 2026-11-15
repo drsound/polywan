@@ -158,10 +158,13 @@ impl<T, const N: usize> FromIterator<T> for BoundedList<T, N> {
     fn from_iter<I: IntoIterator<Item = T>>(items: I) -> BoundedList<T, N> {
         let mut items = items.into_iter();
         let entries: Vec<T> = items.by_ref().take(N).collect();
-        BoundedList {
-            entries,
-            omitted: items.count(),
-        }
+        // An exact size counts the rest without building it (a mapped
+        // list past the bound: its closure would run for each entry).
+        let omitted = match items.size_hint() {
+            (low, Some(high)) if low == high => low,
+            _ => items.count(),
+        };
+        BoundedList { entries, omitted }
     }
 }
 
@@ -249,5 +252,12 @@ mod tests {
         );
         let short: BoundedList<u32, 3> = [7].into_iter().collect();
         assert_eq!((short.entries(), short.omitted()), (&[7][..], 0));
+        // An exact-size source past the bound is counted, not built; one
+        // without an exact size is counted by iterating.
+        let built = std::cell::Cell::new(0);
+        let mapped: BoundedList<u32, 3> = (1..=100u32).inspect(|_| built.set(built.get() + 1)).collect();
+        assert_eq!((mapped.omitted(), built.get()), (97, 3));
+        let filtered: BoundedList<u32, 3> = (1..=100u32).filter(|x| x % 2 == 0).collect();
+        assert_eq!((filtered.entries(), filtered.omitted()), (&[2, 4, 6][..], 47));
     }
 }

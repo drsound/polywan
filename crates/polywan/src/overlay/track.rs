@@ -16,7 +16,7 @@ use super::{Coverage, Device, Devices, Kind, Outcome, Overlay, Refusal};
 use crate::config::Resolved;
 use crate::doc::finding::logged;
 use crate::doc::{Code, Finding, ObjectKind, Severity};
-use crate::events::{EventBody, FindingChange, NewEvent};
+use crate::events::{EventBody, NewEvent};
 use crate::model::{Family, UplinkId};
 use crate::netlink::msg::ObservedRoute;
 use crate::netlink::wireguard::{self, ReadError};
@@ -634,13 +634,19 @@ impl Tracker {
             let state = self.state_of(cfg, o, reported);
             // FR-EV-1, FR-API-7: the finding's appearance, end and material
             // change (another table or interface in the remedy) are reported.
-            let substance = |fs: &[Finding]| {
+            let substances = |fs: &[Finding]| -> crate::events::Substances {
                 fs.iter()
-                    .find(|f| f.object().name.as_str() == i)
-                    .map(|f| f.substance().into_owned())
+                    .filter(|f| f.object().name.as_str() == i)
+                    .map(|f| {
+                        (
+                            (f.code(), f.object().clone()),
+                            (f.severity(), f.substance().into_owned()),
+                        )
+                    })
+                    .collect()
             };
-            let (old_finding, new_finding) = (substance(&self.findings), substance(&findings));
-            if self.published.get(i) != Some(&state) || old_finding != new_finding {
+            let changes = crate::events::finding_changes(&substances(&self.findings), &substances(&findings));
+            if self.published.get(i) != Some(&state) || !changes.is_empty() {
                 let old = self.published.insert(i.clone(), state.clone());
                 let mut e = NewEvent::new(
                     EventBody::OverlayChanged {
@@ -650,14 +656,7 @@ impl Tracker {
                     event_message(i, &state),
                 )
                 .object(crate::doc::Object::new(ObjectKind::Overlay, i));
-                if old_finding != new_finding {
-                    e.findings.push(FindingChange {
-                        code: Code::OverlayNotDerived,
-                        object: crate::doc::Object::new(ObjectKind::Overlay, i),
-                        old: old_finding.is_some().then_some(Severity::Degraded),
-                        new: new_finding.is_some().then_some(Severity::Degraded),
-                    });
-                }
+                e.findings = changes;
                 events.push(e);
             }
         }

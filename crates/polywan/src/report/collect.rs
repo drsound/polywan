@@ -223,10 +223,15 @@ pub fn api_failure(socket: &Path, e: &client::Error) -> String {
 
 /// `GET /v1/status`, as JSON.
 pub async fn status(socket: &Path) -> Result<Value, String> {
-    let (code, body) = client::request(socket, Method::GET, "/v1/status", None, DEADLINE)
+    get(socket, "/v1/status", "the status is not JSON").await
+}
+
+/// A `GET` of `path`, as JSON (`not_json` when the body is not).
+async fn get(socket: &Path, path: &str, not_json: &str) -> Result<Value, String> {
+    let (code, body) = client::request(socket, Method::GET, path, None, DEADLINE)
         .await
         .map_err(|e| api_failure(socket, &e))?;
-    let v: Value = serde_json::from_slice(&body).map_err(|_| "the status is not JSON".to_owned())?;
+    let v: Value = serde_json::from_slice(&body).map_err(|_| not_json.to_owned())?;
     if !code.is_success() {
         return Err(format!(
             "the daemon refused the request ({code}: {})",
@@ -263,20 +268,11 @@ pub async fn events(socket: &Path) -> Result<Events, String> {
         let mut after: Option<u64> = None;
         let mut restarted = false;
         for request in 0..3 {
-            let path = match (&after, request) {
-                (Some(a), _) => format!("/v1/events?instance={}&after={a}&limit=1000", out.instance),
-                (None, _) => "/v1/events?limit=1000".to_owned(),
+            let path = match after {
+                Some(a) => format!("/v1/events?instance={}&after={a}&limit=1000", out.instance),
+                None => "/v1/events?limit=1000".to_owned(),
             };
-            let (code, body) = client::request(socket, Method::GET, &path, None, DEADLINE)
-                .await
-                .map_err(|e| api_failure(socket, &e))?;
-            let page: Value = serde_json::from_slice(&body).map_err(|_| "the events are not JSON".to_owned())?;
-            if !code.is_success() {
-                return Err(format!(
-                    "the daemon refused the request ({code}: {})",
-                    page["error"]["message"].as_str().unwrap_or("no message")
-                ));
-            }
+            let mut page = get(socket, &path, "the events are not JSON").await?;
             let instance = page["instance"].as_str().unwrap_or_default().to_owned();
             if request > 0 && (instance != out.instance || page["reset"].as_bool() == Some(true)) {
                 restarted = true;
@@ -285,7 +281,10 @@ pub async fn events(socket: &Path) -> Result<Events, String> {
             out.instance = instance;
             out.truncated |= page["truncated"].as_bool() == Some(true);
             let latest = page["latest"].as_u64().unwrap_or(0);
-            let events = page["events"].as_array().cloned().unwrap_or_default();
+            let events = match page["events"].take() {
+                Value::Array(a) => a,
+                _ => Vec::new(),
+            };
             if let Some(last) = events.last().and_then(|e| e["seq"].as_u64()) {
                 after = Some(last);
             }
@@ -365,16 +364,9 @@ pub fn names_in_texts(text: &str, out: &mut Vec<String>) {
             .then(|| s.to_owned())
     };
     let between = |text: &str, open: &str, close: &str, out: &mut Vec<String>| {
-        let mut from = 0;
-        while let Some(i) = text[from..].find(open) {
-            let s = from + i + open.len();
-            let Some(e) = text[s..].find(close).map(|k| s + k).filter(|e| e - s <= 260) else {
-                from = s;
-                continue;
-            };
-            out.extend(host(&text[s..e]));
-            from = e;
-        }
+        let mut found = Vec::new();
+        between_raw(text, open, close, 260, &mut found);
+        out.extend(found.iter().filter_map(|s| host(s.as_str())));
     };
     // endpoints::texts: "{o}'s server {h} is given by name", "the name {h}
     // cannot be resolved"; tailscale::texts: "its control server
@@ -382,7 +374,7 @@ pub fn names_in_texts(text: &str, out: &mut Vec<String>) {
     between(text, "'s server ", " is given by name", out);
     between(text, "so the name ", " cannot be resolved", out);
     let mut control = Vec::new();
-    between_raw(text, "its control server (", ")", &mut control);
+    between_raw(text, "its control server (", ")", 270, &mut control);
     for c in control {
         let h = match c.rsplit_once(':') {
             Some((h, p)) if p.bytes().all(|b| b.is_ascii_digit()) => h,
@@ -392,11 +384,12 @@ pub fn names_in_texts(text: &str, out: &mut Vec<String>) {
     }
 }
 
-fn between_raw(text: &str, open: &str, close: &str, out: &mut Vec<String>) {
+/// Every text of at most `max` bytes between `open` and `close`.
+fn between_raw(text: &str, open: &str, close: &str, max: usize, out: &mut Vec<String>) {
     let mut from = 0;
     while let Some(i) = text[from..].find(open) {
         let s = from + i + open.len();
-        match text[s..].find(close).map(|k| s + k).filter(|e| e - s <= 270) {
+        match text[s..].find(close).map(|k| s + k).filter(|e| e - s <= max) {
             Some(e) => {
                 out.push(text[s..e].to_owned());
                 from = e;
@@ -626,7 +619,13 @@ pub async fn rules_and_routes() -> (Dump, Dump) {
         });
         let result = tokio::time::timeout(DEADLINE, dump).await;
         rules.lines.append(&mut lines);
-        if let Some(why) = stopped(result, n > RULES, f, "rules") {
+        if let Some(why) = stopped(
+            result,
+            n > RULES,
+            &format!("{f} rules"),
+            &format!("at most {RULES} per family"),
+            DEADLINE,
+        ) {
             rules.stopped.get_or_insert(why);
         }
         let mut n = 0;
@@ -650,31 +649,37 @@ pub async fn rules_and_routes() -> (Dump, Dump) {
         );
         let result = tokio::time::timeout(DEADLINE, dump).await;
         routes.lines.append(&mut lines);
-        if let Some(why) = stopped(result, n > ROUTES, f, "routes") {
+        if let Some(why) = stopped(
+            result,
+            n > ROUTES,
+            &format!("{f} routes"),
+            &format!("at most {ROUTES} per family"),
+            DEADLINE,
+        ) {
             routes.stopped.get_or_insert(why);
         }
     }
     (rules, routes)
 }
 
-/// Why a dump stopped early, if it did.
-fn stopped(
+/// Why a bounded dump of `what` stopped early, if it did: past its bound
+/// (`limit` says it, "at most N"), the deadline, an error, a change while
+/// read.
+pub(crate) fn stopped(
     result: Result<Result<bool, crate::netlink::KernelError>, tokio::time::error::Elapsed>,
-    bound: bool,
-    f: Family,
+    over: bool,
     what: &str,
+    limit: &str,
+    deadline: std::time::Duration,
 ) -> Option<String> {
-    let max = if what == "rules" { RULES } else { ROUTES };
     match result {
-        _ if bound => Some(format!(
-            "more {f} {what} omitted, count unknown (at most {max} per family)"
-        )),
+        _ if over => Some(format!("more {what} omitted, count unknown ({limit})")),
         Err(_) => Some(format!(
-            "more {f} {what} omitted, count unknown (no answer within {} s)",
-            DEADLINE.as_secs()
+            "more {what} omitted, count unknown (no answer within {} s)",
+            deadline.as_secs()
         )),
-        Ok(Err(e)) => Some(format!("the {f} {what} could not be read entirely ({e})")),
-        Ok(Ok(true)) => Some(format!("the {f} {what} changed while they were read")),
+        Ok(Err(e)) => Some(format!("the {what} could not be read entirely ({e})")),
+        Ok(Ok(true)) => Some(format!("the {what} changed while they were read")),
         Ok(Ok(false)) => None,
     }
 }
