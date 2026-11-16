@@ -4,13 +4,15 @@
 //! (M2 inventory D6). A raw ICMPv6 socket receives a copy of every
 //! advertisement that reaches the host, with the receiving interface as the
 //! scope of its link-local source. Each (interface, router) that sent
-//! advertisements is reported at most once per window however many arrive,
+//! advertisements has one report per window however many arrive,
 //! with the latest router lifetime and its receipt time, so that the daemon
 //! re-reads the tables of the interface's advertised default routes and
 //! follows a retained gateway's validity (FR-DISC-3, PK12-D6). A zero
-//! lifetime in the window is reported as a revocation that a later
-//! advertisement of the window does not hide. Reception is evidence of the
-//! advertisement only: the kernel's own acceptance is what the routes show.
+//! lifetime is reported at once, the window's report then carries its
+//! latest advertisement: a router that revokes and advertises again within
+//! one window is not left revoked until its next advertisement. Reception
+//! is evidence of the advertisement only: the kernel's own acceptance is
+//! what the routes show.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -58,7 +60,7 @@ pub struct Advertisement {
     pub lifetime_s: u16,
     /// When the latest was received, on `CLOCK_BOOTTIME` in milliseconds.
     pub received_ms: u64,
-    /// One of the window's advertisements had a zero router lifetime.
+    /// The latest advertisement had a zero router lifetime.
     pub revoked: bool,
     /// A full window dropped advertisements of this interface with a zero
     /// lifetime, from routers not reported (`router` is then unspecified).
@@ -148,9 +150,11 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::UnboundedSender<Advertisement>) {
                 {
                     read += 1;
                     if let Some(a) = from.and_then(|from| advertisement(&buf[..len.min(HEADER_LEN)], &from, hops, received_ms)) {
-                        // A revocation at once, once per pair and window:
-                        // the kernel deletes the route as it processes the
-                        // advertisement (Fable PK12A-F17).
+                        // A revocation at once, unless the pair's latest
+                        // advertisement of the window already revoked: the
+                        // kernel deletes the route as it processes the
+                        // advertisement (Fable PK12A-F17). The same channel
+                        // keeps the order of the window's later report.
                         if coalesce(&mut pending, &mut overflowed, a) {
                             let _ = tx.send(a);
                         }
@@ -181,10 +185,10 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::UnboundedSender<Advertisement>) {
     }
 }
 
-/// Adds `a` to the window's reports: the latest lifetime and receipt
-/// time, a revocation kept; one a full window cannot hold, as an overflow
-/// of its interface when it revokes. Returns whether `a` is the pair's
-/// first revocation of the window, which is reported at once too.
+/// Adds `a` to the window's reports as the pair's latest advertisement;
+/// one a full window cannot hold, as an overflow of its interface when it
+/// revokes. Returns whether `a` revokes after a pair's advertisement that
+/// did not (or as its first), which is reported at once too.
 fn coalesce(
     pending: &mut BTreeMap<(u32, Ipv6Addr), Advertisement>,
     overflowed: &mut BTreeMap<u32, u64>,
@@ -195,8 +199,7 @@ fn coalesce(
     match pending.get_mut(&(a.ifindex, a.router)) {
         Some(p) => {
             let first = a.revoked && !p.revoked;
-            let revoked = p.revoked || a.revoked;
-            *p = Advertisement { revoked, ..a };
+            *p = a;
             first
         }
         None if !full => {
@@ -283,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_keeps_the_latest_lifetime_and_a_revocation() {
+    fn a_window_keeps_the_latest_advertisement_and_sends_revocations_at_once() {
         let mut pending = BTreeMap::new();
         let a = |lifetime_s, received_ms| Advertisement {
             ifindex: 7,
@@ -296,10 +299,16 @@ mod tests {
         let mut over = BTreeMap::new();
         assert!(!coalesce(&mut pending, &mut over, a(1800, 1)));
         assert!(coalesce(&mut pending, &mut over, a(0, 2)), "a revocation at once");
-        assert!(!coalesce(&mut pending, &mut over, a(0, 3)), "once per window");
-        coalesce(&mut pending, &mut over, a(600, 3));
+        assert!(
+            !coalesce(&mut pending, &mut over, a(0, 3)),
+            "a repeated revocation is not"
+        );
+        assert!(!coalesce(&mut pending, &mut over, a(600, 3)));
         let got = pending[&(7, ll())];
-        assert_eq!((got.lifetime_s, got.received_ms, got.revoked), (600, 3, true));
+        // Revoked and advertised again: the report carries the advertisement.
+        assert_eq!((got.lifetime_s, got.received_ms, got.revoked), (600, 3, false));
+        // A revocation after it is sent at once again.
+        assert!(coalesce(&mut pending, &mut over, a(0, 4)), "a new revocation at once");
         // Bounded: further routers of a full window are dropped.
         for i in 0..PAIRS as u16 + 10 {
             coalesce(
