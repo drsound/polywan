@@ -978,11 +978,15 @@ fn tailscaled_dials(log: &std::path::Path) -> String {
 /// `after`: neither in the status's blocked destinations nor as a
 /// `kill_switch_blocked` event other than DNS. The router's DNS (the
 /// host's resolver, where the namespace inherits it) is not tailscaled's
-/// transport: FR-KS-9 reports it as DNS.
+/// transport: FR-KS-9 reports it as DNS. Nor is the cloud's metadata
+/// service, which tailscaled asks on a cloud host (a GitHub runner on
+/// Azure): the namespace sees the host's firmware tables, and the request
+/// to 169.254.169.254 is blocked and reported as any other destination of
+/// the VPN's process outside its transport.
 fn no_tailscale_reports(f: &polywan::Polywan, after: u64, dials: &str) -> Result<()> {
     let undeclared: Vec<_> = blocked(&f.status()?)
         .into_iter()
-        .filter(|b| b["report"] == "undeclared_vpn")
+        .filter(|b| b["report"] == "undeclared_vpn" && b["address"] != "169.254.169.254")
         .collect();
     assert!(
         undeclared.is_empty(),
@@ -990,9 +994,12 @@ fn no_tailscale_reports(f: &polywan::Polywan, after: u64, dials: &str) -> Result
     );
     let events = f.events()?;
     assert!(
-        !events
-            .iter()
-            .any(|(seq, kind, line)| *seq > after && kind == "kill_switch_blocked" && !line.contains("DNS queries")),
+        !events.iter().any(|(seq, kind, line)| {
+            *seq > after
+                && kind == "kill_switch_blocked"
+                && !line.contains("DNS queries")
+                && !line.contains("169.254.169.254")
+        }),
         "{events:?}\n== tailscaled's dials\n{dials}\n== PolyWAN's failed reads of tailscaled's state\n{}",
         f.log()
             .lines()

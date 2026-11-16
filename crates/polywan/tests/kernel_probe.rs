@@ -2,6 +2,7 @@
 //! resets TCP connections. Run as root under `unshare -n` (see
 //! kernel_netlink.rs).
 
+use std::io::{BufRead, BufReader};
 use std::net::IpAddr;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -49,14 +50,20 @@ impl Peer {
     /// handshakes from its backlog, until the value is dropped.
     fn listen_443(&self, address: &str) -> Listener {
         let script = format!(
-            "import socket,time\ns=socket.socket(socket.AF_INET6 if ':' in '{address}' else socket.AF_INET)\ns.bind(('{address}',443))\ns.listen(16)\ntime.sleep(60)"
+            "import socket,time\ns=socket.socket(socket.AF_INET6 if ':' in '{address}' else socket.AF_INET)\ns.bind(('{address}',443))\ns.listen(16)\nprint('listening',flush=True)\ntime.sleep(60)"
         );
-        let child = Command::new("nsenter")
+        let mut child = Command::new("nsenter")
             .args(["-t", &self.0.id().to_string(), "-n", "python3", "-c", &script])
+            .stdout(Stdio::piped())
             .spawn()
             .expect("python3 in the peer");
-        // Listening before the batch connects.
-        std::thread::sleep(Duration::from_millis(500));
+        // Listening before the batch connects: python3's start takes more
+        // than half a second in a small virtual machine.
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().expect("piped"))
+            .read_line(&mut line)
+            .expect("the listener's line");
+        assert_eq!(line.trim(), "listening", "the listener on {address}");
         Listener(child)
     }
 }

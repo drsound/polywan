@@ -61,6 +61,9 @@ jobs:
           sudo systemctl disable --now kea-dhcp6-server || true
           # tailscaled and headscale for package 9's scenarios.
           tests/ci/install-tailscale.sh
+          # The test user whose own systemd manager launches applications
+          # (AS-90, AS-91).
+          id p15u >/dev/null 2>&1 || sudo useradd -m p15u
       - name: Let dnsmasq write its files in the harness directory
         # Ubuntu confines dnsmasq with AppArmor; the harness keeps leases,
         # pid and log files in its own run directory.

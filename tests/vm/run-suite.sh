@@ -94,6 +94,10 @@ else
   done
 fi
 scenarios="m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12"
+# m11 starts transient services on the host's systemd, which the virtme-ng
+# guest lacks (its init is not systemd): it runs on hosts only, the
+# minimum platform's on a booted Debian 12.
+[ "$mode" != vm ] || scenarios="m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m12"
 # The timing phase's scenarios: BINARY TEST, where TEST matches the test's
 # name as libtest's filters do (a substring: both families of a scenario).
 # Only scenarios whose failures under load were their bounds: one that
@@ -267,8 +271,13 @@ case $mode in
     # in the shared directory. The guest's shell holds descriptors without
     # close-on-exec (the daemon found 4 to 7 under virtme-ng 1.35), which
     # the daemon refuses with hooks or email configured (FR-HOOK-3): they
-    # are listed, then closed (dash keeps the script itself above 9).
-    printf '%s\n' "ls -l /proc/\$\$/fd; exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; uname -r && nft --version && chmod 0755 /run && cd /tmp || exit 1; s=0;$kernel_in_vm POLYWAN_TESTBED_BIN=/mnt/polywan-testbed /mnt/netns --ignored --test-threads=${VM_TEST_THREADS:-2} $* || s=1$m1_in_vm; exit \$s" \
+    # are listed, then closed (dash keeps the script itself above 9). The
+    # guest's init neither loads tun (its device appears in devtmpfs once
+    # loaded) nor mounts the BPF file system, which a booted host has, and
+    # leaves its shell in the root control group, where the daemon refuses
+    # its groups (FR-GRP-1): the suite moves to a leaf group of its own, as
+    # a login session's scope on a host.
+    printf '%s\n' "ls -l /proc/\$\$/fd; exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; uname -r && nft --version && chmod 0755 /run && modprobe tun && { grep -q ' /sys/fs/bpf ' /proc/mounts || mount -t bpf bpf /sys/fs/bpf; } && mkdir -p /sys/fs/cgroup/polywan-suite && echo \$\$ > /sys/fs/cgroup/polywan-suite/cgroup.procs && cd /tmp || exit 1; s=0;$kernel_in_vm POLYWAN_TESTBED_BIN=/mnt/polywan-testbed /mnt/netns --ignored --test-threads=${VM_TEST_THREADS:-2} $* || s=1$m1_in_vm; exit \$s" \
       > "$bindir/vm-suite.sh"
     exec $sudo env PATH="$PATH" "$vng" --run "$kernel" --root "$rootfs" --user root \
       --memory "${VM_MEMORY:-2G}" --cpus "${VM_CPUS:-2}" \

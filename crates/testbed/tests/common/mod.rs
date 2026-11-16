@@ -470,8 +470,12 @@ pub fn assert_refused(t: &Topology, config: &str, needle: &str) -> Result<()> {
     Ok(())
 }
 
-/// The [`nft_wrapper`] action that makes an invocation fail.
-pub const NFT_FAILS: &str = "echo 'injected nft failure' >&2; exit 1";
+/// The [`nft_wrapper`] action that makes an invocation fail. A `-f`
+/// invocation reads its input first, as nft does: one that exited without
+/// it would fail the daemon's write instead ("Broken pipe", seen on a
+/// GitHub runner), without the failure's message.
+pub const NFT_FAILS: &str =
+    "case \" $* \" in *\" -f \"*) cat > /dev/null ;; esac; echo 'injected nft failure' >&2; exit 1";
 
 /// An `nft` wrapper for `firewall.nft_path` that, while the returned flag
 /// file exists, runs the shell commands `action` (for example [`NFT_FAILS`])

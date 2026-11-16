@@ -478,15 +478,40 @@ fn as92_every_feature_in_the_status_document() -> Result<()> {
         assert!(!text.contains(secret), "{secret} in the status");
     }
 
-    // The kill switch's table removed and repaired.
+    // The kill switch's table removed and repaired. The repair is at once:
+    // the finding may have ended before the status is read (seen on a
+    // GitHub runner), and then its incident is the evidence.
     let r = t.router();
-    let x = appears(&t, &f, Code::KillSwitchCompromised, "polywan", || {
-        r.run("nft", ["delete", "table", "inet", "polywan"]).map(|_| ())
-    })?;
-    expect_code(&x, Code::KillSwitchCompromised);
-    assert_eq!(x["feature"], "kill_switch", "{x:#}");
-    // The table is repaired at once: the finding may have ended already.
-    ends_after(&t, &f, &x, Code::KillSwitchCompromised, "polywan", || Ok(()))?;
+    let code = Code::KillSwitchCompromised;
+    let cursor = f.latest_event()?;
+    r.run("nft", ["delete", "table", "inet", "polywan"])?;
+    let event = appearance_event(&t, &f, cursor, code, "polywan")?;
+    let s = f.status()?;
+    match finding_of(&s, code, "polywan") {
+        Some(x) => {
+            expect_code(&x, code);
+            assert_eq!(x["feature"], "kill_switch", "{x:#}");
+            ends_after(&t, &f, &x, code, "polywan", || Ok(()))?;
+        }
+        None => {
+            check_status(&s).with_context(|| format!("{:#}", s["findings"]))?;
+            let incidents = &s["findings"]["incidents"];
+            let i = incidents["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|i| i["code"] == code.as_str() && i["object"] == event["object"])
+                .with_context(|| format!("neither a finding nor an incident after {event:#}: {incidents:#}"))?;
+            anyhow::ensure!(
+                i["count"].as_u64().is_some_and(|n| n >= 1) && is_time(&i["first"]) && is_time(&i["last"]),
+                "incident {i:#} after {event:#}"
+            );
+            anyhow::ensure!(
+                incidents["appearances"][code.as_str()].as_u64().is_some_and(|n| n >= 1),
+                "{incidents:#}"
+            );
+        }
+    }
     two_level_texts()
 }
 

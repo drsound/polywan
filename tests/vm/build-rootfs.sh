@@ -14,8 +14,11 @@ security=${DEBIAN_SECURITY_MIRROR:-http://security.debian.org/debian-security}
 # Test tools of the harness, plus "mount" which virtme-ng's guest init needs,
 # and netbase, which a Debian installation has (nftables recommends it, and
 # nft 1.0.6 resolves names such as ipv6-icmp through its /etc/protocols).
-# The DHCPv6 client of AS-44 is ISC dhclient here, dhcpcd elsewhere.
-packages="linux-image-amd64,mount,kmod,procps,netbase,iproute2,nftables,dnsmasq-base,ppp,pppoe,udhcpc,iputils-ping,conntrack,tcpdump,kea-dhcp6-server,isc-dhcp-client,wireguard-tools,openvpn"
+# The DHCPv6 client of AS-44 is ISC dhclient here, dhcpcd elsewhere. The
+# topology sets offloads with ethtool; iptables (its nft variant), bpftool and
+# python3 serve the kernel tests and scenarios that read rules, pinned
+# programs or sockets.
+packages="linux-image-amd64,mount,kmod,procps,netbase,iproute2,ethtool,nftables,iptables,bpftool,python3,dnsmasq-base,ppp,pppoe,udhcpc,iputils-ping,conntrack,tcpdump,kea-dhcp6-server,isc-dhcp-client,wireguard-tools,openvpn"
 
 # Hosts that are not Debian (for example Ubuntu CI runners) need the Debian
 # archive keyring to verify the suite.

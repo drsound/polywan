@@ -403,8 +403,9 @@ fn accepted(c: &Call) -> bool {
     c.mode == "accept"
 }
 
-/// Waits until an accepted call after the first `mark` calls satisfies
-/// `want`, and returns it.
+/// Waits until an accepted call after the first `mark` calls, its message
+/// read (the stub writes it aside, then renames it: a slow machine shows
+/// the call before its message), satisfies `want`, and returns it.
 fn wait_accepted(
     t: &Topology,
     stub: &Stub,
@@ -415,7 +416,11 @@ fn wait_accepted(
 ) -> Result<Call> {
     let mut found = None;
     t.wait_for(what, timeout, || {
-        found = stub.calls()?.into_iter().skip(mark).find(|c| accepted(c) && want(c));
+        found = stub
+            .calls()?
+            .into_iter()
+            .skip(mark)
+            .find(|c| accepted(c) && c.message.is_some() && want(c));
         Ok(found.is_some())
     })?;
     found.context(what.to_owned())
