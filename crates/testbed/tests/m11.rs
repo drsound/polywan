@@ -1297,19 +1297,29 @@ fn attach_pid(
     c.args(["sh", "-c", &script])
         .arg(public_polywan(t)?)
         .arg(f.control_socket());
-    Ok(in_system_scope(&c).stdin(std::process::Stdio::null()).output()?)
+    Ok(in_system_scope(t, &c)?.stdin(std::process::Stdio::null()).output()?)
 }
 
 /// `c` in a transient scope of the system manager, as a login session's
 /// processes are: a client targeting its own process meets the same
 /// refusal wherever the suite runs (a session, or a system service such
 /// as a CI runner's, which would be refused as a service's instead).
-fn in_system_scope(c: &std::process::Command) -> std::process::Command {
+/// The command is a file root's shell runs: systemd 259 expands `$$` to
+/// `$` in the command line `systemd-run --scope` is given (Ubuntu 26.04),
+/// and 252 has no `--expand-environment=no`.
+fn in_system_scope(t: &Topology, c: &std::process::Command) -> Result<std::process::Command> {
+    static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let quote = |w: &std::ffi::OsStr| format!("'{}'", w.to_string_lossy().replace('\'', r"'\''"));
+    let line: Vec<String> = std::iter::once(c.get_program())
+        .chain(c.get_args())
+        .map(quote)
+        .collect();
+    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file = t.dir().join(format!("in-system-scope-{n}.sh"));
+    fs::write(&file, format!("exec {}\n", line.join(" ")))?;
     let mut s = std::process::Command::new("systemd-run");
-    s.args(["--scope", "--quiet", "--collect", "--"])
-        .arg(c.get_program())
-        .args(c.get_args());
-    s
+    s.args(["--scope", "--quiet", "--collect", "--", "sh"]).arg(file);
+    Ok(s)
 }
 
 /// AS-90: `attach NAME --pid` on the caller's process in a scope of its
@@ -1415,7 +1425,7 @@ fn as90_attach_pid_within_the_callers_own_manager() -> Result<()> {
         .arg("exec \"$0\" attach web --pid $$ --socket \"$1\"")
         .arg(public_polywan(&t)?)
         .arg(f.control_socket());
-    let out = in_system_scope(&c).stdin(std::process::Stdio::null()).output()?;
+    let out = in_system_scope(&t, &c)?.stdin(std::process::Stdio::null()).output()?;
     refused(&out, "no_user_manager", "a caller without a user manager")?;
     drop(sleeper);
     wait_detached(&t, f, "launcher:web", "the scope ended")?;

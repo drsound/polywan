@@ -480,35 +480,54 @@ fn as92_every_feature_in_the_status_document() -> Result<()> {
 
     // The kill switch's table removed and repaired. The repair is at once:
     // the finding may have ended before the status is read (seen on a
-    // GitHub runner), and then its incident is the evidence.
+    // GitHub runner), and then its incident is the evidence. Read from the
+    // status, not from an event: another finding about the daemon (another
+    // scenario's user manager over its watch quota, seen on a runner) can
+    // hold the daemon's incident, whose damped event then names a repair
+    // this quick only by its count of changes (FR-EV-4, FR-API-7).
     let r = t.router();
     let code = Code::KillSwitchCompromised;
-    let cursor = f.latest_event()?;
+    let appearances = |s: &Value| {
+        s["findings"]["incidents"]["appearances"][code.as_str()]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    let before = appearances(&f.status()?);
     r.run("nft", ["delete", "table", "inet", "polywan"])?;
-    let event = appearance_event(&t, &f, cursor, code, "polywan")?;
-    let s = f.status()?;
-    match finding_of(&s, code, "polywan") {
-        Some(x) => {
+    let mut seen = None;
+    t.wait_for(
+        "kill_switch_compromised, active or ended",
+        Duration::from_secs(20),
+        || {
+            f.ensure_running()?;
+            let s = f.status()?;
+            seen = match finding_of(&s, code, "polywan") {
+                Some(x) => Some(Ok(x)),
+                None if appearances(&s) > before => Some(Err(s)),
+                None => None,
+            };
+            Ok(seen.is_some())
+        },
+    )
+    .with_context(|| f.log())?;
+    match seen.context("the finding or its incident")? {
+        Ok(x) => {
             expect_code(&x, code);
             assert_eq!(x["feature"], "kill_switch", "{x:#}");
             ends_after(&t, &f, &x, code, "polywan", || Ok(()))?;
         }
-        None => {
+        Err(s) => {
             check_status(&s).with_context(|| format!("{:#}", s["findings"]))?;
             let incidents = &s["findings"]["incidents"];
             let i = incidents["entries"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|i| i["code"] == code.as_str() && i["object"] == event["object"])
-                .with_context(|| format!("neither a finding nor an incident after {event:#}: {incidents:#}"))?;
+                .find(|i| i["code"] == code.as_str() && i["object"]["kind"] == "daemon")
+                .with_context(|| format!("no incident of {}: {incidents:#}", code.as_str()))?;
             anyhow::ensure!(
                 i["count"].as_u64().is_some_and(|n| n >= 1) && is_time(&i["first"]) && is_time(&i["last"]),
-                "incident {i:#} after {event:#}"
-            );
-            anyhow::ensure!(
-                incidents["appearances"][code.as_str()].as_u64().is_some_and(|n| n >= 1),
-                "{incidents:#}"
+                "incident {i:#}"
             );
         }
     }

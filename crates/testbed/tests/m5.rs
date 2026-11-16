@@ -2288,12 +2288,13 @@ fn a_large_foreign_table_under_churn() -> Result<()> {
         })
     };
     // User and system time, in clock ticks (100 a second).
-    let cpu = |f: &polywan::Polywan| {
+    let tick = |f: &polywan::Polywan, field: usize| {
         proc_field(f, "stat", &|s| {
             let w: Vec<&str> = s.rsplit(')').next()?.split_whitespace().collect();
-            Some(w.get(11)?.parse::<u64>().ok()? + w.get(12)?.parse::<u64>().ok()?)
+            w.get(field)?.parse::<u64>().ok()
         })
     };
+    let cpu = |f: &polywan::Polywan| (tick(f, 11), tick(f, 12));
     let provider = t.ns(Uplink::B.provider());
     // A line's failure: the time until its path leaves the active set.
     let fail = || -> Result<Duration> {
@@ -2343,17 +2344,23 @@ fn a_large_foreign_table_under_churn() -> Result<()> {
     )?;
     let mut churning = r.spawn("sh", [churn.display().to_string()], &t.dir().join("churn.log"))?;
     std::thread::sleep(Duration::from_secs(2));
-    let ticks = cpu(&f);
+    let (user0, system0) = cpu(&f);
+    let window = std::time::Instant::now();
     std::thread::sleep(Duration::from_secs(4));
-    let busy = cpu(&f) - ticks;
+    let (user1, system1) = cpu(&f);
+    let window = window.elapsed();
+    let (user, system) = (user1 - user0, system1 - system0);
+    let busy = user + system;
     let churned = fail();
     let _ = churning.kill();
     let _ = churning.wait();
     let churned = churned?;
     println!(
-        "large foreign table: {ROUTES} routes, resident memory {before} KiB without, {loaded} KiB with ({} bytes per route); a line's failure left the active set after {baseline:?} without the table, {idle:?} with it, {churned:?} with it under churn; the daemon used {} ms of CPU in 4 s of churn",
+        "large foreign table: {ROUTES} routes, resident memory {before} KiB without, {loaded} KiB with ({} bytes per route); a line's failure left the active set after {baseline:?} without the table, {idle:?} with it, {churned:?} with it under churn; the daemon used {} ms of CPU in 4 s of churn ({} ms user, {} ms system, measured over {window:?})",
         (loaded.saturating_sub(before) * 1024) / u64::from(ROUTES),
-        busy * 10
+        busy * 10,
+        user * 10,
+        system * 10
     );
     // The State derives the overlays from the other tables' routes in
     // every pass: a cost proportional to them, which the suite's debug
