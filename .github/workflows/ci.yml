@@ -47,6 +47,8 @@ jobs:
   netns-current:
     name: namespace suite (runner kernel, current nftables)
     runs-on: ubuntu-26.04
+    # 3 h 21 min measured (the three masks at the same time).
+    timeout-minutes: 270
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: tests/ci/free-disk.sh
@@ -104,8 +106,16 @@ jobs:
         run: df -h / && du -sh target 2>/dev/null || true
 
   netns-minimum:
-    name: namespace suite (Linux 6.1, nftables 1.0.6)
+    # One job per fwmark_mask (AS-43): the three in one virtme-ng machine
+    # took more than GitHub's 6 h limit (1 h 45 min each, then the timing
+    # phases).
+    name: namespace suite (Linux 6.1, nftables 1.0.6, fwmark_mask ${{ matrix.mask }})
     runs-on: ubuntu-26.04
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        mask: ["0x00ff0000", "0x000000ff", "0xff000000"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: tests/ci/free-disk.sh
@@ -135,6 +145,7 @@ jobs:
           VM_CPUS: 4
           VM_MEMORY: 3G
           VM_TEST_THREADS: 3
+          POLYWAN_TEST_MASKS: ${{ matrix.mask }}
 
   release-targets:
     # Static release builds and packages for every PLAT-3 target (§14.4),

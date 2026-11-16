@@ -119,10 +119,25 @@ m7 as74_a_retirement_storm_suspends_until_a_quiet_minute
 m8 as83_router_advertisements_refresh_shorten_revoke_and_expire
 m8 as83_route_steps_within_and_beyond_the_settling_period
 "
+# Left out in the virtme-ng guest only, BINARY TEST as above; they run on
+# hosts (the runner's job, the minimum platform's booted Debian 12): AS-72's
+# two races of a connection accelerated before its flag never came in the
+# guest in 200 rounds, on 4 vCPUs (they need the host's timing, not a
+# PolyWAN feature).
+vm_skips="
+m7 as72_a_path_withdrawal_catches_connections_accelerated_without_their_flag
+m7 as72_the_kill_switch_catches_connections_accelerated_without_their_flag
+"
 # timing_args BINARY [OPTION]: BINARY's timing tests, each after OPTION.
 timing_args() {
   printf '%s\n' "$timing" | while read -r b n; do
     if [ "$b" = "$1" ]; then printf ' %s %s' "${2:-}" "$n"; fi
+  done
+}
+# vm_skip_args BINARY: BINARY's tests left out in the guest, as --skip.
+vm_skip_args() {
+  printf '%s\n' "$vm_skips" | while read -r b n; do
+    if [ "$b" = "$1" ]; then printf ' --skip %s' "$n"; fi
   done
 }
 # Every timing test exists: a renamed one would leave the phase silently.
@@ -205,6 +220,7 @@ for mask in $masks; do
   for s in $scenarios; do
     skips=
     [ $bulk = all ] || skips=$(timing_args "$s" --skip)
+    skips="$skips$(vm_skip_args "$s")"
     m1_in_vm="$m1_in_vm; $(vm_env "$mask") /mnt/$s --ignored --test-threads=${VM_TEST_THREADS:-2}$skips $* || s=1"
   done
 done

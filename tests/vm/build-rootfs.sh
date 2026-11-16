@@ -17,8 +17,10 @@ security=${DEBIAN_SECURITY_MIRROR:-http://security.debian.org/debian-security}
 # The DHCPv6 client of AS-44 is ISC dhclient here, dhcpcd elsewhere. The
 # topology sets offloads with ethtool; iptables (its nft variant), bpftool and
 # python3 serve the kernel tests and scenarios that read rules, pinned
-# programs or sockets.
-packages="linux-image-amd64,mount,kmod,procps,netbase,iproute2,ethtool,nftables,iptables,bpftool,python3,dnsmasq-base,ppp,pppoe,udhcpc,iputils-ping,conntrack,tcpdump,kea-dhcp6-server,isc-dhcp-client,wireguard-tools,openvpn"
+# programs or sockets; host (bind9-host) asks the DNS of the overlay
+# scenarios; systemd brings systemd-networkd and its account (AS-92's
+# networkd_manages_foreign) and journalctl (AS-101's report), not as PID 1.
+packages="linux-image-amd64,mount,kmod,procps,netbase,iproute2,ethtool,nftables,iptables,bpftool,python3,bind9-host,systemd,dnsmasq-base,ppp,pppoe,udhcpc,iputils-ping,conntrack,tcpdump,kea-dhcp6-server,isc-dhcp-client,wireguard-tools,openvpn"
 
 # Hosts that are not Debian (for example Ubuntu CI runners) need the Debian
 # archive keyring to verify the suite.
