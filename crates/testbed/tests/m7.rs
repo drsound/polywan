@@ -73,10 +73,13 @@ fn start_prepared(t: &Topology, mut f: Polywan) -> Result<Polywan> {
     Ok(f)
 }
 
-/// The retirements begun and ended (completed or failed), from the log.
+/// The retirements begun and ended (completed or failed, a phased one
+/// after its removal too), from the log.
 fn retirement_counts(f: &Polywan) -> (usize, usize) {
     let log = f.log();
-    let ended = log.matches("offload retirement completed").count() + log.matches("offload retirement failed:").count();
+    let ended = log.matches("offload retirement completed").count()
+        + log.matches("offload retirement failed:").count()
+        + log.matches("offload retirement failed after its removal:").count();
     (log.matches("offload retirement begins").count(), ended)
 }
 

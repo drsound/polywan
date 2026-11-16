@@ -3138,7 +3138,18 @@ fn as27_failure_after_each_step(fam: Family) -> Result<()> {
                     false,
                     Duration::from_secs(2),
                 )?;
-                assert_eq!(leaks()?, 0, "INV-3, {change:?} after {k} steps");
+                // Which family, which steps and the routes, should it fail
+                // (seen once on Linux 6.1 in a slow machine, AddressOnC
+                // after 3 steps, 2026-11-16).
+                let leaked = leaks()?;
+                anyhow::ensure!(
+                    leaked == 0,
+                    "INV-3, {change:?} after {k} steps: {leaked} leaked (ipv4 {}, ipv6 {}); {}\n{}",
+                    t.leaks(Family::V4)?,
+                    t.leaks(Family::V6)?,
+                    t.router().ip("-6 route show table main").unwrap_or_default(),
+                    diagnose(&t, &f, &faults, k)
+                );
                 assert_eq!(counter_value(&t, "wrong")?, 0, "INV-2, {change:?} after {k} steps");
                 // A failure injected only into an application of the
                 // offload objects (a retirement, or a table carrying them)

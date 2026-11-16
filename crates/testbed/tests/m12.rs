@@ -906,13 +906,19 @@ fn as92_discovery_findings_appear_and_end() -> Result<()> {
         r.ip("-4 route del default nhid 93")?;
         r.ip(&format!("-4 route add {original}")).map(|_| ())
     })?;
+    // The carrier toggled from the provider's side (IPv6 starts over at
+    // its return): an administrative `down` of wanb would delete its
+    // connected route, which ends B's IPv4 last gateway for good when the
+    // daemon reads the link between the two (FR-DISC-3, PK12-D5; seen in a
+    // slower machine), not what a line's carrier loss does.
     ends(&t, &f, Code::Ipv6GatewayMissing, "b/ipv6", || {
         r.sysctl(&["net.ipv6.conf.wanb.accept_ra=2"])?;
-        t.router_link(Uplink::B, false)?;
-        t.router_link(Uplink::B, true)
+        let provider = t.ns(Uplink::B.provider());
+        provider.ip("link set wan down")?;
+        provider.ip("link set wan up").map(|_| ())
     })?;
-    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(20))?;
-    wait_members(&t, Family::V6, &["wana", "wanb"], Duration::from_secs(20))?;
+    wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(20)).with_context(|| f.log())?;
+    wait_members(&t, Family::V6, &["wana", "wanb"], Duration::from_secs(20)).with_context(|| f.log())?;
     two_level_texts()
 }
 
@@ -2106,10 +2112,14 @@ fn as101_unprivileged_stopped_and_invalid_configurations() -> Result<()> {
     }
     assert!(report.contains("run as: uid 65534"), "{report}");
     assert!(report_section(&report, "Configuration check").contains("check-config --offline"));
-    assert!(
-        report_section(&report, "Journal").contains("permission denied"),
-        "{report}"
-    );
+    // Without journald (the virtme-ng guest's init is not systemd) there
+    // is no journal to be denied: the report says it has no entries.
+    let journal = if std::path::Path::new("/run/systemd/journal/socket").exists() {
+        "permission denied"
+    } else {
+        "no entries of polywan.service"
+    };
+    assert!(report_section(&report, "Journal").contains(journal), "{report}");
     assert!(report_section(&report, "nftables").contains("permission denied: run it with sudo"));
     assert!(
         !json_blocks(report_section(&report, "Status"))?.is_empty(),
