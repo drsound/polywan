@@ -61,14 +61,6 @@ fn not_derived_detail(f: &polywan::Polywan) -> Result<String> {
         .to_owned())
 }
 
-/// Whether every connection succeeded through WireGuard tunnel 1.
-fn through_tunnel(r: &[testbed::traffic::ConnResult]) -> bool {
-    !r.is_empty()
-        && r.iter().all(|c| {
-            c.outcome == Outcome::Ok && c.observed.map(|o| tunnel_of(o.ip())) == Some(Some(Tunnel::Wireguard(1)))
-        })
-}
-
 per_family!(as64_a_wireguard_overlay_takes_the_default_stage);
 
 /// AS-64 (namespace part, WireGuard): a wg-quick overlay with `Table` and
@@ -1085,24 +1077,6 @@ fn as69_tailscaleds_port_443_fallback_leaves_as_its_transport() -> Result<()> {
     no_tailscale_reports(&f, after, &tailscaled_dials(&ts.daemon.log))
 }
 
-/// A private network on A's link (FR-KS-12): provider A holds its first
-/// address, the router only an on-link route through wana.
-fn private_on_a(t: &Topology) -> Result<()> {
-    t.ns(Node::IspA).ip("addr add 10.71.0.1/24 dev wan")?;
-    t.ns(Node::IspA).ip("addr add fd71::1/64 dev wan nodad")?;
-    t.router().ip("route add 10.71.0.0/24 dev wana")?;
-    t.router().ip("-6 route add fd71::/64 dev wana")?;
-    Ok(())
-}
-
-/// The status's local networks of uplink `name` in `fam`.
-fn local_of<'a>(s: &'a serde_json::Value, name: &str, fam: Family) -> &'a serde_json::Value {
-    s["kill_switch"]["local_networks"]
-        .as_array()
-        .and_then(|v| v.iter().find(|l| l["uplink"] == name))
-        .map_or(&serde_json::Value::Null, |l| &l["families"][fam.to_string().as_str()])
-}
-
 /// Whether `prefix` is listed in `list` (an array of strings, or of
 /// objects with `prefix` and `reason`).
 fn lists(list: &serde_json::Value, prefix: &str, reason: Option<&str>) -> bool {
@@ -1537,11 +1511,6 @@ fn as68_the_kill_switch_protects_the_usable_dead_and_withdrawn_states() -> Resul
         .collect();
     assert!(to_gw.is_empty(), "the resolver: {to_gw:?}");
     Ok(())
-}
-
-/// Whether PolyWAN's table holds the kill switch's stages.
-fn stages_installed(t: &Topology) -> bool {
-    t.router().sh("nft list chain inet polywan ks_post").is_ok()
 }
 
 /// AS-69's lifecycle (namespace part) with a WireGuard overlay: PolyWAN
@@ -4151,14 +4120,6 @@ fn as97_a_local_session_survives_restarts_with_keep() -> Result<()> {
     }
     assert!(r.continuous(Duration::from_secs(2)), "the session: {r:?}");
     Ok(())
-}
-
-/// Whether the running kernel is one of those that see a new interval set
-/// empty while they commit a ruleset (Linux 7.0 to 7.2).
-fn set_commit_bug() -> bool {
-    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    let mut v = release.trim().split(['.', '-']).map(|n| n.parse::<u32>().ok());
-    matches!((v.next().flatten(), v.next().flatten()), (Some(7), Some(0..=2)))
 }
 
 /// AS-97 (namespace part), a PPP peer: line C's peer route (a `/32` with

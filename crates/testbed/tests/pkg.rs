@@ -127,7 +127,6 @@ impl Pkg {
             .arg(op)
             .args(args)
             .env("FORMAT", self.word())
-            .env("WORK", t.dir())
             .stdin(Stdio::null());
         if let Some(s) = shim {
             let path = std::env::var("PATH").unwrap_or_default();
@@ -546,14 +545,6 @@ fn replaced_under(pid: u32, earlier: u64) -> Result<()> {
     Ok(())
 }
 
-/// Whether every connection succeeded through WireGuard tunnel 1.
-fn through_tunnel(r: &[testbed::ConnResult]) -> bool {
-    !r.is_empty()
-        && r.iter().all(|c| {
-            c.outcome == Outcome::Ok && c.observed.map(|o| tunnel_of(o.ip())) == Some(Some(Tunnel::Wireguard(1)))
-        })
-}
-
 fn assert_through_tunnel(t: &Topology, fam: Family, when: &str) -> Result<()> {
     let dsts = servers(fam, 1, 3, TCP_PORT);
     t.wait_for(
@@ -570,11 +561,6 @@ fn assert_through_tunnel(t: &Topology, fam: Family, when: &str) -> Result<()> {
         },
     )
     .map(drop)
-}
-
-/// The kill switch's stages are installed.
-fn stages_installed(t: &Topology) -> bool {
-    t.router().sh("nft list chain inet polywan ks_post").is_ok()
 }
 
 /// AS-96: an upgrade with a registered service restarted after the
@@ -648,7 +634,7 @@ fn as96_offload_objects_are_removed_by_the_new_binary() -> Result<()> {
     let _flow = offloaded_flow(&t)?;
     let (earlier, binary) = (c.pid()?, inode(installed::BINARY)?);
     let out = c.upgrade_at(Barrier::Split, |c| {
-        ensure!(netns_exited(earlier), "the earlier daemon stopped");
+        ensure!(testbed::netns::exited(earlier), "the earlier daemon stopped");
         ensure!(
             inode(installed::BINARY)? != binary,
             "the payload replaced before the stop"
@@ -666,10 +652,6 @@ fn as96_offload_objects_are_removed_by_the_new_binary() -> Result<()> {
     c.svc.stop()?;
     ensure!(!flowtable_exists(&t)?, "the next stop removed the flowtable");
     Ok(())
-}
-
-fn netns_exited(pid: u32) -> bool {
-    testbed::netns::exited(pid)
 }
 
 /// AS-96: an upgrade while offload is active and the earlier daemon dies
@@ -754,7 +736,7 @@ fn as96_offload_objects_of_a_killed_earlier_daemon_are_removed_by_the_new_binary
         Ok(())
     })?;
     c.assert_upgrade_output(&out);
-    ensure!(!netns_exited(c.pid()?), "running after the upgrade");
+    ensure!(!testbed::netns::exited(c.pid()?), "running after the upgrade");
     c.f.wait_installed(&t)?;
     ensure!(flowtable_exists(&t)?, "the flowtable after the upgrade");
     c.svc.stop()?;
@@ -820,37 +802,46 @@ fn as96_upgrades_under_vpn_traffic_never_send_it_directly() -> Result<()> {
     Ok(())
 }
 
-/// The data files of IMPL-5, by kind word (the files' header), directory
-/// and name. The launch records are entries of the attachment record
-/// (§12.5), not a file of their own; the runtime record of the state
-/// directory's path is the locator, not a data file.
-const DATA_FILES: [(&str, &str, &str); 8] = [
-    ("window", STATE, ::polywan::state::WINDOW),
-    ("overlays", STATE, ::polywan::state::OVERLAYS),
-    ("drain", STATE, ::polywan::state::DRAIN),
-    ("email", STATE, "email"),
-    ("run", STATE, ::polywan::state::RUN),
-    ("health", STATE, ::polywan::state::CHECKPOINT),
-    ("attachment", RUNTIME, "attachments.json"),
-    ("clock", RUNTIME, "clock"),
+/// The data files of IMPL-5, by kind word (the files' header), directory,
+/// name and discard diagnostic (the text before the file's path; the path
+/// follows, then ": format 9"). The launch records are entries of the
+/// attachment record (§12.5), not a file of their own; the runtime record
+/// of the state directory's path is the locator, not a data file.
+const DATA_FILES: [(&str, &str, &str, &str); 8] = [
+    ("window", STATE, ::polywan::state::WINDOW, "window record discarded: "),
+    (
+        "overlays",
+        STATE,
+        ::polywan::state::OVERLAYS,
+        "the overlay record is not used: ",
+    ),
+    ("drain", STATE, ::polywan::state::DRAIN, "drain state discarded: "),
+    (
+        "email",
+        STATE,
+        ::polywan::mail::persist::FILE,
+        "the email state has another format and was discarded: ",
+    ),
+    ("run", STATE, ::polywan::state::RUN, "run record discarded: "),
+    (
+        "health",
+        STATE,
+        ::polywan::state::CHECKPOINT,
+        "the health checkpoint is ignored (",
+    ),
+    (
+        "attachment",
+        RUNTIME,
+        ::polywan::groups::runtime::RECORD,
+        "the attachment record is not used: ",
+    ),
+    (
+        "clock",
+        RUNTIME,
+        ::polywan::offload::pppd::CLOCK_RECORD,
+        "clock record discarded: ",
+    ),
 ];
-
-/// The discard diagnostic of each data file of [`DATA_FILES`], by kind
-/// word: the text before the file's path; the path follows, then ":
-/// format 9".
-fn discard_diagnostic(word: &str) -> &'static str {
-    match word {
-        "window" => "window record discarded: ",
-        "overlays" => "the overlay record is not used: ",
-        "drain" => "drain state discarded: ",
-        "email" => "the email state has another format and was discarded: ",
-        "run" => "run record discarded: ",
-        "health" => "the health checkpoint is ignored (",
-        "attachment" => "the attachment record is not used: ",
-        "clock" => "clock record discarded: ",
-        _ => unreachable!("{word}"),
-    }
-}
 
 /// Fresh connections from the client to a test server of each family,
 /// a round every 200 ms until `stop`: protected traffic made while the
@@ -980,7 +971,7 @@ fn as96_data_files_of_another_format_are_discarded_at_the_upgrade() -> Result<()
             return (None, prober.join().expect("the prober"));
         }
         let out = c.upgrade_at(Barrier::Split, |_| {
-            for (word, dir, name) in DATA_FILES {
+            for (word, dir, name, diagnostic) in DATA_FILES {
                 let path = Path::new(dir).join(name);
                 let existing = fs::read(&path).ok();
                 // The body after a header, kept; the drain state names B.
@@ -1005,7 +996,7 @@ fn as96_data_files_of_another_format_are_discarded_at_the_upgrade() -> Result<()
                         "new"
                     }
                 );
-                written.push((word, path));
+                written.push((diagnostic, path));
             }
             Ok(())
         });
@@ -1019,8 +1010,8 @@ fn as96_data_files_of_another_format_are_discarded_at_the_upgrade() -> Result<()
     c.assert_upgrade_output(&out.context("the prober made no round of both families before the upgrade")??);
     c.f.wait_settled(&t)?;
     let log = c.f.log();
-    for (word, path) in &written {
-        let diagnostic = format!("{}{}: format 9", discard_diagnostic(word), path.display());
+    for (diagnostic, path) in &written {
+        let diagnostic = format!("{diagnostic}{}: format 9", path.display());
         let lines: Vec<&str> = log.lines().filter(|l| l.contains(&diagnostic)).collect();
         assert_eq!(
             lines.len(),
@@ -1054,8 +1045,7 @@ fn as96_data_files_of_another_format_are_discarded_at_the_upgrade() -> Result<()
     }
     let ok: Vec<_> = probes.iter().filter(|p| p.outcome == Outcome::Ok).collect();
     assert!(
-        ok.iter()
-            .all(|p| p.observed.map(|o| tunnel_of(o.ip())) == Some(Some(Tunnel::Wireguard(1)))),
+        ok.iter().all(|p| in_wg1(p)),
         "fresh connections across the upgrade went through the tunnel: {ok:?}"
     );
     eprintln!(
@@ -1123,31 +1113,12 @@ fn as96_a_downgrade_with_a_later_manifest_stops_with_the_clean_start_procedure()
     Ok(())
 }
 
-/// A private network on A's link in each family (FR-KS-12): provider A
-/// holds its first address, the router only an on-link route through
-/// wana (m5's).
-fn private_on_a(t: &Topology) -> Result<()> {
-    t.ns(Node::IspA).ip("addr add 10.71.0.1/24 dev wan")?;
-    t.ns(Node::IspA).ip("addr add fd71::1/64 dev wan nodad")?;
-    t.router().ip("route add 10.71.0.0/24 dev wana")?;
-    t.router().ip("-6 route add fd71::/64 dev wana")?;
-    Ok(())
-}
-
 /// The private host and its network in `fam`.
 fn private_host(fam: Family) -> (&'static str, &'static str) {
     match fam {
         Family::V4 => ("10.71.0.1", "10.71.0.0/24"),
         Family::V6 => ("fd71::1", "fd71::/64"),
     }
-}
-
-/// Whether the running kernel is one of those that see a new interval set
-/// empty while they commit a ruleset (Linux 7.0 to 7.2, m5's).
-fn set_commit_bug() -> bool {
-    let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    let mut v = release.trim().split(['.', '-']).map(|n| n.parse::<u32>().ok());
-    matches!((v.next().flatten(), v.next().flatten()), (Some(7), Some(0..=2)))
 }
 
 /// AS-97 (the package's cell), in both families: the kill switch with the
@@ -1175,12 +1146,9 @@ fn as97_a_local_session_survives_the_restart_and_the_upgrade() -> Result<()> {
     ))?;
     c.start()?;
     c.f.wait_status(&t, "the local networks allowed", Duration::from_secs(5), |s| {
-        // A's local networks, as m5's `local_of` reads them.
         Family::ALL.iter().all(|f| {
-            s["kill_switch"]["local_networks"]
+            local_of(s, "a", *f)["allowed"]["entries"]
                 .as_array()
-                .and_then(|v| v.iter().find(|l| l["uplink"] == "a"))
-                .and_then(|l| l["families"][f.to_string().as_str()]["allowed"]["entries"].as_array())
                 .is_some_and(|e| e.iter().any(|p| p == private_host(*f).1))
         })
     })?;

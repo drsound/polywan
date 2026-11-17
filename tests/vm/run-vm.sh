@@ -61,6 +61,10 @@ if [ -n "$build" ]; then
   rm -rf "$bindir"
   mkdir -p "$bindir/packages" "$bindir/armv7"
   arm=armv7-unknown-linux-musleabihf
+  # Debug builds with line tables only, as tests/vm/run-suite.sh builds
+  # them: panics keep their files and lines, and the executables pushed to
+  # the targets stay small.
+  export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}
   if [ -n "$release" ]; then
     # The release candidate's files, as they will be published.
     if [ -e "$release/SHA256SUMS" ]; then

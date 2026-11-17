@@ -1,7 +1,7 @@
 # The package managers' operations for the lifecycle test (lifecycle.sh,
 # SPEC.md DIST-1 and AS-96), one adapter per format: the .deb with dpkg,
 # the .rpm with rpm, the AUR package with pacman. Sourced: FORMAT (deb, rpm
-# or aur) chooses the adapter, WORK is the test's working directory. Every
+# or aur) chooses the adapter. Every
 # operation that can run `polywan cleanup` is called by the test inside
 # the router namespace (its in_ns), never here. PM_SHIM, a directory,
 # comes first in the scripts' PATH (the test's systemctl shim): the caller
@@ -25,7 +25,7 @@ pm_format() {
 # build it; prints the package file's path.
 pm_build() {
 	local build
-	# Where the unprivileged user can reach it (WORK is root's alone).
+	# Where the unprivileged user can reach it (the test's working directory is root's alone).
 	build=$(mktemp -d /var/tmp/polywan-aur.XXXXXX)
 	chmod 0755 "$build"
 	cp -r "$1/." "$build/"
@@ -35,14 +35,6 @@ pm_build() {
 		return 1
 	}
 	ls "$build"/polywan-bin-*.pkg.tar.*
-}
-
-# The package's name in its manager's database.
-pm_name() {
-	case $FORMAT in
-	aur) echo polywan-bin ;;
-	*) echo polywan ;;
-	esac
 }
 
 # pm_version FILE: the package file's version as its manager compares it.

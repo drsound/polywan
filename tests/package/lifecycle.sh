@@ -85,8 +85,7 @@ SVC=pkgsvc.service
 SVC_UNIT=/run/systemd/system/$SVC
 GENERATED=/run/systemd/generator/$SVC.d/polywan-attach.conf
 work=$(mktemp -d)
-WORK=$work
-export FORMAT WORK
+export FORMAT
 out=$work/out
 shim=$work/shim
 failures=0

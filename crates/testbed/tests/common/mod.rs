@@ -1276,3 +1276,45 @@ impl Drop for WgQuickFile {
         }
     }
 }
+
+/// Whether a connection was observed through WireGuard tunnel 1.
+pub fn in_wg1(c: &testbed::ConnResult) -> bool {
+    c.observed.map(|o| testbed::plan::tunnel_of(o.ip())) == Some(Some(testbed::plan::Tunnel::Wireguard(1)))
+}
+
+/// Whether every connection succeeded through WireGuard tunnel 1.
+pub fn through_tunnel(r: &[testbed::ConnResult]) -> bool {
+    !r.is_empty() && r.iter().all(|c| c.outcome == Outcome::Ok && in_wg1(c))
+}
+
+/// Whether PolyWAN's table holds the kill switch's stages.
+pub fn stages_installed(t: &Topology) -> bool {
+    t.router().sh("nft list chain inet polywan ks_post").is_ok()
+}
+
+/// A private network on A's link in each family (FR-KS-12): provider A
+/// holds its first address, the router only an on-link route through
+/// wana.
+pub fn private_on_a(t: &Topology) -> Result<()> {
+    t.ns(Node::IspA).ip("addr add 10.71.0.1/24 dev wan")?;
+    t.ns(Node::IspA).ip("addr add fd71::1/64 dev wan nodad")?;
+    t.router().ip("route add 10.71.0.0/24 dev wana")?;
+    t.router().ip("-6 route add fd71::/64 dev wana")?;
+    Ok(())
+}
+
+/// The status's local networks of uplink `name` in `fam`.
+pub fn local_of<'a>(s: &'a serde_json::Value, name: &str, fam: Family) -> &'a serde_json::Value {
+    s["kill_switch"]["local_networks"]
+        .as_array()
+        .and_then(|v| v.iter().find(|l| l["uplink"] == name))
+        .map_or(&serde_json::Value::Null, |l| &l["families"][fam.to_string().as_str()])
+}
+
+/// Whether the running kernel is one of those that see a new interval set
+/// empty while they commit a ruleset (Linux 7.0 to 7.2).
+pub fn set_commit_bug() -> bool {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let mut v = release.trim().split(['.', '-']).map(|n| n.parse::<u32>().ok());
+    matches!((v.next().flatten(), v.next().flatten()), (Some(7), Some(0..=2)))
+}
