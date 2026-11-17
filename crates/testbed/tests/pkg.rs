@@ -1035,7 +1035,22 @@ fn as96_data_files_of_another_format_are_discarded_at_the_upgrade() -> Result<()
     // Fresh protected connections after the start, and across it: what
     // succeeded went through the tunnel.
     for f in Family::ALL {
-        assert_through_tunnel(&t, f, "after the upgrade")?;
+        // An intermittent timeout here on Omarchy (2 of 5 runs, 2026-11-17):
+        // the status, the router's routing and the daemon's log say why.
+        assert_through_tunnel(&t, f, "after the upgrade").with_context(|| {
+            let log = c.f.log();
+            let tail: Vec<&str> = log.lines().rev().take(60).collect();
+            format!(
+                "status: {}\nrules:\n{}\nroutes:\n{}\nwg:\n{}\nthe daemon's log, last lines:\n{}",
+                c.f.status().map(|s| s.to_string()).unwrap_or_else(|e| format!("{e:#}")),
+                r.ip(&format!("{} rule show", f.flag()))
+                    .unwrap_or_else(|e| format!("{e:#}")),
+                r.ip(&format!("{} route show table all", f.flag()))
+                    .unwrap_or_else(|e| format!("{e:#}")),
+                r.run("wg", ["show", "wg0"]).unwrap_or_else(|e| format!("{e:#}")),
+                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+            )
+        })?;
     }
     for f in Family::ALL {
         ensure!(

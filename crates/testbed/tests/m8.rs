@@ -638,7 +638,13 @@ fn as83_retention_across_carrier_loss_rotation_and_restart(fam: Family) -> Resul
         ])?;
     }
     let pki = OvpnPki::new()?;
-    let (_server, _client) = openvpn(&t, &pki, fam, OvpnRoutes::None, false)?;
+    // With --persist-tun: A's carrier loss silences the client for about
+    // five seconds (the outage, then IPv6's duplicate address detection),
+    // the pushed ping-restart; without it a restart deletes its device and
+    // the VPN's default route with it, which ends the retention, as it
+    // should (seen once in CI on Linux 6.1, 2026-11-17; reproduced with a
+    // 7 s outage, which passes with --persist-tun).
+    let (_server, _client) = openvpn(&t, &pki, fam, OvpnRoutes::None, true)?;
     let steps = Steps::new(&t, fam)?;
     let mut f = t.start_polywan(&config(fam, &ab(), ""))?;
     f.wait_installed(&t)?;
@@ -671,10 +677,21 @@ fn as83_retention_across_carrier_loss_rotation_and_restart(fam: Family) -> Resul
         .with_context(|| format!("temporaries before: {before:?}"))?;
         std::thread::sleep(Duration::from_secs(1));
         let s = f.status()?;
+        // Whether the OpenVPN client restarted meanwhile (with
+        // --persist-tun a restart keeps its device and routes).
+        let restarts: Vec<String> = std::fs::read_to_string(&_client.log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("restart") || l.contains("Inactivity") || l.contains("Initialization Sequence"))
+            .map(str::to_owned)
+            .collect();
+        eprintln!("{fam}: the OpenVPN client's restarts and starts: {restarts:#?}");
         assert_eq!(
             a_path(&s, fam)["gateway_origin"],
             "retained",
-            "{fam}: kept across the rotation: {s}"
+            "{fam}: kept across the rotation: {s}\nthe OpenVPN client: {restarts:#?}\n{VPN}: {}",
+            r.ip(&format!("{} route show dev {VPN}", fam.flag()))
+                .unwrap_or_else(|e| format!("{e:#}"))
         );
         assert!(downs(&f, fam, mark)?.is_empty() && edges(&f, fam, mark)?.is_empty());
     }
