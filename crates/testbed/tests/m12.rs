@@ -493,7 +493,10 @@ fn as92_every_feature_in_the_status_document() -> Result<()> {
     r.run("nft", ["delete", "table", "inet", "polywan"])?;
     // Its own event, whatever other finding about the daemon is active
     // (FR-API-7: the daemon's findings are one incident per code).
-    appearance_event(&t, &f, cursor, code, "polywan")?;
+    let event = appearance_event(&t, &f, cursor, code, "polywan")?;
+    assert_eq!(event["code"], code.as_str(), "{event:#}");
+    // No related code (the field is left out when empty).
+    assert!(event["related"].is_null(), "{event:#}");
     let mut seen = None;
     t.wait_for(
         "kill_switch_compromised, active or ended",

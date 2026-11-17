@@ -88,7 +88,9 @@ impl Incidents {
         for f in findings {
             if detection(f.code()) {
                 members.entry(key(f)).or_default().push(f);
-            } else if f.code().meta().lifecycle.is_some() {
+            } else if f.code().meta().lifecycle.is_some() && f.object().kind != ObjectKind::Daemon {
+                // The daemon's incidents are independent: no automatic
+                // association with its other codes (Codex KSI-8).
                 others.entry(f.object()).or_default().insert(f.code());
             }
         }
