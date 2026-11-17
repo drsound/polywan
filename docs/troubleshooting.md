@@ -90,6 +90,7 @@ The path is `down` and not ready with reason `gateway_lost` or `address_lost`. P
 - When no IPv6 default route appears within 30 seconds of startup or of the link coming up, the log says `no IPv6 default route discovered on IFACE ...` with the likely cause: `accept_ra = 1` with forwarding; `accept_ra = 0` with no user-space client installing the route; or no Router Advertisement with a non-zero router lifetime arrived at all. A static `gateway` (usually the provider router's link-local address, for example `fe80::1`) avoids depending on Router Advertisements.
 - The log says `the only default routes on IFACE use a nexthop group`: something installed the default route through a nexthop group, which PolyWAN does not use. Configure a static `gateway`, or install the route differently. Routes through a single nexthop object, which systemd-networkd installs for Router Advertisements, work.
 - The provider gives only a delegated prefix and no address on the uplink: the uplink has no source of its own. This works only with a static `source` assigned to another interface (typically the router's LAN address from the delegated prefix) and `nat = "snat"`.
+- The path was ready, the interface was set down and up again (`ip link set IFACE down`, then `up`), and the path stays `address_lost` for a few seconds: with `net.ipv6.conf.IFACE.keep_addr_on_down = 0`, the kernel's default, the interface lost its IPv6 addresses when it went down, and the path becomes ready again only once the address is configured again from the next Router Advertisement and duplicate address detection has finished. Nothing needs fixing: the path comes back by itself.
 
 ## The status is degraded
 
@@ -148,6 +149,18 @@ While offload is active, an interface that is not eligible keeps its connections
 - **The nftables table was flushed**: a `flush ruleset` deletes PolyWAN's table too: Debian's default `/etc/nftables.conf` starts with one, so reloading `nftables.service` with it, or stopping the service, removes PolyWAN's marking. PolyWAN replaces it at the next full reconciliation (every `reconcile_interval`, default 60 s); meanwhile new connections are not assigned an uplink id and established ones are not restored. Delete only your own tables in your ruleset file instead of flushing everything.
 - **Flow offload**: offloaded traffic bypasses the marking (see [the status is degraded](#the-status-is-degraded)).
 - **Local-network connections when PolyWAN starts or reloads, with the kill switch on, on Linux 7.0 to 7.2**: these kernels briefly treat a newly created interval set as empty while they commit a ruleset (fixed upstream by commit 1e3b9e1c77fe, "netfilter: nf_tables: call set ops .commit when building new ruleset blob", in no release yet). PolyWAN creates its table again at each start, restart or upgrade and at each reload that changes its structure, so a packet of a connection to an uplink's local network (the modem, a NAS behind it) that leaves during those few microseconds is rejected as if it were not local, and a TCP connection is reset. Nothing leaves outside the VPN: the error is on the blocking side. A connection with traffic in flight at that instant (a large copy to the modem's network) breaks and must be started again; interactive sessions are rarely affected. Other kernels are not affected.
+
+## A rejected connection waits for its timeout
+
+A connection that PolyWAN rejects (an empty active set, a terminal policy without a usable line, a pinned uplink that is no longer ready, the kill switch) normally fails at once, with "Network is unreachable", "No route to host" or a reset. Sometimes the same program waits for its own timeout instead. The kernel limits how many of these errors it sends to one host in a short time (for IPv4, `net.ipv4.route.error_cost` and `net.ipv4.route.error_burst`), and a client can miss an error that arrives while it is still connecting: its attempt then times out. The connection was rejected all the same, and nothing left through another line.
+
+**What to do:** find out why it is rejected, with `polywan status` (the active set, the line's health, the policy's selection, the kill switch's blocked destinations). A program that retries gets its error at a later attempt.
+
+## IPv6 traffic of the router leaves through a drained line
+
+The router's own IPv6 connections that are not bound to an address normally follow the balancing. When their first lookup is rejected (for example while the active set is empty), the kernel picks a source address among those of all interfaces and tries again, and that address's rule then sends the connection through its line while that line is ready, even when it is drained, has no `priority` or is outside every selection: see [the IPv6 retry](how-it-works.md#traffic-of-the-router-itself). PolyWAN cannot tell this retry from a program that chose the address.
+
+**What to do:** nothing, if the traffic may use that line. To keep the router's traffic off a line entirely, bind the program to another line's address or interface, or turn the kill switch on: the retry then leaves directly through a line only where one of the kill switch's exceptions applies.
 
 ## Port forwarding or inbound connections do not work
 

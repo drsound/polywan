@@ -10,3 +10,4 @@ Complete configurations for common setups, each with the operating system's side
 - [IPv6 choices](ipv6.md): masquerade with ULA, no translation, source NAT, Router Advertisements on the uplinks.
 - [Reverse-path filtering](reverse-path-filtering.md): the IPv4 settings PolyWAN uses and an nftables filter for IPv6.
 - [Larger setups](larger-setups.md): four uplinks, a DMZ, policies, notifications and metrics.
+- [Containers and virtual machines](home-lab.md): Docker, libvirt and Incus bridges as downlinks or in host mode, their NAT, published ports and flow offload.

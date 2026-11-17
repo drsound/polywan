@@ -84,6 +84,10 @@ How local policies select services and slices is in [services and slices](how-it
 
 On an IPv6-only network, NetworkManager (1.58 and later) can translate IPv4 over IPv6 (CLAT): it gives the line the address 192.0.0.5 and an IPv4 default route through the provider's IPv6 router. PolyWAN does not route IPv4 through such a line: its IPv4 path is not ready and the status shows `clat_unsupported`. While another line has IPv4, your IPv4 traffic uses that line. On a router or laptop whose only IPv4 comes through translation, remove `[uplink.ipv4]` from every line: the system then routes IPv4 through the translation itself, without PolyWAN's health checks and failover for IPv4. With the kill switch on, that IPv4 traffic is blocked.
 
+## Very large routing tables
+
+PolyWAN keeps in memory every route of the routing tables of other software and reads them again as they change, to follow the lines' gateways and local networks and the overlays' routes. A table with very many routes, such as a full Internet routing table from a BGP daemon in a VRF, therefore costs memory, and CPU while its routes change. It was tested with 100 000 routes in another table replaced 1 000 times a second: a line's failure still took it out of the balancing within the usual time, with the router's CPU busy meanwhile. Nothing is reported.
+
 ## Not reported, or not detected reliably
 
 PolyWAN warns about what it can detect reliably: a warning that can be wrong teaches you to ignore warnings. What follows it leaves unreported on purpose, because it changes nothing, or cannot tell reliably.
@@ -502,7 +506,7 @@ A declared VPN interface exists, but PolyWAN cannot derive its routing from the 
 
 A Tailscale overlay and a WireGuard overlay are declared together, and the WireGuard overlay's wg-quick file sets no `MTU`. When a Tailscale exit node is active, wg-quick picks its packet size from the route it sees at start, which then goes through Tailscale and gives a size too small for IPv6, so the WireGuard VPN may fail to start. NetworkManager's WireGuard profiles are not concerned.
 
-**Remedy:** Add the line the message gives under `[Interface]` in `/etc/wireguard/INTERFACE.conf`: `MTU = N`, where N is the smallest MTU of your lines minus 80 (1412 for a PPPoE line at 1492, 1420 for Ethernet at 1500).
+**Remedy:** Add the line the message gives under `[Interface]` in `/etc/wireguard/INTERFACE.conf`: `MTU = N`, where N is the smallest MTU of your lines minus 80 (1412 for a PPPoE line at 1492, 1420 for Ethernet at 1500). When that result is below 1280, the message says that IPv6 cannot run inside the tunnel on these lines.
 
 #### `policy_bypasses_overlay`
 
@@ -922,7 +926,7 @@ A rule writes the packet or connection mark of established traffic. Accelerated 
 
 *Severity:* warning. *Reported in:* the status, check-config. *Event:* `offload_changed`. *Feature:* offload.
 
-PolyWAN cannot tell whether a rule or a traffic-control filter suits offload: an expression it does not classify, a `bpf` classifier, an `ipt` ematch, a set or table it could not read, or traffic control it could not read. Offload stays active, and accelerated packets skip the rule after a connection's first packets. This code only warns: it never suspends offload.
+PolyWAN cannot tell whether a rule or a traffic-control filter suits offload: an expression it does not classify, a `bpf` classifier, an `ipt` ematch, a set or table it could not read, traffic control it could not read, or a BPF program attached to the way out of an accelerated device with TCX (Linux 6.6 and later), which is not a traffic-control object and whose purpose PolyWAN cannot read; attaching such a program raises no notification, so it is found at the next full reconciliation (`routing.reconcile_interval`). Offload stays active, and accelerated packets skip the rule after a connection's first packets. This code only warns: it never suspends offload.
 
 **Remedy:** Check that the rule does not need to see every packet of established connections, or that the filter does not classify by the packet mark; if it does, set `flow_offload = "off"`. When traffic control could not be read, check the system log for the cause; PolyWAN reads it again at the next change.
 

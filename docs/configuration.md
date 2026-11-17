@@ -108,7 +108,7 @@ How the tables nest: each `[[uplink]]` (double brackets) starts a new uplink, an
 
 In `managed` mode PolyWAN installs and maintains the nftables table `inet polywan`. In `external` mode it never changes nftables: you load the output of `polywan export-nft` yourself, and again after every change of the configuration that changes it; PolyWAN reports a loaded table whose numbers or policies differ from the configuration as `external_ruleset_mismatch`. PolyWAN still runs `nft` in both modes, to read the ruleset for its checks. See [the nftables table](how-it-works.md#the-nftables-table).
 
-`nat_priority` is the priority of PolyWAN's source NAT chain in the postrouting hook; it must come after the marking chain at −150.
+`nat_priority` is the priority of PolyWAN's source NAT chain in the postrouting hook; it must come after the marking chain at −150. Source NAT chains of all tables at that hook run in order of priority, the lowest first (chains of equal priority in an order that depends on when they were registered), and the first one that translates a connection decides its address for the connection's whole life: a NAT rule of your own ruleset at a priority below `nat_priority` takes precedence over PolyWAN's, and one above it applies only to connections PolyWAN does not translate.
 
 ## Downlinks
 

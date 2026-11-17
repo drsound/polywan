@@ -48,6 +48,43 @@ net.ipv6.conf.default.accept_ra = 2
 
 This applies to every interface created afterwards, which is what a router normally wants on its uplinks; interfaces whose IPv6 a network manager configures (with `accept_ra = 0`) are unaffected. PolyWAN's IPv6 path on `ppp0` becomes ready once the provider's router has announced itself, with its link-local address as the gateway.
 
+## With NetworkManager
+
+Where NetworkManager manages the router's interfaces, it starts and restarts pppd itself. `/etc/NetworkManager/system-connections/dsl.nmconnection`, owned by root with mode 0600 (it holds the password), for the modem's port with the hardware address `02:00:5E:10:00:01`:
+
+```ini
+[connection]
+id=dsl
+type=pppoe
+autoconnect=true
+
+# The Ethernet device itself, found by its hardware address whatever its
+# name. No pppoe.parent: the session replaces whatever else the device ran
+# (a desktop's automatic DHCP connection, whose failure would take a
+# session on top of it down).
+[ethernet]
+mac-address=02:00:5E:10:00:01
+
+[pppoe]
+username=customer@provider.example
+password=SECRET
+
+[ipv4]
+method=auto
+# Higher than the other lines' metrics: the session's default route is
+# then not the one the router itself prefers while PolyWAN is stopped.
+route-metric=300
+
+[ipv6]
+method=auto
+# Needed when the file is written by hand: without it, NetworkManager
+# 1.54 and 1.56 configure no IPv6 address on the PPP link.
+addr-gen-mode=default
+route-metric=300
+```
+
+Then `nmcli connection reload` and `nmcli connection up dsl`. `nmcli connection add type pppoe ifname wan2 con-name dsl username customer@provider.example password SECRET` makes a similar profile that finds the Ethernet device by its name instead of its hardware address, and writes `addr-gen-mode` itself. NetworkManager names the PPP interface `ppp0` when it is the only PPP link, which is the name PolyWAN's configuration below uses; NetworkManager handles the Router Advertisements on it, so the `accept_ra` setting above is not needed. See also the [NetworkManager recipe](networkmanager.md).
+
 ## PolyWAN
 
 The PPPoE line as a third uplink, the last resort, next to two Ethernet uplinks:
@@ -118,3 +155,5 @@ and `polywan status` shows the uplink as eligible. After editing the line's opti
 ## What was tested
 
 The acceptance suite runs a PPPoE uplink with pppd (`plugin pppoe.so`, `unit 0`, `noipdefault`, `+ipv6`, `persist`, MTU 1492) against an rp-pppoe server, on Debian 12, Debian 13 and Ubuntu 26.04, with kernel SLAAC through `net.ipv6.conf.default.accept_ra = 2`: IPv4 and IPv6 over the session, a path joining and leaving a multi-member active set, reconnections that recreate `ppp0`, ICMP errors and path MTU discovery through the 1492-byte link. In the suite, pppd's `ip-up` script also installs a default route through `ppp0`, as `defaultroute` would.
+
+The NetworkManager profile above (with the test's own address and credentials) runs in virtual machines of Ubuntu 26.04 (NetworkManager 1.54.3), Fedora 44 (1.56.1) and Arch Linux (1.58.1), carrying the router's traffic over three uplinks.
