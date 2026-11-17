@@ -800,7 +800,11 @@ fn all_kept(t: &Topology, entries: &[Entry]) -> Result<bool> {
     // again by the flow's next packet on the same processor gets the same
     // id (measured on 7.1: 40 of 40 pinned to one processor, 0 of 40
     // unpinned; a first sighting in CI, AS-75's total outage); one moved to
-    // another line differs in its reply tuple's translated address.
+    // another line differs in its reply tuple's translated address. One
+    // created again through the same line can match both, so a case whose
+    // flow returns to its line proves the deletion with the sender paused
+    // (the main-route case), and `true` here is evidence, never proof, of
+    // an uninterrupted entry (the deletion counts complete it).
     Ok(entries
         .iter()
         .all(|e| udp_entry(&now, e.original.src, port_of(e)).is_some_and(|n| n.id == e.id && n.reply == e.reply)))
@@ -1212,6 +1216,12 @@ fn as75_main_routes_unlabelled_flows_and_a_vpn_default() -> Result<()> {
         .sh(&format!("ip route add {}/32 via {gw} dev wana", plan::server(fam, 6)))?;
     let (flows, main) = labelled_flows(&t, fam, &[(5902, 6)])?;
     let cursor = f.latest_event()?;
+    // The flow paused across the evaluation: main routes it through a
+    // again, so an entry created again by its next packet could keep the
+    // deleted one's id and translation (Codex PKC-1); its absence is the
+    // deletion's proof. Its last packet is at most about 16 s old at the
+    // evaluation, within UDP's 30 s timeout.
+    flows[0].pause()?;
     t.upstream_down(Uplink::A)?;
     f.wait_event(
         cursor,
@@ -1222,7 +1232,10 @@ fn as75_main_routes_unlabelled_flows_and_a_vpn_default() -> Result<()> {
     )
     .with_context(|| f.log())?;
     evaluated_on_time(&f, cursor, "a")?;
-    assert!(!kept(&t, &main[0])?);
+    let now = conntrack(&t)?;
+    let gone = udp_entry(&now, main[0].original.src, port_of(&main[0]));
+    assert!(gone.is_none(), "the main-routed entry deleted: {gone:?}");
+    flows[0].resume()?;
     let s = f.status()?;
     let w = finding(&s, Code::UdpUnlabelledFlows).context("the unlabelled flows reported")?;
     assert_eq!(w["object"]["name"], "a/ipv4", "{w}");

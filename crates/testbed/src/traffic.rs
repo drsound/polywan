@@ -598,6 +598,25 @@ impl Topology {
 /// Background UDP flows of [`Topology::udp_flows`], stopped when dropped.
 pub struct UdpFlows(std::process::Child);
 
+impl UdpFlows {
+    /// Stops sending (SIGSTOP), so that an entry deleted meanwhile is not
+    /// created again by the next packet.
+    pub fn pause(&self) -> Result<()> {
+        self.signal(nix::sys::signal::Signal::SIGSTOP)
+    }
+
+    /// Sends again after [`UdpFlows::pause`] (SIGCONT).
+    pub fn resume(&self) -> Result<()> {
+        self.signal(nix::sys::signal::Signal::SIGCONT)
+    }
+
+    fn signal(&self, signal: nix::sys::signal::Signal) -> Result<()> {
+        // `ip netns exec` executes the agent itself: the child is the sender.
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(self.0.id()).context("the sender's pid")?);
+        nix::sys::signal::kill(pid, signal).with_context(|| format!("{signal} to the UDP sender"))
+    }
+}
+
 impl Drop for UdpFlows {
     fn drop(&mut self) {
         let _ = self.0.kill();
