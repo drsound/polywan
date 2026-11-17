@@ -853,6 +853,10 @@ log "install \$?"
 log "group \$(chroot \$root getent group polywan | cut -d: -f1)"
 log "unit \$(test -f "\$root/usr/lib/systemd/system/$UNIT" && echo installed)"
 log "enabled \$(ls "\$root"/etc/systemd/system/*/$UNIT 2>/dev/null | wc -l)"
+# Enabled before the removal, offline: the .rpm and the AUR package
+# disable it there too (Codex PKC-3); dpkg's removal keeps it until purge.
+systemctl --root=\$root enable $UNIT >>$work/altroot.log 2>&1
+log "enabled before removal \$(ls "\$root"/etc/systemd/system/*/$UNIT 2>/dev/null | wc -l)"
 mkdir -p "\$root/etc/polywan" "\$root$STATE"
 cp $CONFIG "\$root$CONFIG"
 echo '{}' >"\$root$STATE/manifest.json"
@@ -863,6 +867,7 @@ aur) pacman --sysroot \$root -R --noconfirm polywan-bin >>$work/altroot.log 2>&1
 esac
 log "remove \$?"
 log "state \$(test -e "\$root$STATE/manifest.json" && echo kept)"
+log "enabled after removal \$(ls "\$root"/etc/systemd/system/*/$UNIT 2>/dev/null | wc -l)"
 EOF
 rm -f $work/altroot.log
 FORMAT=$FORMAT unshare --mount --propagation private sh $work/altroot.sh >"$out" 2>&1
@@ -877,6 +882,8 @@ said "not enabled" "enabled 0"
 said "removal skips cleanup" "may not be the target system's (a chroot or an alternative root)"
 said "removal succeeds" "remove 0"
 said "the manifest stays" "state kept"
+unsaid "enabled in the root before the removal" "enabled before removal 0"
+deb || said "the removal disables it in the root" "enabled after removal 0"
 refute "no polywan group on the host" getent group polywan
 refute "no unit on the host" test -e /usr/lib/systemd/system/$UNIT
 refute "nothing installed on the host" pm_known
@@ -902,6 +909,10 @@ chroot "\$root" ischroot; log "ischroot \$?"
 log "group \$(chroot "\$root" getent group polywan | cut -d: -f1)"
 log "unit \$(test -f "\$root/usr/lib/systemd/system/$UNIT" && echo installed)"
 log "enabled \$(ls "\$root"/etc/systemd/system/*/$UNIT 2>/dev/null | wc -l)"
+# Enabled before the removal, offline: the .rpm and the AUR package
+# disable it there too (Codex PKC-3); dpkg's removal keeps it until purge.
+systemctl --root=\$root enable $UNIT >>$work/altroot.log 2>&1
+log "enabled before removal \$(ls "\$root"/etc/systemd/system/*/$UNIT 2>/dev/null | wc -l)"
 mkdir -p "\$root/etc/polywan" "\$root$STATE"
 cp $CONFIG "\$root$CONFIG"
 echo '{}' >"\$root$STATE/manifest.json"
