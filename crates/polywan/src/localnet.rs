@@ -185,8 +185,8 @@ fn link_scoped(p: &IpNet) -> bool {
 /// PK9-F52), by overlay: conservatively, every table holding a route
 /// through the overlay's interface, derived or not, and the derived table;
 /// in `main`, only the routes through the interface. One walk of the
-/// family's routes outside `main`, then `main` and the overlays' tables,
-/// whatever the number of overlays. An overlay that
+/// family's tables other than `main`, then `main` and the overlays'
+/// tables, whatever the number of overlays. An overlay that
 /// routes nothing of the family, absent or present before its routes
 /// (Tailscale before its login, wg-quick resolving its endpoint), is cut
 /// by what `remembered` gives for it (what it routed when last routing
@@ -206,11 +206,11 @@ fn overlay_prefixes(
         .collect();
     let mut out: Vec<(IpNet, usize)> = Vec::new();
     if !present.is_empty() {
-        let routes = || {
-            system
-                .routes_in_tables(family, 0..=u32::MAX)
-                .filter(|r| r.kind != RouteType::Throw)
-        };
+        // Every table but `main`, by key range: `main` is read below.
+        let routes = system
+            .routes_in_tables(family, 0..=TABLE_MAIN - 1)
+            .chain(system.routes_in_tables(family, TABLE_MAIN + 1..=u32::MAX))
+            .filter(|r| r.kind != RouteType::Throw);
         let through = |r: &ObservedRoute| {
             present
                 .iter()
@@ -219,7 +219,7 @@ fn overlay_prefixes(
                 .collect::<Vec<_>>()
         };
         let mut tables: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
-        for r in routes().filter(|r| r.table != TABLE_MAIN && !scope.is_polywan(r.table)) {
+        for r in routes.filter(|r| !scope.is_polywan(r.table)) {
             for i in through(r) {
                 tables.entry(r.table).or_default().insert(i);
             }
@@ -229,22 +229,23 @@ fn overlay_prefixes(
                 tables.entry(d.table).or_default().insert(*i);
             }
         }
-        // The second walk reads only `main` and the tables found above:
-        // a full table elsewhere (RT27) is walked once, not twice.
-        let main = system
+        // Then only `main` and the tables found above: a full table
+        // elsewhere (RT27) is walked once, `main` once.
+        for r in system
             .routes_in(family, TABLE_MAIN)
             .filter(|r| r.kind != RouteType::Throw)
-            .map(|r| (r, through(r)));
-        let owned = tables.iter().filter(|(t, _)| **t != TABLE_MAIN).flat_map(|(t, o)| {
-            system
-                .routes_in(family, *t)
-                .filter(|r| r.kind != RouteType::Throw)
-                .map(move |r| (r, o.iter().copied().collect::<Vec<usize>>()))
-        });
-        for (r, owners) in main.chain(owned) {
+        {
             let p = crate::detect::prefix(r);
-            if !owners.is_empty() && cuts(&p) {
-                out.extend(owners.into_iter().map(|i| (p, i)));
+            if cuts(&p) {
+                out.extend(through(r).into_iter().map(|i| (p, i)));
+            }
+        }
+        for (t, owners) in tables.iter().filter(|(t, _)| **t != TABLE_MAIN) {
+            for r in system.routes_in(family, *t).filter(|r| r.kind != RouteType::Throw) {
+                let p = crate::detect::prefix(r);
+                if cuts(&p) {
+                    out.extend(owners.iter().map(|i| (p, *i)));
+                }
             }
         }
     }
