@@ -150,7 +150,7 @@ struct Unknown;
 /// them, `#` starts a comment to the end of the line, quotes group, a
 /// backslash escapes (with C's letters, octal and hexadecimal forms), a
 /// backslash before a newline joins the lines.
-fn lex(text: &[u8]) -> Vec<String> {
+pub(crate) fn lex(text: &[u8]) -> Vec<String> {
     let mut words = Vec::new();
     let mut i = 0;
     let next = |i: &mut usize| {

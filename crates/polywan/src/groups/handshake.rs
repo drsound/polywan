@@ -573,6 +573,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "rewrites the fuzz seeds: cargo test -p polywan --lib fuzz_seeds -- --ignored"]
+    fn fuzz_seeds() {
+        // The answers target's selector: 1 (200), 4 (409), 10 (503).
+        for (name, selector, o) in [
+            ("attached", 1, Outcome::Attached),
+            ("unattached", 1, Outcome::Unattached(UnattachedReason::NotReloaded)),
+            ("refused", 4, Outcome::Refused(ErrorCode::PeerMismatch, "m".into())),
+        ] {
+            crate::fuzzing::seed(
+                "answers",
+                &format!("handshake-{name}"),
+                Some(selector),
+                &o.answer().body,
+            );
+        }
+        crate::fuzzing::seed(
+            "answers",
+            "handshake-busy",
+            Some(10),
+            br#"{"error": {"code": "busy", "message": "m"}}"#,
+        );
+    }
+
+    #[test]
     fn fr_api_3_answers_round_trip_and_unknown_values_stop_the_service() {
         let ok = hyper::StatusCode::OK;
         for o in [

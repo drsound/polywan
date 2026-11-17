@@ -1,0 +1,37 @@
+# Planner golden configuration (plan::tests): host mode, a strategy and
+# local policies of a user, a terminal user and a group.
+[routing]
+fwmark_mask = 0x00ff0000
+[[uplink]]
+name = "wifi"
+interface = "wlan0"
+priority = 1
+[uplink.ipv4]
+[uplink.ipv6]
+[[uplink]]
+name = "phone"
+interface = "usb0"
+priority = 2
+[uplink.ipv4]
+[[strategy]]
+name = "wifi-first"
+tiers = [["wifi"], ["phone"]]
+[[policy]]
+name = "work vpn"
+scope = "local"
+user = 1000
+destination = "198.51.100.0/24"
+protocol = "udp"
+destination_port = 1194
+strategy = "wifi-first"
+[[policy]]
+name = "backups only on wifi"
+scope = "local"
+user = 34
+uplink = "wifi"
+fallback = "block"
+[[policy]]
+name = "updates"
+scope = "local"
+unit = "apt-daily.service"
+uplink = "phone"

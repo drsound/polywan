@@ -680,7 +680,7 @@ fn status(payload: &[u8]) -> Result<i32, Error> {
 pub(super) fn ack_error(payload: &[u8]) -> Result<Option<KernelError>, Error> {
     let code = status(payload)?;
     Ok((code != 0).then(|| KernelError {
-        errno: -code,
+        errno: code.wrapping_neg(),
         extack: parse_extack(&payload[4..]),
     }))
 }
@@ -690,7 +690,7 @@ pub(super) fn ack_error(payload: &[u8]) -> Result<Option<KernelError>, Error> {
 pub(super) fn done_error(payload: &[u8]) -> Result<Option<KernelError>, Error> {
     let code = status(payload)?;
     Ok((code != 0).then(|| KernelError {
-        errno: -code,
+        errno: code.wrapping_neg(),
         extack: super::extack_at(payload, 4),
     }))
 }
@@ -816,7 +816,7 @@ pub async fn offloaded(within: Duration) -> Result<Offloaded, Error> {
 
 /// Parses one datagram of the dump of `seq` into `out`; whether the dump
 /// ended.
-fn parse_dump(datagram: &[u8], seq: u32, out: &mut Vec<Entry>) -> Result<bool, Error> {
+pub(crate) fn parse_dump(datagram: &[u8], seq: u32, out: &mut Vec<Entry>) -> Result<bool, Error> {
     let mut done = false;
     each_part(datagram, |p| {
         if p.seq != seq || done {
@@ -1033,6 +1033,37 @@ mod tests {
         assert!(l.any_polywan());
         assert!(!Labels::of([5, 62]).any_polywan());
         assert_eq!(Labels::of([127]).0[15], 0x80);
+    }
+
+    #[test]
+    #[ignore = "rewrites the fuzz seeds: cargo test -p polywan --lib fuzz_seeds -- --ignored"]
+    fn fuzz_seeds() {
+        let mut e = Entry::for_tests(
+            udp("10.1.0.2", "198.18.100.1", 40000, 5009),
+            77,
+            0x0100_0000,
+            Some(Labels::of([BIT_R, 65])),
+        );
+        e.reply = Some(udp("198.18.100.1", "192.0.2.10", 5009, 40000));
+        e.status = IPS_SRC_NAT | IPS_OFFLOAD;
+        let mut help = Vec::new();
+        attribute(&mut help, CTA_HELP_NAME, b"sip\0");
+        let mut extra = Vec::new();
+        nested(&mut extra, CTA_HELP, &help);
+        attribute(&mut extra, CTA_ZONE, &3u16.to_be_bytes());
+        let mut d = entry_message(1, 2, &e, &extra);
+        d.extend_from_slice(&done(1, 0));
+        crate::fuzzing::seed("netlink", "conntrack-dump", Some(2), &d);
+    }
+
+    #[test]
+    fn an_error_code_of_i32_min_is_reported_not_negated_into_a_panic() {
+        // Fuzzing (tests/fuzz/netlink/crash-ba35e1c6…): an NLMSG_ERROR or
+        // NLMSG_DONE status of i32::MIN overflowed its negation in builds
+        // with overflow checks; it is reported as it is read.
+        let code = i32::MIN.to_ne_bytes();
+        assert_eq!(ack_error(&code).unwrap().map(|e| e.errno), Some(i32::MIN));
+        assert_eq!(done_error(&code).unwrap().map(|e| e.errno), Some(i32::MIN));
     }
 
     #[test]

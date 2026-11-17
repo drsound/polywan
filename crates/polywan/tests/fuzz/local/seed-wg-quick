@@ -1,0 +1,6 @@
+[Interface]
+PrivateKey = x
+[Peer]
+PublicKey = y
+Endpoint = vpn.example.org:51820
+AllowedIPs = 0.0.0.0/0, ::/0

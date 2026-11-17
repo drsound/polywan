@@ -140,6 +140,17 @@ fn messages(datagram: &[u8], own: u32) -> Vec<Message> {
     out
 }
 
+/// A datagram as a subscription and a rule dump read it
+/// (`crate::fuzzing`).
+pub(crate) fn fuzz_datagram(datagram: &[u8]) {
+    let _ = Transactions {
+        own: 7,
+        ..Transactions::default()
+    }
+    .feed(datagram);
+    let _ = table_xt(&[datagram.to_vec()], 0x0001_0203);
+}
+
 /// Groups messages into transactions by port id (see the module).
 #[derive(Debug, Default)]
 struct Transactions {
@@ -748,6 +759,27 @@ mod tests {
             family,
             name: name.into(),
         }
+    }
+
+    #[test]
+    #[ignore = "rewrites the fuzz seeds: cargo test -p polywan --lib fuzz_seeds -- --ignored"]
+    fn fuzz_seeds() {
+        let notifications = [
+            object(6, INET, 100, "polywan"),
+            object(14, 2, 200, "filter"),
+            object(14, INET, 0, "polywan"),
+            generation(200, 4242),
+            generation(100, 31),
+        ]
+        .concat();
+        crate::fuzzing::seed("netlink", "nftables-notifications", Some(4), &notifications);
+        let exprs = [
+            ("match", xt_data("conntrack", 3, &[7; 168])),
+            ("counter", attribute(1, &[0; 8])),
+            ("target", xt_data("MARK", 2, &[1; 8])),
+        ];
+        let dump = [rule(0x0203, 2, "FORWARD", 4, &exprs), rules_done()].concat();
+        crate::fuzzing::seed("netlink", "nftables-rules", Some(4), &dump);
     }
 
     #[test]

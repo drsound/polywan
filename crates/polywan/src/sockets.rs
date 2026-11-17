@@ -74,7 +74,7 @@ fn unit(pid: u32) -> Option<String> {
 }
 
 /// The systemd unit in a `/proc/PID/cgroup` text.
-fn unit_of(text: &str) -> Option<String> {
+pub(crate) fn unit_of(text: &str) -> Option<String> {
     let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
     let last = path
         .rsplit('/')

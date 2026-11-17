@@ -191,6 +191,21 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "rewrites the fuzz seeds: cargo test -p polywan --lib fuzz_seeds -- --ignored"]
+    fn fuzz_seeds() {
+        let mut p = nhmsg(10, RTNH_F_ONLINK);
+        p.extend(attr(NHA_ID, &10u32.to_ne_bytes()));
+        p.extend(attr(NHA_OIF, &2u32.to_ne_bytes()));
+        p.extend(attr(NHA_GATEWAY, &"fe80::1".parse::<Ipv6Addr>().unwrap().octets()));
+        crate::fuzzing::seed(
+            "netlink",
+            "nexthop",
+            Some(0),
+            &crate::fuzzing::nlmsg(RTM_NEWNEXTHOP, 0, 0, 0, &p),
+        );
+    }
+
+    #[test]
     fn single_objects_are_parsed() {
         // As `ip nexthop add id 10 via fe80::1 dev wa onlink` is notified.
         let mut p = nhmsg(10, RTNH_F_ONLINK);

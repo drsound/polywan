@@ -278,11 +278,7 @@ async fn device(c: &zbus::Connection, path: &str) -> zbus::Result<Option<(String
     if ip6.as_str() != "/" {
         let cfg = proxy(c, ip6.as_str(), "org.freedesktop.NetworkManager.IP6Config").await?;
         let raw: Vec<Vec<u8>> = cfg.get_property("Nameservers").await.unwrap_or_default();
-        servers.extend(
-            raw.iter()
-                .filter_map(|b| <[u8; 16]>::try_from(b.as_slice()).ok())
-                .map(IpAddr::from),
-        );
+        servers.extend(ip6_nameservers(&raw));
     }
     servers.truncate(SERVERS);
     let device = Device {
@@ -296,22 +292,38 @@ async fn device(c: &zbus::Connection, path: &str) -> zbus::Result<Option<(String
 /// An IPv4 configuration's servers: `NameserverData` (1.14 and later),
 /// else the deprecated `Nameservers` (network byte order).
 async fn ip4_servers(c: &zbus::Connection, path: &str) -> Vec<IpAddr> {
-    use zbus::OwnedVariant;
     let Ok(cfg) = proxy(c, path, "org.freedesktop.NetworkManager.IP4Config").await else {
         return Vec::new();
     };
-    if let Ok(data) = cfg
-        .get_property::<Vec<std::collections::HashMap<String, OwnedVariant>>>("NameserverData")
-        .await
-    {
-        return data
-            .iter()
-            .filter_map(|m| <&str>::try_from(m.get("address")?).ok()?.parse().ok())
-            .collect();
+    if let Ok(data) = cfg.get_property::<NameserverData>("NameserverData").await {
+        return nameserver_data(&data);
     }
     let raw: Vec<u32> = cfg.get_property("Nameservers").await.unwrap_or_default();
-    raw.into_iter()
-        .map(|a| IpAddr::from(std::net::Ipv4Addr::from(u32::from_be(a))))
+    ip4_nameservers(&raw)
+}
+
+/// NetworkManager's `NameserverData` property.
+type NameserverData = Vec<std::collections::HashMap<String, zbus::OwnedVariant>>;
+
+/// The servers of an IPv6 configuration's `Nameservers`.
+fn ip6_nameservers(raw: &[Vec<u8>]) -> impl Iterator<Item = IpAddr> + '_ {
+    raw.iter()
+        .filter_map(|b| <[u8; 16]>::try_from(b.as_slice()).ok())
+        .map(IpAddr::from)
+}
+
+/// The servers of an IPv4 configuration's `NameserverData`.
+fn nameserver_data(data: &NameserverData) -> Vec<IpAddr> {
+    data.iter()
+        .filter_map(|m| <&str>::try_from(m.get("address")?).ok()?.parse().ok())
+        .collect()
+}
+
+/// The servers of an IPv4 configuration's deprecated `Nameservers`
+/// (network byte order).
+fn ip4_nameservers(raw: &[u32]) -> Vec<IpAddr> {
+    raw.iter()
+        .map(|a| IpAddr::from(std::net::Ipv4Addr::from(u32::from_be(*a))))
         .collect()
 }
 
@@ -320,11 +332,25 @@ async fn ip4_servers(c: &zbus::Connection, path: &str) -> Vec<IpAddr> {
 /// out.
 async fn resolved(c: &zbus::Connection) -> zbus::Result<BTreeMap<u32, Vec<IpAddr>>> {
     let m = proxy_of(c, RESOLVED, RESOLVED_PATH, RESOLVED_MANAGER).await?;
-    let entries: Vec<(i32, i32, Vec<u8>)> = match m.get_property::<Vec<(i32, i32, Vec<u8>, u16, String)>>("DNSEx").await
-    {
-        Ok(v) => v.into_iter().map(|(i, f, a, _, _)| (i, f, a)).collect(),
+    let entries: Vec<Dns> = match m.get_property::<Vec<DnsEx>>("DNSEx").await {
+        Ok(v) => dns_of_dnsex(v),
         Err(_) => m.get_property("DNS").await?,
     };
+    Ok(resolved_servers(entries))
+}
+
+/// An entry of systemd-resolved's `DNS`: link index, family, address.
+type Dns = (i32, i32, Vec<u8>);
+/// An entry of its `DNSEx`: the same, then port and server name.
+type DnsEx = (i32, i32, Vec<u8>, u16, String);
+
+fn dns_of_dnsex(entries: Vec<DnsEx>) -> Vec<Dns> {
+    entries.into_iter().map(|(i, f, a, _, _)| (i, f, a)).collect()
+}
+
+/// systemd-resolved's `DNS` entries by link index (the global ones, index
+/// 0, left out).
+fn resolved_servers(entries: Vec<Dns>) -> BTreeMap<u32, Vec<IpAddr>> {
     let mut out: BTreeMap<u32, Vec<IpAddr>> = BTreeMap::new();
     for (index, _family, address) in entries {
         let Ok(index @ 1..) = u32::try_from(index) else {
@@ -340,11 +366,11 @@ async fn resolved(c: &zbus::Connection) -> zbus::Result<BTreeMap<u32, Vec<IpAddr
             v.push(address);
         }
     }
-    Ok(out)
+    out
 }
 
 /// The `nameserver` lines of a resolv.conf-format record.
-fn nameservers(text: &str) -> Vec<IpAddr> {
+pub(crate) fn nameservers(text: &str) -> Vec<IpAddr> {
     text.lines()
         .filter_map(|l| {
             let mut w = l.split_whitespace();
@@ -423,13 +449,63 @@ const DEVICES_MAX: usize = 8;
 /// `NM_ACTIVE_CONNECTION_STATE_ACTIVATED`.
 const ACTIVATED: u32 = 2;
 
+/// A connection's settings as `GetAppliedConnection` returns them.
+type Settings = std::collections::HashMap<String, std::collections::HashMap<String, zbus::OwnedVariant>>;
+
+/// A PPPoE connection's `pppoe.parent`, when set.
+fn pppoe_parent(applied: &Settings) -> Option<String> {
+    applied
+        .get("pppoe")
+        .and_then(|s| s.get("parent"))
+        .and_then(|v| <&str>::try_from(v).ok())
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+}
+
+/// One property value as D-Bus wire bytes (little-endian) of the type
+/// selected by `which`, through the conversion its reader applies
+/// (`crate::fuzzing`).
+pub(crate) fn fuzz_property(which: u8, bytes: &[u8]) {
+    use zbus::wire::serialized::{Context, Data};
+    let data = Data::new(bytes, Context::new(zbus::wire::LE, 0));
+    match which {
+        0 => {
+            if let Ok((raw, _)) = data.deserialize::<Vec<Vec<u8>>>() {
+                let _ = ip6_nameservers(&raw).count();
+            }
+        }
+        1 => {
+            if let Ok((d, _)) = data.deserialize::<NameserverData>() {
+                let _ = nameserver_data(&d);
+            }
+        }
+        2 => {
+            if let Ok((raw, _)) = data.deserialize::<Vec<u32>>() {
+                let _ = ip4_nameservers(&raw);
+            }
+        }
+        3 => {
+            if let Ok((v, _)) = data.deserialize::<Vec<DnsEx>>() {
+                let _ = resolved_servers(dns_of_dnsex(v));
+            }
+            if let Ok((v, _)) = data.deserialize::<Vec<Dns>>() {
+                let _ = resolved_servers(v);
+            }
+        }
+        _ => {
+            if let Ok(((applied, _), _)) = data.deserialize::<(Settings, u64)>() {
+                let _ = pppoe_parent(&applied);
+            }
+        }
+    }
+}
+
 /// The interfaces of NetworkManager's activated connections (FR-OFL-3): a
 /// PPPoE connection's over the parent of its applied settings
 /// (`pppoe.parent`, else the device it runs on, an Ethernet device);
 /// another type's not PPPoE; an interface two connections claim, unknown.
 async fn ppp(c: &zbus::Connection, nm: &zbus::Proxy<'_>) -> zbus::Result<BTreeMap<String, Finding>> {
-    use zbus::{OwnedObjectPath, OwnedVariant};
-    type Settings = std::collections::HashMap<String, std::collections::HashMap<String, OwnedVariant>>;
+    use zbus::OwnedObjectPath;
     let active: Vec<OwnedObjectPath> = nm.get_property("ActiveConnections").await?;
     let mut found = BTreeMap::new();
     for a in active.iter().take(ACTIVE_MAX) {
@@ -447,13 +523,7 @@ async fn ppp(c: &zbus::Connection, nm: &zbus::Proxy<'_>) -> zbus::Result<BTreeMa
             }
             let finding = if kind == "pppoe" {
                 let (applied, _version): (Settings, u64) = device.call("GetAppliedConnection", &(0u32,)).await?;
-                let parent = applied
-                    .get("pppoe")
-                    .and_then(|s| s.get("parent"))
-                    .and_then(|v| <&str>::try_from(v).ok())
-                    .filter(|p| !p.is_empty())
-                    .map(str::to_owned);
-                let device = match parent {
+                let device = match pppoe_parent(&applied) {
                     Some(p) => p,
                     None => device.get_property("Interface").await?,
                 };

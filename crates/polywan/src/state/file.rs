@@ -37,6 +37,20 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Every kind.
+    pub const ALL: [Kind; 10] = [
+        Kind::Manifest,
+        Kind::Window,
+        Kind::Overlays,
+        Kind::Drain,
+        Kind::Email,
+        Kind::Run,
+        Kind::Health,
+        Kind::StateDir,
+        Kind::Attachment,
+        Kind::Clock,
+    ];
+
     pub fn word(self) -> &'static str {
         match self {
             Kind::Manifest => "manifest",
@@ -75,7 +89,7 @@ impl Kind {
         }
     }
 
-    fn header(self, format: u32) -> String {
+    pub(crate) fn header(self, format: u32) -> String {
         format!("polywan {} {MAJOR} {format}\n", self.word())
     }
 }

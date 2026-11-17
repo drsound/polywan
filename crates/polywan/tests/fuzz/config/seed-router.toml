@@ -1,0 +1,47 @@
+# Planner golden configuration (plan::tests): three uplinks, a strategy
+# and per-uplink selections named by forwarded policies.
+[routing]
+fwmark_mask = 0x00ff0000
+[[downlink]]
+interface = "lan"
+[[uplink]]
+name = "a"
+interface = "wana"
+priority = 1
+weight = 3
+[uplink.ipv4]
+[uplink.ipv6]
+nat = "masquerade"
+[[uplink]]
+name = "b"
+interface = "wanb"
+priority = 1
+[uplink.ipv4]
+[[uplink]]
+name = "c"
+interface = "ppp0"
+[uplink.ipv4]
+[uplink.ipv6]
+nat = "masquerade"
+[[strategy]]
+name = "c-first"
+tiers = [["c"], ["a", "b"]]
+last_resort = "block"
+[[policy]]
+name = "smtp via a"
+family = "ipv4"
+source = "198.51.100.25"
+protocol = "tcp"
+destination_port = 25
+uplink = "a"
+fallback = "block"
+[[policy]]
+name = "voip"
+protocol = "udp"
+destination_port = "5060-5070"
+strategy = "c-first"
+[[policy]]
+name = "web via b"
+protocol = "tcp"
+destination_port = 443
+uplink = "b"

@@ -1,0 +1,43 @@
+# Generator golden configuration (nft::tests): a router with the kill
+# switch, two overlays, the local-network key, a strategy and forwarded
+# policies; the test adds transports, local networks and a portal window.
+[routing]
+overlay_kill_switch = true
+overlay_kill_switch_allow_local_network = true
+[[downlink]]
+interface = "lan"
+[[uplink]]
+name = "a"
+interface = "wana"
+priority = 1
+[uplink.ipv4]
+[uplink.ipv6]
+nat = "masquerade"
+[[uplink]]
+name = "b"
+interface = "wanb"
+priority = 1
+[uplink.ipv4]
+[[overlay]]
+interface = "wg0"
+[[overlay]]
+interface = "tailscale0"
+[[strategy]]
+name = "b-first"
+tiers = [["b"], ["a"]]
+[[policy]]
+name = "voip"
+protocol = "udp"
+destination_port = "5060-5070"
+strategy = "b-first"
+[[policy]]
+name = "bank"
+family = "ipv4"
+destination = "203.0.113.0/24"
+uplink = "a"
+fallback = "block"
+[[policy]]
+name = "web via b"
+protocol = "tcp"
+destination_port = 443
+uplink = "b"

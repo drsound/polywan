@@ -195,7 +195,7 @@ async fn dump(
 
 /// Parses one datagram of the dump of `seq` into `out`; whether the dump
 /// ended.
-fn parse(datagram: &[u8], seq: u32, protocol: Protocol, out: &mut Vec<Socket>) -> Result<bool, ReadError> {
+pub(crate) fn parse(datagram: &[u8], seq: u32, protocol: Protocol, out: &mut Vec<Socket>) -> Result<bool, ReadError> {
     let mut off = 0;
     while off + NLMSG_HEADER <= datagram.len() {
         let word = |at: usize| u32::from_ne_bytes(datagram[off + at..off + at + 4].try_into().expect("four bytes"));
@@ -221,7 +221,7 @@ fn parse(datagram: &[u8], seq: u32, protocol: Protocol, out: &mut Vec<Socket>) -
                     .and_then(|b| <[u8; 4]>::try_from(b).ok())
                     .map(i32::from_ne_bytes)
                     .ok_or(ReadError::Malformed("error message"))?;
-                return match -code {
+                return match code.wrapping_neg() {
                     0 => Ok(true),
                     e => Err(ReadError::Kernel(e)),
                 };
@@ -307,6 +307,13 @@ mod tests {
             }
         }
         d
+    }
+
+    #[test]
+    #[ignore = "rewrites the fuzz seeds: cargo test -p polywan --lib fuzz_seeds -- --ignored"]
+    fn fuzz_seeds() {
+        crate::fuzzing::seed("netlink", "sockdiag-tcp", Some(3), &answer(1, Some(0x0100_0000)));
+        crate::fuzzing::seed("netlink", "sockdiag-udp", Some(0x81), &answer(1, None));
     }
 
     #[test]

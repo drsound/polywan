@@ -31,6 +31,8 @@ pub mod exceptions;
 pub mod external;
 pub mod flows;
 pub mod forwarding;
+#[doc(hidden)]
+pub mod fuzzing;
 pub mod groups;
 pub mod health;
 pub mod heartbeat;

@@ -1,0 +1,5 @@
+
+# generated
+nameserver 192.0.2.53
+nameserver 2001:db8::53%eth0
+search example.org

@@ -1,0 +1,7 @@
+[connection]
+id=vpn
+type=wireguard
+interface-name=wg0
+[wireguard-peer.abc=]
+endpoint=198.51.100.1:51820
+allowed-ips=0.0.0.0/0;

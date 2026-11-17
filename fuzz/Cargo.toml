@@ -1,0 +1,89 @@
+# The fuzz targets of R3 (fuzz/README.md): cargo-fuzz's layout, outside the
+# workspace (its own empty [workspace]) and never published. Each target
+# calls one entry point of polywan::fuzzing. The nightly toolchain it needs
+# is pinned in rust-toolchain.toml; libfuzzer-sys is pinned here and
+# Cargo.lock is committed (tests/gate.sh fuzz-short).
+[package]
+name = "polywan-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+polywan = { path = "../crates/polywan" }
+
+[workspace]
+
+[[bin]]
+name = "answers"
+path = "fuzz_targets/answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "api"
+path = "fuzz_targets/api.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dbus"
+path = "fuzz_targets/dbus.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "local"
+path = "fuzz_targets/local.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "netlink"
+path = "fuzz_targets/netlink.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "network"
+path = "fuzz_targets/network.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rules"
+path = "fuzz_targets/rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "state"
+path = "fuzz_targets/state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tailscale"
+path = "fuzz_targets/tailscale.rs"
+test = false
+doc = false
+bench = false

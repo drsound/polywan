@@ -1,0 +1,23 @@
+{
+  "instance": "6f1d0c2b9a8e4f3d2c1b0a9f8e7d6c5b",
+  "reset": false,
+  "truncated": false,
+  "latest": 2,
+  "events": [
+    {
+      "seq": 2,
+      "instance": "6f1d0c2b9a8e4f3d2c1b0a9f8e7d6c5b",
+      "time": "2026-10-06T09:41:55.230Z",
+      "type": "path_state_changed",
+      "object": { "kind": "path", "name": "fwa5g/ipv6", "uplink": "fwa5g", "family": "ipv6" },
+      "old": "up",
+      "new": "down",
+      "reason": "probe_failed",
+      "link": {
+        "old": { "ready": true, "carrier": true, "ifindex": 4 },
+        "new": { "ready": true, "carrier": true, "ifindex": 4 }
+      },
+      "message": "uplink fwa5g ipv6: up -> down (probe_failed)"
+    }
+  ]
+}

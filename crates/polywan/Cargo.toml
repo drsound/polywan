@@ -20,6 +20,7 @@ include = [
     "src/config/example.toml",
     "tests/**/*.rs",
     "tests/golden/*",
+    "tests/fuzz/**/*",
 ]
 
 [features]

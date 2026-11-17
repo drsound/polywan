@@ -1,0 +1,7 @@
+add chain inet polywan ofl_admit
+add chain inet polywan ofl_add
+add chain inet polywan ofl_evidence
+flush chain inet polywan ofl_admit
+flush chain inet polywan ofl_add
+flush chain inet polywan ofl_evidence
+delete flowtable inet polywan ofl_ft

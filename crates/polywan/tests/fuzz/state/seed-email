@@ -1,0 +1,2 @@
+polywan email 2 1
+{"boot_id":"","next_seq":0,"next_msg":0,"next_id":0,"batch":null,"held":null,"waiting":[],"backlog":null,"in_flight":null,"outages":[],"recovery":null,"next_outage":0,"outages_omitted":0,"suppressed":0}

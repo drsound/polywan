@@ -650,6 +650,36 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "rewrites the fuzz seeds: cargo test -p polywan --lib fuzz_seeds -- --ignored"]
+    fn fuzz_seeds() {
+        let prio = 49152 << 16 | 0x0008;
+        let messages = [
+            msg(
+                RTM_NEWQDISC,
+                0x1_0000,
+                ROOT,
+                0,
+                "cake",
+                Some(attr(TCA_CAKE_FWMARK, &0xffu32.to_ne_bytes())),
+            ),
+            msg(
+                RTM_NEWTFILTER,
+                1,
+                0x1_0000,
+                prio,
+                "flow",
+                Some(attr(TCA_FLOW_KEYS, &1u32.to_ne_bytes())),
+            ),
+            msg(RTM_NEWTFILTER, 1, 0x1_0000, prio, "fw", None),
+        ];
+        let d: Vec<u8> = messages
+            .iter()
+            .flat_map(|m| crate::fuzzing::nlmsg(m.kind, 0, 0, 0, &m.payload))
+            .collect();
+        crate::fuzzing::seed("netlink", "tc", Some(0), &d);
+    }
+
+    #[test]
     fn mark_classifiers_and_the_others() {
         let prio = 49152 << 16 | 0x0008;
         let cake = |mask: u32| {

@@ -1,0 +1,3 @@
+plugin pppoe.so
+nic-eth1 "user name" # comment
+name 'x\y'

@@ -1098,6 +1098,24 @@ async fn handle(
     }
 }
 
+/// The parsing [`handle`] does of a request's path, query and body, without
+/// a connection (`crate::fuzzing`): every role, so that every route is
+/// reached.
+pub(crate) fn fuzz_request(path: &str, query: &str, body: &[u8]) {
+    let Some(route) = Route::parse(path) else { return };
+    if route.rule().1 == Method::POST {
+        if let Ok(Body { length, .. }) = parse_body(&route, body)
+            && let Route::Uplink {
+                op: Op::PortalLogin, ..
+            } = route
+        {
+            let _ = crate::portal::length(length.as_deref());
+        }
+    } else if route == Route::Events {
+        let _ = parse_events_query(query);
+    }
+}
+
 /// The body of a write endpoint, within its bound.
 async fn read_body(req: Request<Incoming>, route: &Route) -> Result<Body, (ErrorCode, String)> {
     use http_body_util::{BodyExt, Limited};

@@ -265,15 +265,38 @@ async fn handshake(c: &zbus::Connection, name: &str) -> Result<Handshake, String
     let unit = within(name, proxy(c, path.as_str(), UNIT)).await?;
     let drop_ins: Vec<String> = within(name, unit.get_property("DropInPaths")).await?;
     let service = within(name, proxy(c, path.as_str(), "org.freedesktop.systemd1.Service")).await?;
-    type Entry = (String, Vec<String>, Vec<String>, u64, u64, u64, u64, u32, i32, i32);
-    let entries: Vec<Entry> = within(name, service.get_property("ExecStartPreEx")).await?;
-    Ok((
-        entries
-            .into_iter()
-            .map(|(path, argv, flags, ..)| super::effective::Exec { path, argv, flags })
-            .collect(),
-        drop_ins,
-    ))
+    let entries: Vec<ExecEntry> = within(name, service.get_property("ExecStartPreEx")).await?;
+    Ok((exec_entries(entries), drop_ins))
+}
+
+/// An entry of a service's `ExecStartPreEx` property.
+pub(crate) type ExecEntry = (String, Vec<String>, Vec<String>, u64, u64, u64, u64, u32, i32, i32);
+
+fn exec_entries(entries: Vec<ExecEntry>) -> Vec<super::effective::Exec> {
+    entries
+        .into_iter()
+        .map(|(path, argv, flags, ..)| super::effective::Exec { path, argv, flags })
+        .collect()
+}
+
+/// A service's `ExecStartPreEx` and `DropInPaths` as D-Bus wire bytes
+/// (little-endian), through the handshake's classification
+/// (`crate::fuzzing`).
+pub(crate) fn fuzz_exec(bytes: &[u8]) {
+    use zbus::wire::serialized::{Context, Data};
+    let data = Data::new(bytes, Context::new(zbus::wire::LE, 0));
+    let Ok(((entries, drop_ins), _)) = data.deserialize::<(Vec<ExecEntry>, Vec<String>)>() else {
+        return;
+    };
+    let entries = exec_entries(entries);
+    for fail_closed in [false, true] {
+        let expected = super::effective::Expected {
+            name: "app.service".to_owned(),
+            socket: None,
+            fail_closed,
+        };
+        let _ = super::effective::classify(&entries, &drop_ins, "/usr/bin/polywan", &expected);
+    }
 }
 
 /// What online validation asks the manager (FR-CFG-15, FR-GRP-2): each

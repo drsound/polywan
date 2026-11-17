@@ -1,0 +1,4 @@
+# The only nightly toolchain of the project, for cargo-fuzz (IMPL-1);
+# tests/gate.sh fuzz-short reads it. Shipped builds use stable.
+[toolchain]
+channel = "nightly-2026-11-12"

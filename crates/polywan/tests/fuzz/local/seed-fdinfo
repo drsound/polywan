@@ -1,0 +1,10 @@
+	pos:	0
+flags:	02000000
+mnt_id:	15
+ino:	2069
+link_type:	cgroup
+link_id:	7
+prog_tag:	0123456789abcdef
+prog_id:	42
+attach_type:	2
+cgroup_id:	1234

@@ -11,11 +11,13 @@
 #   tests/gate.sh netns-current [RUN-SUITE-ARGS...] [-- TEST-ARGS...]
 #   tests/gate.sh netns-minimum (--vm ROOTFS | --host) [RUN-SUITE-ARGS...] [-- TEST-ARGS...]
 #   tests/gate.sh release TARGET [OUTDIR]
+#   tests/gate.sh fuzz-short [SECONDS]
 #   tests/gate.sh vm-level [RUN-VM-ARGS...] [-- TEST-ARGS...]
 #
 # checks: formatting, clippy without and with every feature, the unit and
-# golden tests, the specification checks (`cargo spec`: the registries
-# equal to SPEC.md's tables, the dependency policy of IMPL-2, the coverage
+# golden tests (the fuzz targets' committed inputs replayed among them),
+# the specification checks (`cargo spec`: the registries equal to SPEC.md's
+# tables, the dependency policy of IMPL-2, the coverage
 # reports; `cargo xtask schema --check`: the JSON Schema of FR-API-5), the
 # unit file's verification and the crate as crates.io would receive it. The unit file's verification installs
 # the debug binary as /usr/bin/polywan: run it on a disposable machine.
@@ -35,6 +37,8 @@
 # upgrade cases under traffic included (the namespace suite built for
 # them); the binary and the package are left in OUTDIR (default
 # target/dist).
+# fuzz-short: every fuzz target of fuzz/ for SECONDS each (default 30), a
+# smoke run (R3), with the pinned nightly toolchain and cargo-fuzz.
 # vm-level: the vm test level (§14.1 item 3) on the machines of
 # POLYWAN_VM_CONFIG, its build included (tests/vm/run-vm.sh): before every
 # release, part of no other job.
@@ -90,6 +94,11 @@ case $job in
            echo "polywan.service: exposure above the threshold $threshold of $baseline" >&2; exit 1; }
     step "crate as crates.io would receive it"
     cargo publish -p polywan --locked --dry-run
+    # The fuzz targets' inputs travel with the crate, so that its replay
+    # test (polywan::fuzzing's) runs from the published crate too.
+    listed=$(cargo package --list --allow-dirty -p polywan | grep '^tests/fuzz/' | LC_ALL=C sort)
+    present=$(cd crates/polywan && find tests/fuzz -type f | LC_ALL=C sort)
+    [ "$listed" = "$present" ] || { echo "the crate does not hold exactly the files of tests/fuzz" >&2; exit 1; }
     ;;
 
   deny)
@@ -211,6 +220,58 @@ case $job in
       $sudo tests/package/lifecycle.sh --hooks "$suite/polywan" --suite "$suite" \
         "$out/deb-$arch"/*.deb "$tmp/earlier"/*.deb
     fi
+    ;;
+
+  fuzz-short)
+    seconds=${1:-30}
+    # The only nightly of the project, pinned (IMPL-1), with the pinned
+    # cargo-fuzz; fuzz/Cargo.lock as committed (cargo-fuzz has no --locked).
+    toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' fuzz/rust-toolchain.toml)
+    cargo_fuzz=0.13.2
+    step "toolchain $toolchain, cargo-fuzz $cargo_fuzz"
+    rustup toolchain list | grep -q "^$toolchain" || rustup toolchain install "$toolchain" --profile minimal
+    case $(cargo fuzz --version 2>/dev/null) in
+      "cargo-fuzz $cargo_fuzz") ;;
+      *) cargo install cargo-fuzz --version "$cargo_fuzz" --locked ;;
+    esac
+    lock=$(sha256sum fuzz/Cargo.lock)
+    cargo +"$toolchain" metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml >/dev/null
+    step "build"
+    # cargo-fuzz's defaults: address sanitizer, debug assertions and
+    # overflow checks (an overflow is a finding although release builds
+    # wrap).
+    cargo +"$toolchain" fuzz build
+    [ "$(sha256sum fuzz/Cargo.lock)" = "$lock" ] || { echo "the build changed fuzz/Cargo.lock" >&2; exit 1; }
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    # The targets run side by side, as many at once as this machine has
+    # processors, each for SECONDS. New inputs go to a temporary
+    # directory: the committed inputs (crates/polywan/tests/fuzz/TARGET,
+    # seeds and kept crashes) are read, never rewritten. A crash is left
+    # in fuzz/artifacts/TARGET.
+    step "fuzz every target, $seconds s each"
+    # The targets, each with its committed inputs (the replay's directories).
+    targets=$(cargo +"$toolchain" fuzz list)
+    [ -n "$targets" ]
+    [ "$targets" = "$(ls crates/polywan/tests/fuzz)" ] \
+      || { echo "the fuzz targets differ from crates/polywan/tests/fuzz's directories" >&2; exit 1; }
+    printf '%s\n' "$targets" | TOOLCHAIN=$toolchain SECONDS_EACH=$seconds WORK=$work \
+      xargs -P "$(nproc)" -I '{}' sh -c '
+        mkdir "$WORK/{}"
+        cargo +"$TOOLCHAIN" fuzz run "{}" "$WORK/{}" "crates/polywan/tests/fuzz/{}" -- \
+          -max_total_time="$SECONDS_EACH" -timeout=10 -max_len=65536 -print_final_stats=1 \
+          >"$WORK/{}.log" 2>&1
+        echo $? >"$WORK/{}.status"'
+    failed=
+    for target in $targets; do
+      status=$(cat "$work/$target.status")
+      echo "$target: $(grep -a -E '^Done [0-9]+ runs' "$work/$target.log" || echo "exit status $status")"
+      if [ "$status" != 0 ]; then
+        failed="$failed $target"
+        tail -n 40 "$work/$target.log"
+      fi
+    done
+    [ -z "$failed" ] || { echo "fuzz targets failed:$failed" >&2; exit 1; }
     ;;
 
   vm-level)

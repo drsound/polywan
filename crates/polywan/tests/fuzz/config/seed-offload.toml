@@ -1,0 +1,16 @@
+[[downlink]]
+interface = "br-lan"
+[[downlink]]
+interface = "guest"
+[[uplink]]
+name = "a"
+interface = "wana"
+priority = 1
+[uplink.ipv4]
+[uplink.ipv6]
+nat = "none"
+[[uplink]]
+name = "b"
+interface = "ppp0"
+priority = 2
+[uplink.ipv4]

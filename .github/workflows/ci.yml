@@ -35,6 +35,27 @@ jobs:
       # unit file, the crate as crates.io would receive it.
       - run: tests/gate.sh checks
 
+  fuzz:
+    # R3's smoke run: every fuzz target for 30 s with the pinned nightly
+    # and cargo-fuzz (tests/gate.sh fuzz-short); a crash's input is kept
+    # as an artifact.
+    name: fuzz targets (smoke run)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: fuzz
+          cache-bin: true
+      - run: tests/gate.sh fuzz-short
+      - if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+
   deny:
     name: cargo deny
     runs-on: ubuntu-26.04

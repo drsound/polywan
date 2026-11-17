@@ -269,47 +269,11 @@ impl Reader {
             let mut datagram = self.recv().await?;
             bytes += datagram.len();
             // Whether the dump is read (completely, or its first part).
-            let outcome = (|| {
-                if bytes > MAX_BYTES {
-                    return Err(ReadError::TooLarge);
-                }
-                for part in parts(&datagram)? {
-                    if part.seq != seq {
-                        continue;
-                    }
-                    if part.flags & NLM_F_DUMP_INTR != 0 {
-                        return Err(ReadError::Interrupted);
-                    }
-                    match part.kind {
-                        // The dump's terminal status: an error after
-                        // earlier parts fails the whole read (PK9-R5).
-                        NLMSG_DONE => {
-                            return match error_code(part.payload)? {
-                                0 => Ok(true),
-                                e => Err(ReadError::Kernel(e)),
-                            };
-                        }
-                        NLMSG_ERROR => {
-                            return Err(match error_code(part.payload)? {
-                                // ENODEV: no device of that index;
-                                // EOPNOTSUPP: one of another kind.
-                                19 | 95 => ReadError::Absent,
-                                e => ReadError::Kernel(e),
-                            });
-                        }
-                        NLMSG_OVERRUN => return Err(ReadError::Io("receive buffer overrun".into())),
-                        k if k == family => {
-                            let body = part.payload.get(GENL_HEADER..).ok_or(ReadError::Malformed("short"))?;
-                            dump.part(body)?;
-                            if !peers {
-                                return Ok(true);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Ok(false)
-            })();
+            let outcome = if bytes > MAX_BYTES {
+                Err(ReadError::TooLarge)
+            } else {
+                read_datagram(&mut dump, &datagram, seq, family, peers)
+            };
             // The answer holds the device's private key: cleared before it
             // is dropped (best effort, without unsafe code).
             datagram.fill(0);
@@ -372,6 +336,55 @@ fn attribute(out: &mut Vec<u8>, kind: u16, value: &[u8]) {
     }
 }
 
+/// One datagram of a dump of request `seq`: whether the dump is read
+/// (completely, or its first part when `peers` is false).
+fn read_datagram(dump: &mut Dump, datagram: &[u8], seq: u32, family: u16, peers: bool) -> Result<bool, ReadError> {
+    for part in parts(datagram)? {
+        if part.seq != seq {
+            continue;
+        }
+        if part.flags & NLM_F_DUMP_INTR != 0 {
+            return Err(ReadError::Interrupted);
+        }
+        match part.kind {
+            // The dump's terminal status: an error after
+            // earlier parts fails the whole read (PK9-R5).
+            NLMSG_DONE => {
+                return match error_code(part.payload)? {
+                    0 => Ok(true),
+                    e => Err(ReadError::Kernel(e)),
+                };
+            }
+            NLMSG_ERROR => {
+                return Err(match error_code(part.payload)? {
+                    // ENODEV: no device of that index;
+                    // EOPNOTSUPP: one of another kind.
+                    19 | 95 => ReadError::Absent,
+                    e => ReadError::Kernel(e),
+                });
+            }
+            NLMSG_OVERRUN => return Err(ReadError::Io("receive buffer overrun".into())),
+            k if k == family => {
+                let body = part.payload.get(GENL_HEADER..).ok_or(ReadError::Malformed("short"))?;
+                dump.part(body)?;
+                if !peers {
+                    return Ok(true);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+/// A datagram of a dump through the reader's parsing (`crate::fuzzing`).
+pub(crate) fn fuzz_dump(datagram: &[u8]) {
+    let mut dump = Dump::default();
+    if let Ok(true) = read_datagram(&mut dump, datagram, 1, 0x20, true) {
+        let _ = dump.finish(true);
+    }
+}
+
 /// One message of a datagram.
 struct Part<'a> {
     kind: u16,
@@ -408,7 +421,7 @@ fn error_code(payload: &[u8]) -> Result<i32, ReadError> {
         .and_then(|b| <[u8; 4]>::try_from(b).ok())
         .map(i32::from_ne_bytes)
         .ok_or(ReadError::Malformed("error message"))?;
-    Ok(-code)
+    Ok(code.wrapping_neg())
 }
 
 fn u16_of(v: &[u8]) -> Option<u16> {
@@ -596,6 +609,43 @@ mod tests {
         attribute(&mut b, 4, &[0xbb; 32]);
         b.extend(nest(WGDEVICE_A_PEERS, &peers.concat()));
         b
+    }
+
+    #[test]
+    #[ignore = "rewrites the fuzz seeds: cargo test -p polywan --lib fuzz_seeds -- --ignored"]
+    fn fuzz_seeds() {
+        // A dump in two parts, then its end (the family the fuzz target
+        // reads, 0x20).
+        let endpoint = sockaddr4([192, 0, 2, 9], 51820);
+        let first = first_part(0xca6c, &[peer_entry(0, 1, Some(&endpoint), 1_700_000_000, 10)]);
+        let second = nest(
+            WGDEVICE_A_PEERS,
+            &[continuation(0, 1), peer_entry(1, 2, None, 0, 0)].concat(),
+        );
+        let mut d = message(
+            0x20,
+            netlink_packet_core::NLM_F_MULTIPART,
+            1,
+            WG_CMD_GET_DEVICE,
+            WG_GENL_VERSION,
+            &first,
+        );
+        d.extend(message(
+            0x20,
+            netlink_packet_core::NLM_F_MULTIPART,
+            1,
+            WG_CMD_GET_DEVICE,
+            WG_GENL_VERSION,
+            &second,
+        ));
+        d.extend(crate::fuzzing::nlmsg(
+            NLMSG_DONE,
+            netlink_packet_core::NLM_F_MULTIPART,
+            1,
+            0,
+            &0i32.to_ne_bytes(),
+        ));
+        crate::fuzzing::seed("netlink", "wireguard-dump", Some(1), &d);
     }
 
     #[test]

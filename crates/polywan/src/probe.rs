@@ -810,6 +810,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "rewrites the fuzz seeds: cargo test -p polywan --lib fuzz_seeds -- --ignored"]
+    fn fuzz_seeds() {
+        let token = [0x5a; TOKEN_LEN];
+        let reply = ipv4_reply([1, 1, 1, 1], &echo_request(false, 0x1234, 7, &token));
+        crate::fuzzing::seed("network", "echo-v4", Some(0), &reply);
+        let mut v6 = echo_request(true, 9, 10, &token);
+        v6[0] = 129;
+        crate::fuzzing::seed("network", "echo-v6", Some(1), &v6);
+    }
+
+    #[test]
     fn replies_are_parsed_and_validated() {
         let token = [0x5a; TOKEN_LEN];
         let req = echo_request(false, 0x1234, 7, &token);

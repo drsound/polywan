@@ -201,7 +201,7 @@ impl Client {
                 NetlinkPayload::Error(e) => {
                     if let Some(code) = e.code {
                         error.get_or_insert(KernelError {
-                            errno: -code.get(),
+                            errno: code.get().wrapping_neg(),
                             extack: parse_extack(&e.header),
                         });
                     }
@@ -494,6 +494,26 @@ fn decode(datagram: &[u8], own: u32) -> (Vec<Notification>, Vec<u32>, u64) {
     (out, answers, undecodable)
 }
 
+/// A datagram as the Observer's subscription decodes it, each message then
+/// applied to a system model as the Observer applies it, and read as the
+/// neighbour subscription and traffic control's classification read theirs
+/// (`crate::fuzzing`).
+pub(crate) fn fuzz_decode(datagram: &[u8]) {
+    let mut system = crate::system::System::default();
+    let scope = crate::system::Scope::default();
+    for n in decode(datagram, 7).0 {
+        let Notification::Message { message, .. } = n else {
+            continue;
+        };
+        let _ = system.apply_message(&scope, &message);
+        match &message {
+            Message::Route(r) => drop(crate::offload::neigh::Entry::parse(r)),
+            Message::Tc(t) => drop(tc::classify(std::slice::from_ref(t))),
+            _ => {}
+        }
+    }
+}
+
 /// Runs a dump on a socket of its own, read directly, handing each message
 /// to `each` as it is decoded, so that its size never costs memory beyond
 /// one datagram (security review 11a 3b2, M2); `each` returning `Break`
@@ -540,7 +560,7 @@ pub async fn dump_each(
             match m.payload {
                 NetlinkPayload::Done(d) if d.code < 0 => {
                     return Err(KernelError {
-                        errno: -d.code,
+                        errno: d.code.wrapping_neg(),
                         extack: None,
                     });
                 }
@@ -548,7 +568,7 @@ pub async fn dump_each(
                 NetlinkPayload::Error(e) => {
                     return Err(match e.code {
                         Some(code) => KernelError {
-                            errno: -code.get(),
+                            errno: code.get().wrapping_neg(),
                             extack: parse_extack(&e.header),
                         },
                         None => KernelError::transport("an unexpected acknowledgement"),

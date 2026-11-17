@@ -1,0 +1,25 @@
+[routing]
+fwmark_mask = 0x00ff0000
+[firewall]
+nat_priority = 110
+[[downlink]]
+interface = "lan"
+[[downlink]]
+interface = "dnat"
+[[uplink]]
+name = "a"
+interface = "wana"
+priority = 1
+[uplink.ipv4]
+[[uplink]]
+name = "c"
+interface = "ppp0"
+[uplink.ipv4]
+source = "203.0.113.10"
+nat = "snat"
+[[uplink]]
+name = "b"
+interface = "wanb"
+priority = 1
+[uplink.ipv4]
+nat = "none"

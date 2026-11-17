@@ -218,7 +218,12 @@ fn coalesce(
 /// A Router Advertisement, as RFC 4861 §6.1.2 validates it: hop limit 255,
 /// a link-local source (the kernel accepts no other; its scope is the
 /// receiving interface), code 0, at least the fixed part.
-fn advertisement(packet: &[u8], from: &SockaddrIn6, hops: Option<i32>, received_ms: u64) -> Option<Advertisement> {
+pub(crate) fn advertisement(
+    packet: &[u8],
+    from: &SockaddrIn6,
+    hops: Option<i32>,
+    received_ms: u64,
+) -> Option<Advertisement> {
     let router = from.ip();
     if packet.len() < HEADER_LEN
         || packet[0] != ROUTER_ADVERTISEMENT
@@ -259,6 +264,12 @@ mod tests {
         ra[0] = ROUTER_ADVERTISEMENT;
         ra[6..8].copy_from_slice(&lifetime.to_be_bytes());
         ra
+    }
+
+    #[test]
+    #[ignore = "rewrites the fuzz seeds: cargo test -p polywan --lib fuzz_seeds -- --ignored"]
+    fn fuzz_seeds() {
+        crate::fuzzing::seed("network", "ra", Some(2), &ra(1800));
     }
 
     #[test]
