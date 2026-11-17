@@ -552,9 +552,30 @@ fn as85_failures_are_retried_until_accepted_as_one_backlog() -> Result<()> {
     let retries = &calls[before + 1..before + 7];
     let ctx = || evidence(&stub, &f);
     assert_eq!(hung.mode, "hang", "{}", ctx());
-    let id = retries[0].header("Message-ID").context("Message-ID")?;
+    // The undrain's batch joins the backlog before the hung call's
+    // deadline, except on a slower machine (seen on Ubuntu 26.04 under the
+    // gate's load): until it joins, the backlog is the hung message alone,
+    // whose changes are the same, and keeps its Message-ID (FR-MAIL-3).
+    let joined = retries
+        .iter()
+        .position(|c| body(c).contains(" uplink_undrained a"))
+        .with_context(ctx)?;
+    for (i, c) in retries[..joined].iter().enumerate() {
+        assert!(
+            subject(c).starts_with("PolyWAN delayed notifications"),
+            "retry {i}\n{}",
+            ctx()
+        );
+        assert_eq!(
+            c.header("Message-ID"),
+            hung.header("Message-ID"),
+            "the hung message alone keeps its Message-ID, retry {i}\n{}",
+            ctx()
+        );
+    }
+    let id = retries[joined].header("Message-ID").context("Message-ID")?;
     assert_ne!(Some(id), hung.header("Message-ID"), "a new Message-ID\n{}", ctx());
-    for (i, c) in retries.iter().enumerate() {
+    for (i, c) in retries.iter().enumerate().skip(joined) {
         assert!(
             subject(c).starts_with("PolyWAN delayed notifications"),
             "retry {i}\n{}",

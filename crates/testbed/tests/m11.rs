@@ -1260,7 +1260,13 @@ impl UserManager {
             .write(true)
             .open(format!("/run/polywan-testbed-user-{uid}.lock"))?;
         lock.lock()?;
-        testbed::netns::host("systemctl", ["start", &format!("user@{uid}.service")])?;
+        // The cases of the three masks start and stop the manager in turn,
+        // faster than systemd's start limit allows (`start-limit-hit` of
+        // user-runtime-dir@, seen on Debian 12 under the gate): its
+        // counters reset first.
+        let units = [format!("user-runtime-dir@{uid}.service"), format!("user@{uid}.service")];
+        let _ = testbed::netns::host("systemctl", ["reset-failed", &units[0], &units[1]]);
+        testbed::netns::host("systemctl", ["start", &units[1]])?;
         Ok(UserManager(uid, guard, lock))
     }
 }
