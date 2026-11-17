@@ -16,18 +16,25 @@
 1203:	from all fwmark 0x30000/0xff0000 lookup 1003
 1204:	from all fwmark 0x40000/0xff0000 lookup 51820
 1206:	from all fwmark 0x60000/0xff0000 lookup 52
-1264:	from all fwmark 0x10000/0xc10000 unreachable
-1264:	from all fwmark 0x100000/0xd00000 unreachable
-1264:	from all fwmark 0x20000/0xc20000 unreachable
-1264:	from all fwmark 0x200000/0xe00000 unreachable
-1264:	from all fwmark 0x40000/0xc40000 unreachable
-1264:	from all fwmark 0x80000/0xc80000 unreachable
+1264:	from all fwmark 0x10ca6c/0xffd0ffff iif lo goto 1578
+1264:	from all fwmark 0x1ca6c/0xffc1ffff iif lo goto 1578
+1264:	from all fwmark 0x20ca6c/0xffe0ffff iif lo goto 1578
+1264:	from all fwmark 0x2ca6c/0xffc2ffff iif lo goto 1578
+1264:	from all fwmark 0x4ca6c/0xffc4ffff iif lo goto 1578
+1264:	from all fwmark 0x8ca6c/0xffc8ffff iif lo goto 1578
+1265:	from all fwmark 0x10000/0xc10000 unreachable
+1265:	from all fwmark 0x100000/0xd00000 unreachable
+1265:	from all fwmark 0x20000/0xc20000 unreachable
+1265:	from all fwmark 0x200000/0xe00000 unreachable
+1265:	from all fwmark 0x40000/0xc40000 unreachable
+1265:	from all fwmark 0x80000/0xc80000 unreachable
 1301:	from 192.0.3.2 iif lo lookup 1001
 1302:	from 192.0.4.2 iif lo lookup 1002
 1303:	from 192.0.5.2 iif lo lookup 1003
-1364:	from 192.0.3.2 iif lo unreachable
-1364:	from 192.0.4.2 iif lo unreachable
-1364:	from 192.0.5.2 iif lo unreachable
+1364:	from all fwmark 0xca6c/0xff00ffff iif lo goto 1578
+1365:	from 192.0.3.2 iif lo unreachable
+1365:	from 192.0.4.2 iif lo unreachable
+1365:	from 192.0.5.2 iif lo unreachable
 1401:	from all fwmark 0x810000/0xbf0000 lookup 1065
 1402:	from all fwmark 0x820000/0xbf0000 lookup 1066
 1403:	from all fwmark 0x830000/0xbf0000 lookup 1067
@@ -77,16 +84,23 @@ table 1097 128.0.0.0/1 nexthop dev 40
 1203:	from all fwmark 0x30000/0xff0000 lookup 1003
 1204:	from all fwmark 0x40000/0xff0000 lookup 51820
 1206:	from all fwmark 0x60000/0xff0000 lookup 52
-1264:	from all fwmark 0x10000/0xc10000 unreachable
-1264:	from all fwmark 0x100000/0xd00000 unreachable
-1264:	from all fwmark 0x20000/0xc20000 unreachable
-1264:	from all fwmark 0x200000/0xe00000 unreachable
-1264:	from all fwmark 0x40000/0xc40000 unreachable
-1264:	from all fwmark 0x80000/0xc80000 unreachable
+1264:	from all fwmark 0x10ca6c/0xffd0ffff iif lo goto 1578
+1264:	from all fwmark 0x1ca6c/0xffc1ffff iif lo goto 1578
+1264:	from all fwmark 0x20ca6c/0xffe0ffff iif lo goto 1578
+1264:	from all fwmark 0x2ca6c/0xffc2ffff iif lo goto 1578
+1264:	from all fwmark 0x4ca6c/0xffc4ffff iif lo goto 1578
+1264:	from all fwmark 0x8ca6c/0xffc8ffff iif lo goto 1578
+1265:	from all fwmark 0x10000/0xc10000 unreachable
+1265:	from all fwmark 0x100000/0xd00000 unreachable
+1265:	from all fwmark 0x20000/0xc20000 unreachable
+1265:	from all fwmark 0x200000/0xe00000 unreachable
+1265:	from all fwmark 0x40000/0xc40000 unreachable
+1265:	from all fwmark 0x80000/0xc80000 unreachable
 1301:	from 2001:db8:1::2 iif lo lookup 1001
 1303:	from 2001:db8:3::2 iif lo lookup 1003
-1364:	from 2001:db8:1::2 iif lo unreachable
-1364:	from 2001:db8:3::2 iif lo unreachable
+1364:	from all fwmark 0xca6c/0xff00ffff iif lo goto 1578
+1365:	from 2001:db8:1::2 iif lo unreachable
+1365:	from 2001:db8:3::2 iif lo unreachable
 1401:	from all fwmark 0x810000/0xbf0000 lookup 1065
 1402:	from all fwmark 0x820000/0xbf0000 lookup 1066
 1403:	from all fwmark 0x830000/0xbf0000 lookup 1067

@@ -3503,16 +3503,16 @@ fn as27_cleanup_step_by_step() -> Result<()> {
     // final guard 699, balancing 602, the default stage's rules 579-600,
     // the rules for interface-bound lookups 466, the stop rule 465,
     // selections 4xx, source rules 301-363 each preceded by its source
-    // guard 364 (source rules match disjoint addresses, so their relative
+    // guard 365 (source rules match disjoint addresses, so their relative
     // order is free), pinned rules 2xx, the foreign-mark pair 102-103, main
-    // bypass 100, probe 1-63; then the class guards 64, 264, 464 and the
+    // bypass 100, probe 1-63; then the class guards 64, 265, 464 and the
     // landings 104, 199, 578, 583, 601. The group pins come before all.
     let stage = |s: &str| -> u8 {
         match s
             .strip_prefix("delete ipv4 rule ")
             .map(|p| p.parse::<u32>().unwrap_or(0) - 1000)
         {
-            Some(64 | 264 | 464 | 104 | 199 | 578 | 583 | 601) => 3,
+            Some(64 | 265 | 464 | 104 | 199 | 578 | 583 | 601) => 3,
             Some(_) => 2,
             None if s == "remove the group pins" => 0,
             None if s == "remove the nftables table" => 1,
@@ -3528,11 +3528,11 @@ fn as27_cleanup_step_by_step() -> Result<()> {
         .iter()
         .filter_map(|s| s.strip_prefix("delete ipv4 rule "))
         .map(|p| p.parse::<u32>().unwrap_or(0) - 1000)
-        .filter(|o| ![64, 264, 464, 104, 199, 578, 583, 601].contains(o))
+        .filter(|o| ![64, 265, 464, 104, 199, 578, 583, 601].contains(o))
         .collect();
     assert_eq!(offsets.first(), Some(&699), "{order:#?}");
     for (i, o) in offsets.iter().enumerate() {
-        if *o == 364 {
+        if *o == 365 {
             assert!(
                 offsets.get(i + 1).is_some_and(|n| (301..=363).contains(n)),
                 "a source guard right before its source rule: {order:#?}"
@@ -3541,7 +3541,7 @@ fn as27_cleanup_step_by_step() -> Result<()> {
     }
     let levels: Vec<u32> = offsets
         .iter()
-        .map(|o| if (301..=364).contains(o) { 301 } else { *o })
+        .map(|o| if (301..=365).contains(o) { 301 } else { *o })
         .collect();
     assert!(
         levels.windows(2).all(|w| w[0] >= w[1]),

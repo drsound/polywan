@@ -6,12 +6,12 @@ replace ipv4 route of table 1002
 add ipv4 rule 1064 (ProbeGuard)
 add ipv4 rule 1104 (BypassLanding)
 add ipv4 rule 1199 (EscapeLanding)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
 add ipv4 rule 1464 (TerminalGuard)
 add ipv4 rule 1578 (DefaultLanding)
 add ipv4 rule 1583 (DefaultLocalLanding)
@@ -24,9 +24,9 @@ add ipv4 rule 1103 (BypassForeign)
 add ipv4 rule 1201 (PinnedLookup(UplinkId(1)))
 add ipv4 rule 1202 (PinnedLookup(UplinkId(2)))
 add ipv4 rule 1301 (SourceLookup(UplinkId(1)))
-add ipv4 rule 1364 (SourceGuard)
+add ipv4 rule 1365 (SourceGuard)
 add ipv4 rule 1302 (SourceLookup(UplinkId(2)))
-add ipv4 rule 1364 (SourceGuard)
+add ipv4 rule 1365 (SourceGuard)
 add ipv4 rule 1465 (StopRule)
 add ipv4 rule 1579 (PortalLookup)
 add ipv4 rule 1581 (DefaultLocal)
@@ -44,12 +44,12 @@ replace ipv4 route of table 1002
 add ipv4 rule 1064 (ProbeGuard)
 add ipv4 rule 1104 (BypassLanding)
 add ipv4 rule 1199 (EscapeLanding)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
 add ipv4 rule 1464 (TerminalGuard)
 add ipv4 rule 1578 (DefaultLanding)
 add ipv4 rule 1583 (DefaultLocalLanding)
@@ -64,10 +64,17 @@ add ipv4 rule 1105 (OverlayBypass(0))
 add ipv4 rule 1201 (PinnedLookup(UplinkId(1)))
 add ipv4 rule 1202 (PinnedLookup(UplinkId(2)))
 add ipv4 rule 1206 (PinnedLookup(UplinkId(6)))
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
 add ipv4 rule 1301 (SourceLookup(UplinkId(1)))
-add ipv4 rule 1364 (SourceGuard)
+add ipv4 rule 1365 (SourceGuard)
 add ipv4 rule 1302 (SourceLookup(UplinkId(2)))
-add ipv4 rule 1364 (SourceGuard)
+add ipv4 rule 1365 (SourceGuard)
+add ipv4 rule 1364 (SourceEscape)
 add ipv4 rule 1401 (SelectionLookup(Number(1)))
 add ipv4 rule 1402 (SelectionLookup(Number(2)))
 add ipv4 rule 1465 (StopRule)
@@ -99,12 +106,12 @@ replace ipv6 route of table 1002
 add ipv4 rule 1064 (ProbeGuard)
 add ipv4 rule 1104 (BypassLanding)
 add ipv4 rule 1199 (EscapeLanding)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
 add ipv4 rule 1464 (TerminalGuard)
 add ipv4 rule 1578 (DefaultLanding)
 add ipv4 rule 1583 (DefaultLocalLanding)
@@ -112,12 +119,12 @@ add ipv4 rule 1601 (DefaultEscapeLanding)
 add ipv6 rule 1064 (ProbeGuard)
 add ipv6 rule 1104 (BypassLanding)
 add ipv6 rule 1199 (EscapeLanding)
-add ipv6 rule 1264 (PathGuard)
-add ipv6 rule 1264 (PathGuard)
-add ipv6 rule 1264 (PathGuard)
-add ipv6 rule 1264 (PathGuard)
-add ipv6 rule 1264 (PathGuard)
-add ipv6 rule 1264 (PathGuard)
+add ipv6 rule 1265 (PathGuard)
+add ipv6 rule 1265 (PathGuard)
+add ipv6 rule 1265 (PathGuard)
+add ipv6 rule 1265 (PathGuard)
+add ipv6 rule 1265 (PathGuard)
+add ipv6 rule 1265 (PathGuard)
 add ipv6 rule 1464 (TerminalGuard)
 add ipv6 rule 1578 (DefaultLanding)
 add ipv6 rule 1583 (DefaultLocalLanding)
@@ -137,13 +144,13 @@ add ipv4 rule 1202 (PinnedLookup(UplinkId(2)))
 add ipv6 rule 1201 (PinnedLookup(UplinkId(1)))
 add ipv6 rule 1202 (PinnedLookup(UplinkId(2)))
 add ipv4 rule 1301 (SourceLookup(UplinkId(1)))
-add ipv4 rule 1364 (SourceGuard)
+add ipv4 rule 1365 (SourceGuard)
 add ipv4 rule 1302 (SourceLookup(UplinkId(2)))
-add ipv4 rule 1364 (SourceGuard)
+add ipv4 rule 1365 (SourceGuard)
 add ipv6 rule 1301 (SourceLookup(UplinkId(1)))
-add ipv6 rule 1364 (SourceGuard)
+add ipv6 rule 1365 (SourceGuard)
 add ipv6 rule 1302 (SourceLookup(UplinkId(2)))
-add ipv6 rule 1364 (SourceGuard)
+add ipv6 rule 1365 (SourceGuard)
 add ipv4 rule 1465 (StopRule)
 add ipv6 rule 1465 (StopRule)
 add ipv4 rule 1579 (PortalLookup)
@@ -164,15 +171,15 @@ apply the nftables table
 # pass 1
 delete ipv4 route of table 1002
 replace ipv4 route of table 1000
-delete ipv4 rule 1364
+delete ipv4 rule 1365
 delete ipv4 rule 1302
 
 ## uplink a's address changed (FR-REC-2)
 # pass 1
 replace ipv4 route of table 1001
 add ipv4 rule 1301 (SourceLookup(UplinkId(1)))
-add ipv4 rule 1364 (SourceGuard)
-delete ipv4 rule 1364
+add ipv4 rule 1365 (SourceGuard)
+delete ipv4 rule 1365
 delete ipv4 rule 1301
 
 ## uplink a's interface renamed (FR-REC-2)
@@ -188,7 +195,7 @@ replace ipv4 route of table 1002
 add ipv4 rule 1002 (ProbeLookup(UplinkId(2)))
 add ipv4 rule 1202 (PinnedLookup(UplinkId(2)))
 add ipv4 rule 1302 (SourceLookup(UplinkId(2)))
-add ipv4 rule 1364 (SourceGuard)
+add ipv4 rule 1365 (SourceGuard)
 apply the nftables table
 # pass 2
 replace ipv4 route of table 1000
@@ -198,7 +205,7 @@ replace ipv4 route of table 1000
 replace ipv4 route of table 1000
 apply the nftables table
 # pass 2
-delete ipv4 rule 1364
+delete ipv4 rule 1365
 delete ipv4 rule 1302
 delete ipv4 rule 1202
 delete ipv4 rule 1002
@@ -226,9 +233,9 @@ delete ipv4 rule 1582
 delete ipv4 rule 1581
 delete ipv4 rule 1579
 delete ipv4 rule 1465
-delete ipv4 rule 1364
+delete ipv4 rule 1365
 delete ipv4 rule 1301
-delete ipv4 rule 1364
+delete ipv4 rule 1365
 delete ipv4 rule 1302
 delete ipv4 rule 1202
 delete ipv4 rule 1201
@@ -241,12 +248,12 @@ delete ipv4 rule 1601
 delete ipv4 rule 1583
 delete ipv4 rule 1578
 delete ipv4 rule 1464
-delete ipv4 rule 1264
-delete ipv4 rule 1264
-delete ipv4 rule 1264
-delete ipv4 rule 1264
-delete ipv4 rule 1264
-delete ipv4 rule 1264
+delete ipv4 rule 1265
+delete ipv4 rule 1265
+delete ipv4 rule 1265
+delete ipv4 rule 1265
+delete ipv4 rule 1265
+delete ipv4 rule 1265
 delete ipv4 rule 1199
 delete ipv4 rule 1104
 delete ipv4 rule 1064
@@ -266,9 +273,9 @@ delete ipv6 rule 1699
 delete ipv6 rule 1582
 delete ipv6 rule 1581
 delete ipv6 rule 1465
-delete ipv6 rule 1364
+delete ipv6 rule 1365
 delete ipv6 rule 1301
-delete ipv6 rule 1364
+delete ipv6 rule 1365
 delete ipv6 rule 1302
 delete ipv6 rule 1202
 delete ipv6 rule 1201
@@ -281,12 +288,12 @@ delete ipv6 rule 1601
 delete ipv6 rule 1583
 delete ipv6 rule 1578
 delete ipv6 rule 1464
-delete ipv6 rule 1264
-delete ipv6 rule 1264
-delete ipv6 rule 1264
-delete ipv6 rule 1264
-delete ipv6 rule 1264
-delete ipv6 rule 1264
+delete ipv6 rule 1265
+delete ipv6 rule 1265
+delete ipv6 rule 1265
+delete ipv6 rule 1265
+delete ipv6 rule 1265
+delete ipv6 rule 1265
 delete ipv6 rule 1199
 delete ipv6 rule 1104
 delete ipv6 rule 1064
@@ -332,6 +339,13 @@ delete ipv4 rule 1402
 apply the nftables table
 # pass 2
 add ipv4 rule 1101 (BypassEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1364 (SourceEscape)
 add ipv4 rule 1467 (LocalEscape)
 add ipv4 rule 1580 (DefaultEscape)
 add ipv4 rule 1105 (OverlayBypass(0))
@@ -343,6 +357,13 @@ add ipv4 rule 1584 (OverlayDefault(0))
 apply the nftables table
 # pass 2
 add ipv4 rule 1101 (BypassEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1264 (PathEscape)
+add ipv4 rule 1364 (SourceEscape)
 add ipv4 rule 1467 (LocalEscape)
 add ipv4 rule 1580 (DefaultEscape)
 add ipv4 rule 1105 (OverlayBypass(0))
@@ -356,6 +377,13 @@ delete ipv4 rule 1206
 delete ipv4 rule 1105
 delete ipv4 rule 1580
 delete ipv4 rule 1467
+delete ipv4 rule 1364
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1264
 delete ipv4 rule 1101
 # pass 2
 apply the nftables table
@@ -371,18 +399,25 @@ delete ipv4 rule 1206
 delete ipv4 rule 1105
 delete ipv4 rule 1580
 delete ipv4 rule 1467
+delete ipv4 rule 1364
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1264
+delete ipv4 rule 1264
 delete ipv4 rule 1101
 apply the nftables table
 
 ## partial state restored, then a trailing policy removed (FR-REC-8)
 # pass 1
 replace ipv4 route of table 1001
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
-add ipv4 rule 1264 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
+add ipv4 rule 1265 (PathGuard)
 add ipv4 rule 1578 (DefaultLanding)
 add ipv4 rule 1401 (SelectionLookup(Number(1)))
 add ipv4 rule 1699 (FinalGuard)

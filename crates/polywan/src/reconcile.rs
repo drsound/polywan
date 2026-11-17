@@ -102,7 +102,9 @@ fn install_rank(kind: RuleKind) -> (u8, u8) {
         K::BypassLocal | K::BypassForeign => (3, 1),
         K::OverlayBypass(_) => (3, 2),
         K::PinnedLookup(_) => (4, 0),
+        K::PathEscape => (4, 1),
         K::SourceLookup(_) | K::SourceGuard => (5, 0),
+        K::SourceEscape => (5, 1),
         K::SelectionLookup(_) => (6, 0),
         K::StopRule => (7, 0),
         K::InterfaceLookup => (8, 0),
@@ -245,12 +247,16 @@ fn withdrawal(system: &System, layout: Layout, protocol: u8, r: &Route) -> Optio
     Some(Op::ReplaceRoute(Route { nexthops: kept, ..o }))
 }
 
-/// Whether a rule kind is one of the transport escapes (B + 101, B + 467,
-/// B + 580).
+/// Whether a rule kind is one of the transport escapes (B + 101, B + 264,
+/// B + 364, B + 467, B + 580).
 fn is_escape(kind: RuleKind) -> bool {
     matches!(
         kind,
-        RuleKind::BypassEscape | RuleKind::LocalEscape | RuleKind::DefaultEscape
+        RuleKind::BypassEscape
+            | RuleKind::PathEscape
+            | RuleKind::SourceEscape
+            | RuleKind::LocalEscape
+            | RuleKind::DefaultEscape
     )
 }
 
@@ -280,7 +286,7 @@ fn transport_of(
     tables: &BTreeMap<u32, (u32, u32)>,
 ) -> Option<(u32, u32)> {
     match kind {
-        k if follows_element(k) => selector.fwmark,
+        k if follows_element(k) => selector.fwmark.map(|m| layout.escaped_transport(k, m)),
         RuleKind::OverlayBypass(_) | RuleKind::OverlayDefault(_) => selector.fwmark,
         RuleKind::PinnedLookup(_) => match action {
             Action::Lookup(t) if !layout.is_path_table(t) => tables.get(&t).copied(),
@@ -629,8 +635,10 @@ pub fn kill_switch_kinds(layout: Layout) -> BTreeSet<RuleKind> {
 pub fn escaped_transports(system: &System, layout: Layout, protocol: u8) -> BTreeSet<(u32, u32)> {
     observed_rules(system, layout, protocol)
         .into_iter()
-        .filter(|o| layout.kind(o.priority).is_some_and(follows_element))
-        .filter_map(|o| o.shape.as_ref()?.0.fwmark)
+        .filter_map(|o| {
+            let kind = layout.kind(o.priority).filter(|&k| follows_element(k))?;
+            Some(layout.escaped_transport(kind, o.shape.as_ref()?.0.fwmark?))
+        })
         .collect()
 }
 
@@ -683,9 +691,9 @@ pub(crate) fn has_role(layout: Layout, o: &ObservedRule) -> bool {
         K::TransitionGuard => is(&layout.transition_guard(f)),
         K::TailTransport => sel.fwmark.is_some_and(|t| is(&Layout::tail_transport(f, t))),
         K::TailAnchor | K::TailBypass | K::TailGuard => Layout::tail_rules(f).iter().any(is),
-        K::BypassEscape | K::LocalEscape | K::DefaultEscape => {
-            sel.fwmark.is_some_and(|t| layout.escape_rules(f, t).iter().any(is))
-        }
+        K::BypassEscape | K::PathEscape | K::SourceEscape | K::LocalEscape | K::DefaultEscape => sel
+            .fwmark
+            .is_some_and(|m| layout.escape_rules(f, layout.escaped_transport(kind, m)).iter().any(is)),
         K::OverlayBypass(i) | K::OverlayDefault(i) => match (sel.fwmark, action) {
             (Some(transport), Action::Lookup(table) | Action::LookupSuppress { table, .. }) => layout
                 .overlay_lookups(

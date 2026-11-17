@@ -257,7 +257,7 @@ fn every_field_value_meets_its_rule_or_guard() {
             let want = match v {
                 0 => End::Table(t),
                 1..=0x3f if configured(v) => End::Table(t + u32::from(v)),
-                1..=0x3f => End::Rejected(b + 264),
+                1..=0x3f => End::Rejected(b + 265),
                 0x41..=0x7f if configured(v - 0x40) => End::Table(t + u32::from(v - 0x40)),
                 0x40..=0x7f => End::Rejected(b + 64),
                 0x81..=0x9f if selection(v - 0x80) => End::Table(t + 64 + u32::from(v - 0x80)),
@@ -314,7 +314,20 @@ fn derived_overlays_take_the_default_stage_and_transports_escape() {
     let pinned = cfg.routing.fwmark_mask.encode(FieldValue::path(id(4)));
     let has = |table: u32| d.routes.keys().any(|(f, tb, _)| *f == Family::V4 && *tb == table);
     assert_eq!(walk(&d, Family::V4, pinned, false, overlay), End::Table(51820));
-    assert_eq!(walk(&d, Family::V4, pinned, false, has), End::Rejected(b + 264));
+    assert_eq!(walk(&d, Family::V4, pinned, false, has), End::Rejected(b + 265));
+    // A local transport pinned to an uplink whose path has no route goes to
+    // the default stage, skipping the overlay (B + 264, INV-2); a forwarded
+    // packet with the same marks still meets the path guard.
+    let a = cfg.routing.fwmark_mask.encode(FieldValue::path(id(1)));
+    let no_a = |table: u32| table != t + 1 && overlay(table);
+    assert_eq!(walk(&d, Family::V4, a | 0x0000_ca6c, true, no_a), End::Table(t));
+    assert_eq!(
+        walk(&d, Family::V4, a | 0x0000_ca6c, false, no_a),
+        End::Rejected(b + 265)
+    );
+    assert_eq!(walk(&d, Family::V4, a, true, no_a), End::Rejected(b + 265));
+    // With its path's route, the pinned transport stays on it.
+    assert_eq!(walk(&d, Family::V4, a | 0x0000_ca6c, true, overlay), End::Table(t + 1));
 }
 
 #[test]

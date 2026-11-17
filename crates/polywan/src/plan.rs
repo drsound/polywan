@@ -96,11 +96,17 @@ pub enum RuleKind {
     EscapeLanding,
     /// B + 200 + id: connections pinned to an uplink's or overlay's path.
     PinnedLookup(UplinkId),
-    /// B + 264.
+    /// B + 264: a pinned transport whose path has no route goes to the
+    /// default stage.
+    PathEscape,
+    /// B + 265.
     PathGuard,
     /// B + 300 + id.
     SourceLookup(UplinkId),
-    /// B + 364.
+    /// B + 364: a transport whose source address's path has no route goes
+    /// to the default stage.
+    SourceEscape,
+    /// B + 365.
     SourceGuard,
     /// B + 400 + s.
     SelectionLookup(Number),
@@ -167,9 +173,11 @@ impl RuleKind {
             105..=120 => RuleKind::OverlayBypass(small(105)?),
             199 => RuleKind::EscapeLanding,
             201..=263 => RuleKind::PinnedLookup(id(200)?),
-            264 => RuleKind::PathGuard,
+            264 => RuleKind::PathEscape,
+            265 => RuleKind::PathGuard,
             301..=363 => RuleKind::SourceLookup(id(300)?),
-            364 => RuleKind::SourceGuard,
+            364 => RuleKind::SourceEscape,
+            365 => RuleKind::SourceGuard,
             401..=431 => RuleKind::SelectionLookup(Number::new(small(400)?)?),
             464 => RuleKind::TerminalGuard,
             465 => RuleKind::StopRule,
@@ -602,7 +610,7 @@ impl Layout {
         for k in 0..6 {
             let bit = 1u8 << k;
             let (mark, mask) = self.partial(bit, 0xc0 | bit);
-            v.push(r(264, Selector::mark(mark, mask), Action::Unreachable));
+            v.push(r(265, Selector::mark(mark, mask), Action::Unreachable));
         }
         let (mark, mask) = self.partial(0xc0, 0xc0);
         v.push(r(464, Selector::mark(mark, mask), Action::Unreachable));
@@ -682,13 +690,13 @@ impl Layout {
         ]
     }
 
-    /// The source guard of a local address (B + 364).
+    /// The source guard of a local address (B + 365).
     pub fn source_guard(self, family: Family, address: IpAddr) -> Rule {
         let selector = Selector {
             source: Some(address),
             ..Selector::local()
         };
-        self.rule(family, 364, selector, Action::Unreachable)
+        self.rule(family, 365, selector, Action::Unreachable)
     }
 
     /// The pair of a local policy (B + 500 + 2k, B + 501 + 2k, FR-POL-4):
@@ -770,15 +778,42 @@ impl Layout {
         ]
     }
 
-    /// The escapes of a declared transport selector (B + 101, B + 467,
-    /// B + 580).
-    pub fn escape_rules(self, family: Family, transport: (u32, u32)) -> [Rule; 3] {
-        let s = Selector::mark(transport.0, transport.1);
+    /// The escapes of a declared transport selector (FR-ROUTE-3): B + 101,
+    /// the six at B + 264 (the selector with each non-zero path class, as
+    /// the path guard's six rules), B + 364, B + 467, B + 580.
+    pub fn escape_rules(self, family: Family, transport: (u32, u32)) -> [Rule; 10] {
+        let (v, m) = transport;
+        let s = Selector::mark(v, m);
+        let local = |fwmark| Selector {
+            fwmark: Some(fwmark),
+            ..Selector::local()
+        };
+        let path = |k: u8| {
+            let (pv, pm) = self.partial(1 << k, 0xc0 | (1 << k));
+            self.rule(family, 264, local((v | pv, m | pm)), self.goto(578))
+        };
         [
             self.rule(family, 101, s.clone(), self.goto(199)),
+            path(0),
+            path(1),
+            path(2),
+            path(3),
+            path(4),
+            path(5),
+            self.rule(family, 364, local((v, m)), self.goto(578)),
             self.rule(family, 467, s.clone(), self.goto(578)),
             self.rule(family, 580, s, self.goto(601)),
         ]
+    }
+
+    /// The transport selector an escape's mark selector stands for: B + 264
+    /// combines it with a path class, whose bits are inside the PolyWAN
+    /// field, which a transport selector never intersects (FR-ROUTE-7).
+    pub fn escaped_transport(self, kind: RuleKind, fwmark: (u32, u32)) -> (u32, u32) {
+        match kind {
+            RuleKind::PathEscape => (fwmark.0 & self.outside(), fwmark.1 & self.outside()),
+            _ => fwmark,
+        }
     }
 
     /// The unmanaged-family tail's static rules (FR-ROUTE-3, FR-KS-6): its

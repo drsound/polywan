@@ -359,7 +359,7 @@ fn teardown_orders_overlapping_layouts_by_each_rules_own_role() {
     for (i, (kind, source, priority)) in roles.iter().enumerate() {
         if let RuleKind::SourceLookup(_) = kind {
             // The guard of the same address in the same layout comes first.
-            let guard = priority - priority % 100 + 64;
+            let guard = priority - priority % 100 + 65;
             let g = roles
                 .iter()
                 .position(|(k, s, p)| *k == RuleKind::SourceGuard && s == source && *p == guard)
@@ -446,12 +446,12 @@ fn a_removed_uplink_loses_rules_in_increasing_precedence_then_routes() {
     // then B's rules (source guard before source rule), then its routes.
     assert_eq!(v[0], "route 1000");
     let nft = position(&v, "nft");
-    let guard = position(&v, "-1364");
+    let guard = position(&v, "-1365");
     let source = position(&v, "-1302");
     assert!(nft < guard && guard < source, "{v:?}");
     assert!(position(&v, "-1302") < position(&v, "-1202") && position(&v, "-1202") < position(&v, "-1002"));
     assert!(position(&v, "-1002") < position(&v, "-route 1002"));
-    assert!(!v.iter().any(|x| x == "-1264" || x == "-1699"), "guards stay: {v:?}");
+    assert!(!v.iter().any(|x| x == "-1265" || x == "-1699"), "guards stay: {v:?}");
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn an_address_change_adds_new_rules_before_removing_old_ones() {
         .collect();
     assert_eq!((adds.len(), dels.len()), (2, 2), "{v:?}");
     assert!(adds.iter().max() < dels.iter().min());
-    assert!(position(&v, "-1364") < position(&v, "-1301"));
+    assert!(position(&v, "-1365") < position(&v, "-1301"));
     assert!(
         position(&v, "route 1001") < adds[0],
         "the path route with the new source comes first"
@@ -537,7 +537,10 @@ fn classification_by_offset() {
         (1001, Some(RuleKind::ProbeLookup(id(1)))),
         (1263, Some(RuleKind::PinnedLookup(id(63)))),
         (1301, Some(RuleKind::SourceLookup(id(1)))),
-        (1364, Some(RuleKind::SourceGuard)),
+        (1264, Some(RuleKind::PathEscape)),
+        (1265, Some(RuleKind::PathGuard)),
+        (1364, Some(RuleKind::SourceEscape)),
+        (1365, Some(RuleKind::SourceGuard)),
         (1105, Some(RuleKind::OverlayBypass(0))),
         (1120, Some(RuleKind::OverlayBypass(15))),
         (1121, None),
@@ -862,7 +865,9 @@ fn a_local_policy_rewrite_is_guarded_until_consistent() {
 
 /// The overlay inputs of the next tests: a WireGuard overlay (id 6) whose
 /// transport is `0xca6c/0xff00ffff`, routed through table 51820.
-const TRANSPORT: (u32, u32) = (0x0000_ca6c, 0xff00_ffff);
+/// A WireGuard transport under CONFIG's default `fwmark_mask`: the fixed
+/// mask is every bit outside the field (FR-ROUTE-7, `nft::transport_masks`).
+const TRANSPORT: (u32, u32) = (0x0000_ca6c, 0x00ff_ffff);
 
 fn with_overlay(cfg: &Resolved, derived: bool) -> Desired {
     let mut i = input(&[1, 2]);
