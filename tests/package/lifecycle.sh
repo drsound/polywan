@@ -292,7 +292,7 @@ reset() {
 		pkg pm_purge
 	fi
 	[ -L $STATE ] && rm -f $STATE
-	# The enablement that pacman's removal leaves, as Arch Linux's packages do.
+	# An enablement that a removal failing midway may leave.
 	rm -f /etc/systemd/system/*.wants/$UNIT
 	rm -rf $DROPIN /etc/polywan $STATE $STATE-target /run/polywan $CUSTOM_STATE $CUSTOM_RUN
 	# Pinned group links that a cleanup left (the host runs no other
@@ -523,9 +523,10 @@ if deb; then
 	check "purge succeeds" purge
 	refute "purge after a successful cleanup deletes $STATE" test -e $STATE
 fi
-# The .rpm disables the unit at removal (Fedora's %systemd_preun), dpkg's
-# purge forgets its enablement; pacman leaves it, as Arch Linux does.
-aur || refute "no enablement left" compgen -G "/etc/systemd/system/*.wants/$UNIT"
+# The .rpm (Fedora's %systemd_preun) and the AUR package (unlike Arch
+# Linux's convention) disable the unit at removal, dpkg's purge forgets its
+# enablement.
+refute "no enablement left" compgen -G "/etc/systemd/system/*.wants/$UNIT"
 
 section "maintainer scripts run again: already stopped, already cleaned"
 fresh

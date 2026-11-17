@@ -106,7 +106,7 @@ It depends on `nftables` and `systemd`, and lists `msmtp` as optional. The `poly
 
 **Upgrade** as any AUR package (your helper, or `git pull` and `makepkg -si` again). Following Arch Linux's convention, the upgrade **leaves a running daemon running the earlier version** and says so: run `systemctl restart polywan` to use the new one. Until then, registered services that start run the new handshake, which works with the earlier daemon.
 
-**Remove** with `pacman -R polywan-bin`: it stops the daemon and runs `polywan cleanup` (see [removing PolyWAN](#removing-polywan)). pacman leaves the unit's enablement link behind, so run `systemctl disable polywan` before removing it. There is no purge: once the cleanup succeeded, delete `/var/lib/polywan` yourself if you no longer need it.
+**Remove** with `pacman -R polywan-bin`: it stops and disables the daemon and runs `polywan cleanup` (see [removing PolyWAN](#removing-polywan)). There is no purge: once the cleanup succeeded, delete `/var/lib/polywan` yourself if you no longer need it.
 
 ## From the static binary
 
@@ -290,6 +290,6 @@ The unit gives the daemon 30 seconds to stop. If a cleanup is interrupted (by th
 
 Removing a package (`apt remove polywan`, `dnf remove polywan`, `pacman -R polywan-bin`) stops the service and runs `polywan cleanup` with `/etc/polywan/config.toml` before removing the binary, then reloads systemd, so that the generator's drop-ins disappear from the registered services. It skips the cleanup, and says so with instructions, when the daemon could not be stopped, when the configuration file is missing, or in a chroot or an alternative root, where the networking may not be the system's; removal continues anyway. With a configuration elsewhere (see [changing the unit](#changing-the-unit)), stop the daemon and run `polywan cleanup --config PATH` yourself first. If routing was left behind, install PolyWAN again (a package or the static binary) and run `polywan cleanup --config PATH`.
 
-The `.rpm` also disables the unit; with the AUR package, run `systemctl disable polywan` first, since pacman leaves the enablement link; the Debian package forgets the enablement at purge.
+The `.rpm` and the AUR package also disable the unit; the Debian package forgets the enablement at purge.
 
 `apt purge polywan` also deletes `/var/lib/polywan`, but only when it holds no manifest, which would mean that PolyWAN's routing may still be installed and that `cleanup` needs it; otherwise it keeps the directory and says why. Purge never deletes `/etc/polywan`, configured paths elsewhere, or the `polywan` group. The `.rpm` and the AUR package have no purge: they leave `/var/lib/polywan`, `/etc/polywan` and the group, for you to delete once the cleanup succeeded.

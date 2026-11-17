@@ -4,8 +4,10 @@
 # unit is installed neither enabled nor started; an upgrade keeps the
 # administrator's enablement and masking and, as Arch Linux's packages do,
 # leaves a running daemon running, saying that a restart applies the new
-# version. Removal requests the service's stop, then runs `polywan cleanup`
-# with the default configuration while the executable still exists;
+# version. Removal requests the service's stop and disables the unit, as
+# the .rpm does (unlike Arch Linux's convention, so that a later
+# reinstallation does not start at boot unasked), then runs `polywan
+# cleanup` with the default configuration while the executable still exists;
 # cleanup is skipped when the daemon still runs or the networking is not
 # the target system's (a chroot or an alternative root), and a skipped or
 # failed cleanup is reported with recovery instructions, never preventing
@@ -24,6 +26,9 @@ post_upgrade() {
 
 pre_remove() {
 	local state=/var/lib/polywan config=/etc/polywan/config.toml
+	# No enablement left behind (also in a chroot or without a running
+	# manager, where it only removes the links).
+	systemctl --no-reload disable polywan.service >/dev/null 2>&1 || true
 	if systemd-detect-virt --quiet --chroot; then
 		if [ -e "$state/manifest.json" ]; then
 			_polywan_report "cleanup skipped: the networking of this environment may not be the target system's (a chroot or an alternative root)"
