@@ -126,6 +126,12 @@ refute() {
 eq() { # eq WHAT GOT WANT
 	if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$2', want '$3'"; fi
 }
+same() { # same WHAT GOT WANT: eq for long texts, whose difference it prints
+	if [ "$2" = "$3" ]; then ok "$1"; else
+		bad "$1, before (<) and after (>):"
+		diff <(printf '%s\n' "$3") <(printf '%s\n' "$2") | sed 's/^/         /'
+	fi
+}
 said() { # said WHAT TEXT: the last command's output holds TEXT
 	if grep -qF -- "$2" "$out"; then ok "$1"; else
 		bad "$1: no '$2' in:"
@@ -356,7 +362,12 @@ host_net() {
 	ip -4 rule show
 	ip -6 rule show
 	ip -4 route show table all
-	ip -6 route show table all | sed 's/ expires [0-9]*sec//'
+	# Without the kernel's link-local routes, which PolyWAN never touches: a
+	# desktop's NetworkManager retrying DHCP on a line with no server (every
+	# 45 s on Omarchy, measured) deletes and adds them again with each
+	# attempt, which once fell between the two readings.
+	ip -6 route show table all | sed 's/ expires [0-9]*sec//' |
+		grep -Ev '^(fe80::/64 dev [^ ]+ proto kernel|local fe80::[^ ]+ dev [^ ]+ table local proto kernel) '
 	# Without counters, which other traffic moves (a CI runner's firewall).
 	nft -s list ruleset
 	sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding net.ipv4.fib_multipath_hash_policy \
@@ -887,7 +898,7 @@ deb || said "the removal disables it in the root" "enabled after removal 0"
 refute "no polywan group on the host" getent group polywan
 refute "no unit on the host" test -e /usr/lib/systemd/system/$UNIT
 refute "nothing installed on the host" pm_known
-eq "the host's rules, routes, nftables, sysctls and service unchanged" "$(host_net)" "$before"
+same "the host's rules, routes, nftables, sysctls and service unchanged" "$(host_net)" "$before"
 eq "the host's mounts still propagate" "$(findmnt -no PROPAGATION /)" shared
 rm -rf /etc/polywan
 
@@ -938,7 +949,7 @@ EOF
 	said "the manifest stays" "state kept"
 	refute "no polywan group on the host" getent group polywan
 	refute "no unit on the host" test -e /usr/lib/systemd/system/$UNIT
-	eq "the host's rules, routes and nftables unchanged" "$(host_net)" "$before"
+	same "the host's rules, routes and nftables unchanged" "$(host_net)" "$before"
 	eq "the host's mounts still propagate" "$(findmnt -no PROPAGATION /)" shared
 	rm -rf "$work/chroot"
 fi
