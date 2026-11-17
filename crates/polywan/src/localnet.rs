@@ -184,8 +184,9 @@ fn link_scoped(p: &IpNet) -> bool {
 /// past them: tailscaled's for the local subnets it leaves to the LAN,
 /// PK9-F52), by overlay: conservatively, every table holding a route
 /// through the overlay's interface, derived or not, and the derived table;
-/// in `main`, only the routes through the interface. Two walks of the
-/// family's routes, whatever the number of overlays. An overlay that
+/// in `main`, only the routes through the interface. One walk of the
+/// family's routes outside `main`, then `main` and the overlays' tables,
+/// whatever the number of overlays. An overlay that
 /// routes nothing of the family, absent or present before its routes
 /// (Tailscale before its login, wg-quick resolving its endpoint), is cut
 /// by what `remembered` gives for it (what it routed when last routing
@@ -228,15 +229,19 @@ fn overlay_prefixes(
                 tables.entry(d.table).or_default().insert(*i);
             }
         }
-        for r in routes() {
-            let owners: Vec<usize> = if r.table == TABLE_MAIN {
-                through(r)
-            } else {
-                tables
-                    .get(&r.table)
-                    .map(|o| o.iter().copied().collect())
-                    .unwrap_or_default()
-            };
+        // The second walk reads only `main` and the tables found above:
+        // a full table elsewhere (RT27) is walked once, not twice.
+        let main = system
+            .routes_in(family, TABLE_MAIN)
+            .filter(|r| r.kind != RouteType::Throw)
+            .map(|r| (r, through(r)));
+        let owned = tables.iter().filter(|(t, _)| **t != TABLE_MAIN).flat_map(|(t, o)| {
+            system
+                .routes_in(family, *t)
+                .filter(|r| r.kind != RouteType::Throw)
+                .map(move |r| (r, o.iter().copied().collect::<Vec<usize>>()))
+        });
+        for (r, owners) in main.chain(owned) {
             let p = crate::detect::prefix(r);
             if !owners.is_empty() && cuts(&p) {
                 out.extend(owners.into_iter().map(|i| (p, i)));
