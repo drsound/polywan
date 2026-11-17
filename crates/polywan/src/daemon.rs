@@ -12184,9 +12184,18 @@ impl Daemon {
                         // next full reconciliation's dump shows the view.
                         Notification::Undecodable(n) => {
                             if self.undecodable == 0 {
-                                warn!(
-                                    "a netlink notification could not be decoded (it may be a route or rule of another program); offload retires"
-                                );
+                                // "offload retires" only while PolyWAN's
+                                // table, applied or being applied, has a
+                                // flowtable.
+                                if self.nft_tables().any(|t| t.flowtable.is_some()) {
+                                    warn!(
+                                        "a netlink notification could not be decoded (it may be a route or rule of another program); offload retires"
+                                    );
+                                } else {
+                                    warn!(
+                                        "a netlink notification could not be decoded (it may be a route or rule of another program)"
+                                    );
+                                }
                             }
                             self.undecodable += n;
                             debug!(total = self.undecodable, "undecodable netlink notifications");
