@@ -276,7 +276,7 @@ case $job in
     debdir=${1:?aur needs the directory of the Debian packages}
     out=${2:-target/dist}
     step "AUR package"
-    makepkg --version | head -n 1
+    makepkg --version | sed -n 1p
     # makepkg refuses to run as root: a test machine's root runs it as
     # nobody, in a directory nobody can enter.
     as=
