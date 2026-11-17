@@ -1,6 +1,8 @@
-# The release binaries and Debian packages of every PLAT-3 target (SPEC.md
-# DIST-1, §14.4), called by CI and by the release workflow, so that a
-# release is built and checked as every push is. The binaries are pure
+# The release binaries, their debug files and the packages of every PLAT-3
+# target (SPEC.md DIST-1, IMPL-12, §14.4): the Debian package for each
+# target, the .rpm for x86_64 and aarch64, then the AUR package from the
+# three Debian packages. Called by CI and by the release workflow, so that
+# a release is built and checked as every push is. The binaries are pure
 # Rust; rust-lld links them against the self-contained musl objects of each
 # target, so no cross C toolchain is needed.
 # Actions are pinned by commit, as in release.yml.
@@ -31,8 +33,10 @@ jobs:
         include:
           - target: x86_64-unknown-linux-musl
             arch: amd64
+            rpm: x86_64
           - target: aarch64-unknown-linux-musl
             arch: arm64
+            rpm: aarch64
             qemu: qemu-aarch64
           - target: armv7-unknown-linux-musleabihf
             arch: armhf
@@ -47,23 +51,27 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - name: Install the packaging tools
-        # qemu-user for the arm binaries, the lifecycle's tools on amd64,
-        # with the namespace suite's build and its topology for the upgrade
-        # cases under traffic (pkg.rs).
+        # LLVM's binary tools for the debug files, rpm and rpmlint where
+        # an .rpm is built, qemu-user for the arm binaries, the lifecycle's
+        # tools on amd64, with the namespace suite's build and its topology
+        # for the upgrade cases under traffic (pkg.rs).
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends lintian \
+          sudo apt-get install -y --no-install-recommends lintian llvm \
+            ${{ matrix.rpm && 'rpm rpmlint cpio' || '' }} \
             ${{ matrix.qemu && 'qemu-user' || '' }} \
             ${{ matrix.arch == 'amd64' && 'mmdebstrap nftables musl-tools jq iproute2 dnsmasq-base udhcpc iputils-ping wireguard-tools openvpn' || '' }}
-      # The static build, its checks, the Debian package and, on amd64,
-      # the package lifecycle (DIST-1).
+      # The static build split into the binary and its debug file, their
+      # checks, the Debian package, the .rpm and, on amd64, the package
+      # lifecycle (DIST-1).
       - run: tests/gate.sh release ${{ matrix.target }} target/dist
       - name: Collect the release files
         # The toolchain and the sources are recorded with the release.
         run: |
           mkdir dist
-          cp target/dist/polywan-${{ matrix.target }} dist/
+          cp target/dist/polywan-${{ matrix.target }} target/dist/polywan-${{ matrix.target }}.debug dist/
           cp target/dist/deb-${{ matrix.arch }}/*.deb dist/
+          if [ -n "${{ matrix.rpm }}" ]; then cp target/dist/rpm-${{ matrix.rpm }}/*.rpm dist/; fi
           {
             echo "target: ${{ matrix.target }}"
             echo "commit: $GITHUB_SHA ($GITHUB_REF)"
@@ -72,7 +80,7 @@ jobs:
             echo "Cargo.lock: $(sha256sum Cargo.lock | cut -d ' ' -f 1)"
             rustc -vV
             cargo -V
-            (cd dist && sha256sum -- polywan-* *.deb)
+            (cd dist && sha256sum -- polywan-* *.deb ${{ matrix.rpm && '*.rpm' || '' }})
             echo
           } >dist/provenance-${{ matrix.target }}.txt
           cat dist/provenance-${{ matrix.target }}.txt
@@ -80,4 +88,29 @@ jobs:
         with:
           name: polywan-${{ matrix.target }}
           path: dist/
+          if-no-files-found: error
+
+  aur:
+    # The AUR package from the three Debian packages above (DIST-1): its
+    # .SRCINFO, makepkg's checks and a build of the package, and the bundle
+    # the release publishes in the AUR.
+    name: AUR package
+    needs: build
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: polywan-*-linux-*
+          path: debs
+          merge-multiple: true
+      - name: Install makepkg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends makepkg pacman-package-manager libarchive-tools fakeroot
+      - run: tests/gate.sh aur debs dist
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: polywan-aur
+          path: dist/polywan-bin-*.aur.tar.gz
           if-no-files-found: error

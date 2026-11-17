@@ -4,7 +4,7 @@
 # configuration (POLYWAN_VM_CONFIG, tests/vm/machines.example.toml).
 #
 # Usage:
-#   tests/vm/run-vm.sh [--build-only] [--bindir DIR] [-- TEST-ARGS...]
+#   tests/vm/run-vm.sh [--build-only] [--bindir DIR | --release FILES] [-- TEST-ARGS...]
 #
 # The build, as the invoking user: the static polywan binary as the
 # release builds it (no test hooks) and its packages, the .deb
@@ -21,6 +21,12 @@
 # in DIR/armv7 (polywan, polywan-testbed) and the armhf .deb in
 # DIR/packages; the testbed's TLS crate compiles its C parts with clang
 # (clang and llvm-ar on the building host).
+# --release FILES takes the shipped files from a release candidate instead
+# of building them (FILES: the release's assets, or the build workflow's
+# artifacts merged in one directory): the x86_64 and armv7 binaries, the
+# amd64 and armhf .deb, the x86_64 .rpm and the AUR bundle, checked
+# against FILES/SHA256SUMS when present; their hashes and this revision are
+# recorded in DIR/packages/CANDIDATE and printed before the cases run.
 # DIR is the target directory's vm-level/ unless --bindir names one built
 # earlier, which skips the build. Running needs root (sudo otherwise).
 # Arguments after "--" go to the test executable (a case's name, --exact,
@@ -30,15 +36,21 @@ set -eu
 build=1
 run=1
 prebuilt=
+release=
 while [ $# -gt 0 ]; do
   case $1 in
     --build-only) run=; shift ;;
     --bindir) prebuilt=${2:?--bindir needs a directory}; build=; shift 2 ;;
+    --release) release=$(cd "${2:?--release needs a directory}" && pwd); shift 2 ;;
     --) shift; break ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
+if [ -n "$prebuilt" ] && [ -n "$release" ]; then
+  echo "--bindir and --release exclude each other" >&2
+  exit 2
+fi
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 target=x86_64-unknown-linux-musl
 target_dir=${CARGO_TARGET_DIR:-$repo/target}
@@ -47,13 +59,39 @@ cd "$repo"
 
 if [ -n "$build" ]; then
   rm -rf "$bindir"
-  mkdir -p "$bindir/packages"
-  # The release build (tests/gate.sh release).
-  cargo build --release --locked --target $target -p polywan --config "target.$target.linker=\"rust-lld\""
-  cp "$target_dir/$target/release/polywan" "$bindir/polywan"
-  packaging/deb/build.sh amd64 "$bindir/polywan" "$bindir/packages"
-  packaging/rpm/build.sh x86_64 "$bindir/polywan" "$bindir/packages"
-  packaging/aur/build.sh "$bindir/packages/aur" "$bindir"/packages/polywan_*_amd64.deb
+  mkdir -p "$bindir/packages" "$bindir/armv7"
+  arm=armv7-unknown-linux-musleabihf
+  if [ -n "$release" ]; then
+    # The release candidate's files, as they will be published.
+    if [ -e "$release/SHA256SUMS" ]; then
+      (cd "$release" && sha256sum --check --ignore-missing --strict --quiet SHA256SUMS)
+    fi
+    cp "$release/polywan-$target" "$bindir/polywan"
+    cp "$release/polywan-$arm" "$bindir/armv7/polywan"
+    cp "$release"/polywan_*_amd64.deb "$release"/polywan_*_armhf.deb "$release"/polywan-*.x86_64.rpm "$bindir/packages/"
+    mkdir "$bindir/packages/aur"
+    tar -xzf "$release"/polywan-bin-*.aur.tar.gz -C "$bindir/packages/aur"
+    # The Debian package under the name the PKGBUILD downloads.
+    debver=$(sed -n 's/^_debver=//p' "$bindir/packages/aur/PKGBUILD")
+    cp "$release"/polywan_*_amd64.deb "$bindir/packages/aur/polywan_${debver}_amd64.deb"
+    {
+      echo "release candidate: $release"
+      echo "revision: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
+      (cd "$release" && sha256sum -- "polywan-$target" "polywan-$arm" polywan_*_amd64.deb polywan_*_armhf.deb \
+        polywan-*.x86_64.rpm polywan-bin-*.aur.tar.gz)
+    } >"$bindir/packages/CANDIDATE"
+  else
+    # The release build (packaging/release-build.sh, as tests/gate.sh
+    # release makes it).
+    packaging/release-build.sh $target "$bindir/build"
+    cp "$bindir/build/polywan-$target" "$bindir/polywan"
+    packaging/deb/build.sh amd64 "$bindir/polywan" "$bindir/packages"
+    packaging/rpm/build.sh x86_64 "$bindir/polywan" "$bindir/packages"
+    packaging/aur/build.sh "$bindir/packages/aur" "$bindir"/packages/polywan_*_amd64.deb
+    packaging/release-build.sh $arm "$bindir/build"
+    cp "$bindir/build/polywan-$arm" "$bindir/armv7/polywan"
+    packaging/deb/build.sh armhf "$bindir/armv7/polywan" "$bindir/packages"
+  fi
   # The package lifecycle's case (tests/package/lifecycle.sh): the same
   # build packaged with a lower version as the earlier release, the daemon
   # with the test hooks, the script itself.
@@ -72,11 +110,6 @@ if [ -n "$build" ]; then
     | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true) | .executable' \
     | while read -r exe; do cp "$exe" "$bindir/packages/suite/pkg"; done
   [ -x "$bindir/packages/suite/pkg" ] || { echo "the pkg test executable was not built" >&2; exit 1; }
-  arm=armv7-unknown-linux-musleabihf
-  mkdir -p "$bindir/armv7"
-  cargo build --release --locked --target $arm -p polywan --config "target.$arm.linker=\"rust-lld\""
-  cp "$target_dir/$arm/release/polywan" "$bindir/armv7/polywan"
-  packaging/deb/build.sh armhf "$bindir/armv7/polywan" "$bindir/packages"
   CC_armv7_unknown_linux_musleabihf=clang CFLAGS_armv7_unknown_linux_musleabihf=--target=$arm \
     AR_armv7_unknown_linux_musleabihf=llvm-ar \
     cargo build --target $arm -p testbed --bin polywan-testbed --config "target.$arm.linker=\"rust-lld\""
@@ -88,6 +121,8 @@ if [ -n "$build" ]; then
 fi
 
 [ -n "$run" ] || exit 0
+# What the cases run when it is a release candidate's.
+[ ! -e "$bindir/packages/CANDIDATE" ] || cat "$bindir/packages/CANDIDATE"
 : "${POLYWAN_VM_CONFIG:?POLYWAN_VM_CONFIG must name the configuration of the vm level}"
 sudo=
 [ "$(id -u)" -eq 0 ] || sudo=sudo

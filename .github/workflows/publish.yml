@@ -1,0 +1,142 @@
+# Publication of a release once the maintainer publishes its draft (SPEC.md
+# DIST-1; release.yml drafts it): the crate on crates.io by trusted
+# publishing (OpenID Connect, no stored token) and the release's AUR bundle
+# in the Arch User Repository as polywan-bin (SSH key in the secret
+# AUR_SSH_PRIVATE_KEY). Release candidates are not published (they are not
+# for production use). Only the public repository publishes. Each job can
+# be re-run: a version already published is reported and left as it is.
+# Actions are pinned by commit, as in release.yml.
+name: Publish
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  crates-io:
+    name: crates.io
+    if: github.repository == 'drsound/polywan' && !github.event.release.prerelease
+    runs-on: ubuntu-26.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # branch stable
+      - name: The tag names the workspace version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::the tag $TAG does not name the version $version"
+            exit 1
+          fi
+          # A re-run after a successful publication: nothing to do.
+          if curl -fsS https://index.crates.io/po/ly/polywan | jq -e --arg v "$version" 'select(.vers == $v)' >/dev/null; then
+            echo "::notice::polywan $version is already on crates.io"
+            echo "published=true" >>"$GITHUB_OUTPUT"
+          fi
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: steps.version.outputs.published != 'true'
+        id: auth
+      - name: Publish the crate
+        if: steps.version.outputs.published != 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish -p polywan --locked
+
+  aur:
+    name: AUR (polywan-bin)
+    if: github.repository == 'drsound/polywan' && !github.event.release.prerelease
+    runs-on: ubuntu-26.04
+    environment: release
+    # One publication at a time, none cancelled midway; a run never moves
+    # the AUR package to an older version (below).
+    concurrency:
+      group: aur-publication
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - name: Install vercmp
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pacman-package-manager
+      - name: The release's AUR bundle, as attested by its release build
+        # The bundle and SHA256SUMS of this release, the attestation made by
+        # release.yml from this tag's commit, and exactly the three files
+        # of the bundle naming this release, all checked before the key is
+        # used.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${TAG#v}
+          mkdir "$RUNNER_TEMP/release" && cd "$RUNNER_TEMP/release"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p "polywan-bin-$version.aur.tar.gz" -p SHA256SUMS
+          sha256sum --check --ignore-missing --strict SHA256SUMS | tee check.txt
+          grep -qx "polywan-bin-$version.aur.tar.gz: OK" check.txt
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          gh attestation verify "polywan-bin-$version.aur.tar.gz" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-ref "refs/tags/$TAG" --source-digest "$commit" --deny-self-hosted-runners
+          test "$(tar -tzvf "polywan-bin-$version.aur.tar.gz" | awk '{ print substr($1, 1, 1) " " $NF }' | LC_ALL=C sort | tr '\n' ' ')" \
+            = "- .SRCINFO - PKGBUILD - polywan-bin.install "
+          mkdir bundle
+          tar -xzf "polywan-bin-$version.aur.tar.gz" -C bundle --no-same-owner --no-same-permissions
+          grep -qxF "_version=$version" bundle/PKGBUILD
+          grep -qxF "_release=https://github.com/$GITHUB_REPOSITORY/releases/download/v\$_version" bundle/PKGBUILD
+      - name: Publish in the AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "::error::the repository secret AUR_SSH_PRIVATE_KEY is not set: add the private key whose public key is registered in the AUR account that maintains polywan-bin, then re-run this job"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          (umask 077 && printf '%s\n' "$AUR_SSH_PRIVATE_KEY" >aur_key)
+          # aur.archlinux.org's host keys, as Arch Linux publishes their
+          # fingerprints (SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4,
+          # SHA256:uTa/0PndEgPZTf76e1DFqXKJEXKsn7m9ivhLQtzGOCI,
+          # SHA256:5s5cIyReIfNNVGRFdDbe3hdYiI5OelHGpw2rOUud3Q8).
+          cat >known_hosts <<'EOF'
+          aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN
+          aur.archlinux.org ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBLMiLrP8pVi5BFX2i3vepSUnpedeiewE5XptnUnau+ZoeUOPkpoCgZZuYfpaIQfhhJJI5qgnjJmr4hyJbe/zxow=
+          aur.archlinux.org ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDKF9vAFWdgm9Bi8uc+tYRBmXASBb5cB5iZsB7LOWWFeBrLp3r14w0/9S2vozjgqY5sJLDPONWoTTaVTbhe3vwO8CBKZTEt1AcWxuXNlRnk9FliR1/eNB9uz/7y1R0+c1Md+P98AJJSJWKN12nqIDIhjl2S1vOUvm7FNY43fU2knIhEbHybhwWeg+0wxpKwcAd/JeL5i92Uv03MYftOToUijd1pqyVFdJvQFhqD4v3M157jxS5FTOBrccAEjT+zYmFyD8WvKUa9vUclRddNllmBJdy4NyLB8SvVZULUPrP3QOlmzemeKracTlVOUG1wsDbxknF1BwSCU7CmU6UFP90kpWIyz66bP0bl67QAvlIc52Yix7pKJPbw85+zykvnfl2mdROsaT8p8R9nwCdFsBc9IiD0NhPEHcyHRwB8fokXTajk2QnGhL+zP5KnkmXnyQYOCUYo3EKMXIlVOVbPDgRYYT/XqvBuzq5S9rrU70KoI/S5lDnFfx/+lPLdtcnnEPk=
+          EOF
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/aur_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          # An empty clone: the package does not exist yet, and the first
+          # push creates it.
+          git clone ssh://aur@aur.archlinux.org/polywan-bin.git aur
+          cd aur
+          version() { sed -n 's/^\tpkgver = //p; s/^\tpkgrel = /-/p' "$1" | tr -d '\n'; }
+          candidate=$(version ../release/bundle/.SRCINFO)
+          current=$(if [ -e .SRCINFO ]; then version .SRCINFO; fi)
+          if [ -n "$current" ] && [ "$(vercmp "$candidate" "$current")" -lt 0 ]; then
+            echo "::error::the AUR has polywan-bin $current, newer than this release's $candidate: not replaced (re-run the publication of the newest release instead)"
+            exit 1
+          fi
+          cp ../release/bundle/PKGBUILD ../release/bundle/polywan-bin.install ../release/bundle/.SRCINFO .
+          git add PKGBUILD polywan-bin.install .SRCINFO
+          if git diff --cached --quiet; then
+            echo "::notice::polywan-bin $current is already in the AUR"
+            exit 0
+          fi
+          if [ "$candidate" = "$current" ]; then
+            echo "::error::the AUR has polywan-bin $current with other files than this release's: not replaced"
+            exit 1
+          fi
+          git -c user.name="Alessandro Zarrilli" -c user.email="alessandro@zarrilli.net" \
+            commit -q -m "Update to ${TAG#v}"
+          git push origin HEAD:master

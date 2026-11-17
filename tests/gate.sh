@@ -11,6 +11,7 @@
 #   tests/gate.sh netns-current [RUN-SUITE-ARGS...] [-- TEST-ARGS...]
 #   tests/gate.sh netns-minimum (--vm ROOTFS | --host) [RUN-SUITE-ARGS...] [-- TEST-ARGS...]
 #   tests/gate.sh release TARGET [OUTDIR]
+#   tests/gate.sh aur DEBDIR [OUTDIR]
 #   tests/gate.sh fuzz-short [SECONDS]
 #   tests/gate.sh vm-level [RUN-VM-ARGS...] [-- TEST-ARGS...]
 #
@@ -32,11 +33,17 @@
 # environment itself (Linux 6.1, nftables 1.0.6). Arguments other than
 # --vm and --host go to tests/vm/run-suite.sh (--bindir DIR runs binaries
 # built elsewhere).
-# release: the static release build of TARGET (PLAT-3), its checks, the
-# Debian package with lintian, and on amd64 the package's lifecycle, its
-# upgrade cases under traffic included (the namespace suite built for
-# them); the binary and the package are left in OUTDIR (default
-# target/dist).
+# release: the static release build of TARGET (PLAT-3) split into the
+# shipped binary and its debug file (IMPL-12), their checks, the Debian
+# package with lintian, the .rpm with rpmlint where Fedora and RHEL 10
+# support the architecture (x86_64, aarch64), and on amd64 the package's
+# lifecycle, its upgrade cases under traffic included (the namespace suite
+# built for them); the binary, the debug file and the packages are left in
+# OUTDIR (default target/dist).
+# aur: the AUR package polywan-bin (DIST-1) from the Debian packages of the
+# three targets in DEBDIR: its .SRCINFO, makepkg's checks of the sources
+# and a build of the package, packed as OUTDIR/polywan-bin-VERSION.aur.tar.gz
+# (default target/dist), the bundle the release publishes in the AUR.
 # fuzz-short: every fuzz target of fuzz/ for SECONDS each (default 30), a
 # smoke run (R3), with the pinned nightly toolchain and cargo-fuzz.
 # vm-level: the vm test level (§14.1 item 3) on the machines of
@@ -161,17 +168,18 @@ case $job in
     target=${1:?release needs a target}
     out=${2:-target/dist}
     case $target in
-      x86_64-unknown-linux-musl) arch=amd64 run= ;;
-      aarch64-unknown-linux-musl) arch=arm64 run=qemu-aarch64 ;;
-      armv7-unknown-linux-musleabihf) arch=armhf run=qemu-arm ;;
+      x86_64-unknown-linux-musl) arch=amd64 rpmarch=x86_64 run= ;;
+      aarch64-unknown-linux-musl) arch=arm64 rpmarch=aarch64 run=qemu-aarch64 ;;
+      # Fedora and RHEL 10 have no armv7: no .rpm (DIST-1).
+      armv7-unknown-linux-musleabihf) arch=armhf rpmarch='' run=qemu-arm ;;
       *) echo "not a PLAT-3 target: $target" >&2; exit 2 ;;
     esac
     # The arm binaries run under qemu-user: enough for the command line,
     # not for seccomp or capabilities.
-    bin=${CARGO_TARGET_DIR:-target}/$target/release/polywan
+    bin=$out/polywan-$target
     step "build"
-    cargo build --release --locked --target "$target" -p polywan \
-      --config "target.$target.linker=\"rust-lld\""
+    # The shipped binary and its debug file (IMPL-12).
+    packaging/release-build.sh "$target" "$out"
     file "$bin"
     file "$bin" | grep -Eq 'statically linked|static-pie linked'
     step "binary"
@@ -195,6 +203,25 @@ case $job in
     fi
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
+    step "debug file"
+    # The pair belongs together (build ID, debug link) and the debug file
+    # resolves a function of PolyWAN to its source file and line.
+    build_id() { llvm-readelf -n "$1" 2>/dev/null | sed -n 's/^ *Build ID: //p'; }
+    id=$(build_id "$bin")
+    test -n "$id"
+    test "$(build_id "$bin.debug")" = "$id"
+    llvm-readelf --string-dump=.gnu_debuglink "$bin" | grep -qF "polywan-$target.debug"
+    llvm-nm --demangle "$bin.debug" >"$tmp/symbols"
+    address=$(awk '$3 == "polywan::main" { print $1; exit }' "$tmp/symbols")
+    symbol=$(llvm-symbolizer --obj="$bin.debug" "0x$address")
+    echo "$symbol"
+    printf '%s\n' "$symbol" | grep -q 'crates/polywan/src/main.rs:[1-9]'
+    # The fuzz targets' entry points are not in the binary.
+    if grep -E 'polywan::fuzzing::|polywan::.*::fuzz_' "$tmp/symbols"; then
+      echo "$bin contains the fuzz targets' entry points" >&2
+      exit 1
+    fi
+    ls -l "$bin" "$bin.debug"
     $run "$bin" generate-config >"$tmp/example.toml"
     $run "$bin" check-config --offline --config "$tmp/example.toml"
     step "Debian package"
@@ -205,7 +232,30 @@ case $job in
     # generate-config prints.
     dpkg-deb -x "$out/deb-$arch"/*.deb "$tmp/root"
     $run "$tmp/root/usr/bin/polywan" generate-config | cmp - "$tmp/root/usr/share/doc/polywan/examples/config.toml"
-    cp "$bin" "$out/polywan-$target"
+    if [ -n "$rpmarch" ]; then
+      step "RPM package"
+      rm -rf "$out/rpm-$rpmarch"
+      packaging/rpm/build.sh "$rpmarch" "$bin" "$out/rpm-$rpmarch"
+      rpmlint --strict -c packaging/rpm/rpmlint.toml "$out/rpm-$rpmarch"/*.rpm
+      # The release's binary as the Debian package holds it, and the three
+      # scriptlets (packaging/rpm/scriptlets.sh).
+      mkdir "$tmp/rpm"
+      rpm2cpio "$out/rpm-$rpmarch"/*.rpm | (cd "$tmp/rpm" && cpio -idm --quiet)
+      # shellcheck disable=SC2034 # FORMAT chooses pm_payload's list
+      for f in $(FORMAT=rpm; . tests/package/pm.sh; pm_payload); do
+        [ -f "$tmp/rpm$f" ] || { echo "the .rpm lacks $f" >&2; exit 1; }
+      done
+      test "$(readlink "$tmp/rpm/usr/lib/systemd/system-generators/polywan-generator")" = ../../../bin/polywan
+      # The files both packages install at the same path, the same; the
+      # zsh completion at each distribution's path.
+      for f in usr/bin/polywan usr/lib/systemd/system/polywan.service usr/lib/sysusers.d/polywan.conf \
+        usr/share/doc/polywan/examples/config.toml usr/share/man/man8/polywan.8.gz \
+        usr/share/bash-completion/completions/polywan usr/share/fish/vendor_completions.d/polywan.fish; do
+        cmp "$tmp/rpm/$f" "$tmp/root/$f"
+      done
+      cmp "$tmp/rpm/usr/share/zsh/site-functions/_polywan" "$tmp/root/usr/share/zsh/vendor-completions/_polywan"
+      test "$(rpm -qp --scripts "$out/rpm-$rpmarch"/*.rpm | grep -cE '^(postinstall|preuninstall|postuninstall) scriptlet')" = 3
+    fi
     if [ "$arch" = amd64 ]; then
       # Install, upgrade, removal and purge (DIST-1); the daemon runs in a
       # network namespace of its own.
@@ -220,6 +270,51 @@ case $job in
       $sudo tests/package/lifecycle.sh --hooks "$suite/polywan" --suite "$suite" \
         "$out/deb-$arch"/*.deb "$tmp/earlier"/*.deb
     fi
+    ;;
+
+  aur)
+    debdir=${1:?aur needs the directory of the Debian packages}
+    out=${2:-target/dist}
+    step "AUR package"
+    makepkg --version | head -n 1
+    # makepkg refuses to run as root: a test machine's root runs it as
+    # nobody, in a directory nobody can enter.
+    as=
+    [ "$(id -u)" = 0 ] && as="runuser -u nobody --"
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    chmod 0755 "$work"
+    packaging/aur/build.sh "$work/aur" "$debdir"/polywan_*_amd64.deb "$debdir"/polywan_*_arm64.deb \
+      "$debdir"/polywan_*_armhf.deb
+    [ -z "$as" ] || chown -R nobody "$work/aur"
+    (
+      cd "$work/aur"
+      $as makepkg --printsrcinfo >.SRCINFO
+      # The checksums of the release's files, found locally under the
+      # names the release publishes (no download), then the package
+      # itself for this machine's architecture.
+      $as makepkg --verifysource
+      HOME=$work $as makepkg --nodeps --noconfirm
+    )
+    # The release's functional files (DIST-1), the binary as the Debian
+    # package holds it.
+    pkg=$(ls "$work"/aur/polywan-bin-*-x86_64.pkg.tar.*)
+    bsdtar -tf "$pkg" >"$work/list"
+    # shellcheck disable=SC2034 # FORMAT chooses pm_payload's list
+    for f in $(FORMAT=aur; . tests/package/pm.sh; pm_payload) /usr/lib/systemd/system-generators/polywan-generator; do
+      grep -qxF "${f#/}" "$work/list" || { echo "the AUR package lacks $f" >&2; exit 1; }
+    done
+    mkdir "$work/deb"
+    dpkg-deb -x "$debdir"/polywan_*_amd64.deb "$work/deb"
+    bsdtar -xOf "$pkg" usr/bin/polywan | cmp - "$work/deb/usr/bin/polywan"
+    # The bundle the release publishes in the AUR: exactly these files.
+    mkdir -p "$out"
+    bundle=$out/polywan-bin-$(sed -n 's/^_version=//p' "$work/aur/PKGBUILD").aur.tar.gz
+    : "${SOURCE_DATE_EPOCH:=$(git log -1 --format=%ct 2>/dev/null || date +%s)}"
+    tar -C "$work/aur" --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
+      -cf - PKGBUILD polywan-bin.install .SRCINFO | gzip -9n >"$bundle"
+    tar -tzf "$bundle"
+    cat "$work/aur/.SRCINFO"
     ;;
 
   fuzz-short)

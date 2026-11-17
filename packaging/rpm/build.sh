@@ -1,7 +1,8 @@
 #!/bin/sh
-# build.sh ARCH BINARY OUTDIR: the PolyWAN .rpm for ARCH (x86_64, aarch64
-# or armv7hl) from the static BINARY of that architecture (SPEC.md DIST-1),
-# for Fedora and for RHEL 10 and its derivatives, written to OUTDIR. The same
+# build.sh ARCH BINARY OUTDIR: the PolyWAN .rpm for ARCH (x86_64 or
+# aarch64, the PLAT-3 architectures that Fedora and RHEL 10 support) from
+# the static BINARY of that architecture (SPEC.md DIST-1), for Fedora and
+# for RHEL 10 and its derivatives, written to OUTDIR. The same
 # functional files as the Debian package (packaging/deb/build.sh), at the
 # paths those distributions use; the scriptlets give the lifecycle DIST-1
 # describes (scriptlets.sh). Needs cargo (the man page, the shell
@@ -16,9 +17,9 @@ if [ $# -ne 3 ]; then
 fi
 arch=$1 binary=$2 out=$3
 case $arch in
-x86_64 | aarch64 | armv7hl) ;;
+x86_64 | aarch64) ;;
 *)
-	echo "$0: unknown architecture $arch (x86_64, aarch64 or armv7hl)" >&2
+	echo "$0: unknown architecture $arch (x86_64 or aarch64)" >&2
 	exit 2
 	;;
 esac
@@ -77,7 +78,6 @@ Release: 1
 Summary: Multi-uplink policy routing daemon for Linux routers
 License: MIT OR Apache-2.0
 URL: https://github.com/drsound/polywan
-BuildArch: $arch
 Requires: nftables >= 1.0.6
 Requires: systemd
 Suggests: msmtp

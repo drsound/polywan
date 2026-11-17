@@ -1,0 +1,30 @@
+# rpmlint's configuration for the PolyWAN .rpm (tests/gate.sh release),
+# loaded after rpmlint's generic defaults. Each exception is a choice of
+# DIST-1 or a default of generic rpmlint that Fedora's own configuration
+# does not share.
+
+# Man pages are gzip-compressed, as Fedora's brp-compress does.
+CompressExtension = "gz"
+
+Filters = [
+    # The release's binary is static by design (DIST-1, PLAT-3).
+    'statically-linked-binary /usr/bin/polywan',
+    # Rust's aarch64-unknown-linux-musl target links a static executable
+    # without PIE (measured with file(1); the x86_64 binary is static-pie,
+    # and stays checked): the release's binary as built (a later
+    # hardening, recorded in the package 18 design note).
+    'polywan\.aarch64: E: position-independent-executable-suggested /usr/bin/polywan',
+    # Packages are verified by SHA256SUMS and GitHub artifact attestations,
+    # not signed (DIST-1).
+    'no-signature',
+    # Fedora's guidelines forbid the Packager tag and no longer use Group.
+    'no-packager-tag',
+    'no-group-tag',
+    # The change log is CHANGELOG.md, installed with the documentation.
+    'no-changelogname-tag',
+    # SPDX identifiers, which Fedora uses; generic rpmlint's list predates
+    # them.
+    'invalid-license (MIT|Apache-2.0)$',
+    # Technical terms missing from the spelling dictionary.
+    "spelling-error \\('(uplinks?|multipath|nftables|config|toml)',",
+]
