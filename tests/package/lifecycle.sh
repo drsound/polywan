@@ -373,7 +373,9 @@ check "the earlier release sorts before the package" pm_older "$earlier_version"
 section "fresh install (DIST-1): group, files, generator, nothing enabled or started"
 reset
 topology
-check "install succeeds" install_pkg "$package"
+# The package manager's output when it fails (seen once on cur: the first
+# installation of a run failed, its cause lost with the output).
+if install_pkg "$package"; then ok "install succeeds"; else bad "install succeeds: $(cat "$out")"; fi
 gid=$(getent group polywan | cut -d: -f3)
 check "the polywan group is a system group" test "${gid:-1000}" -lt 1000
 while read -r f; do
