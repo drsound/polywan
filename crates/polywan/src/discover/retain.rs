@@ -359,7 +359,8 @@ impl Memory {
 
     /// An advertisement from `router` received on `ifindex` at
     /// `received_ms` (`CLOCK_BOOTTIME`) with its router lifetime, `revoked`
-    /// when it, or one before it in its window, had a zero lifetime: it
+    /// when that lifetime is zero (the observer also sends a revocation at
+    /// once, before its window's report): it
     /// refreshes or shortens the validity of a last gateway learnt from
     /// that router's advertisements, and a zero lifetime ends it. Returns
     /// whether the memory changed.

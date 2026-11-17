@@ -4,7 +4,8 @@
 //! (M2 inventory D6). A raw ICMPv6 socket receives a copy of every
 //! advertisement that reaches the host, with the receiving interface as the
 //! scope of its link-local source. Each (interface, router) that sent
-//! advertisements has one report per window however many arrive,
+//! advertisements has one report per window however many arrive (beside
+//! the revocations sent at once, below),
 //! with the latest router lifetime and its receipt time, so that the daemon
 //! re-reads the tables of the interface's advertised default routes and
 //! follows a retained gateway's validity (FR-DISC-3, PK12-D6). A zero
