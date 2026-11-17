@@ -125,7 +125,7 @@ jobs:
             # The section of CHANGELOG.md without its heading.
             awk -v v="${version%%-*}" '/^## / { on = index($0, "## " v " (") == 1; next } on' CHANGELOG.md
             echo
-            echo "Verify a download with \`sha256sum --check --ignore-missing SHA256SUMS\` and \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`."
+            echo "Verify a download: \`gh attestation verify SHA256SUMS --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref refs/tags/$GITHUB_REF_NAME\`, then \`sha256sum --check --ignore-missing SHA256SUMS\` (every downloaded file listed with OK). Installation: https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/installation.md"
           } >"$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag ${prerelease:+"$prerelease"} \
             --title "PolyWAN $version" --notes-file "$RUNNER_TEMP/notes.md" dist/*
