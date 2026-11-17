@@ -1,0 +1,68 @@
+name: Bug report
+description: PolyWAN does something wrong, or something the documentation does not describe.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting. Security vulnerabilities do not go here: report them privately, as [SECURITY.md](https://github.com/drsound/polywan/blob/main/SECURITY.md) explains.
+
+        Before opening: [troubleshooting](https://github.com/drsound/polywan/blob/main/docs/troubleshooting.md) and [limits and compatibility](https://github.com/drsound/polywan/blob/main/docs/limits.md) may already describe what you see, with its remedy.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `polywan --version`.
+      placeholder: polywan 2.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How PolyWAN was installed
+      options:
+        - Debian package (.deb)
+        - Fedora or RHEL package (.rpm)
+        - AUR (polywan-bin)
+        - Static binary from a release
+        - cargo install (crates.io)
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, kernel and architecture
+      placeholder: Debian 13, Linux 6.12, x86_64
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what PolyWAN did, and when. Exact messages and commands help most.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Diagnostic report
+      description: |
+        Run `sudo polywan bug-report` on the router while the problem is visible (or right after), read the file it writes, then attach it here by dragging it into this box. It removes secrets, notification addresses, hook arguments and public addresses, but it cannot recognise everything: read it before you share it, and remove what you do not want to publish. Attachments to issues are public.
+
+        If the command fails, paste its error instead. Never attach a core dump: it is not redacted (see "Debugging a crash or a hang" in the installation guide).
+    validations:
+      required: false
+  - type: checkboxes
+    id: reviewed
+    attributes:
+      label: Before submitting
+      options:
+        - label: I have read everything I attached and removed what I do not want to publish.
+          required: true

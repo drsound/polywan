@@ -1,0 +1,29 @@
+name: Feature request
+description: Something PolyWAN does not do yet, and should.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Limits and compatibility](https://github.com/drsound/polywan/blob/main/docs/limits.md) lists what PolyWAN deliberately does not do, often with a remedy; a request that changes one of those is welcome too, with the reason.
+  - type: textarea
+    id: need
+    attributes:
+      label: What you need
+      description: The situation and what you would like PolyWAN to do in it.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: How you work around it now, if at all.
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Version and distribution
+      placeholder: polywan 2.1.0 on Debian 13
+    validations:
+      required: false

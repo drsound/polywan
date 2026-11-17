@@ -25,7 +25,7 @@ It routes the traffic of at least one internal network (a downlink), and the rou
 - **Policies and maintenance**: policies send selected traffic through a chosen uplink, and an uplink can be drained before working on it.
 - **Firewall**: marking and optional source NAT live in an nftables table owned by PolyWAN or, in external mode, in a ruleset you load yourself. PolyWAN never adds filtering verdicts and never touches objects it doesn't own.
 - **Observability**: a status API and command line (`polywan status`, `events`, `drain`, `reload`, etc.), Prometheus metrics, event hooks and email notifications.
-- **Packaging**: one static binary, Debian packages and a sandboxed systemd unit.
+- **Packaging**: one static binary, packages for Debian and Ubuntu, Fedora and RHEL, and Arch Linux (AUR), and a sandboxed systemd unit.
 
 The details are in [How PolyWAN works](docs/how-it-works.md).
 
@@ -40,7 +40,7 @@ The details are in [How PolyWAN works](docs/how-it-works.md).
 On Debian or Ubuntu, download the package for your architecture from the releases page, then:
 
 ```sh
-apt install ./polywan_2.0.0-1_amd64.deb
+apt install ./polywan_2.1.0-1_amd64.deb
 install -D -m 0600 /usr/share/doc/polywan/examples/config.toml /etc/polywan/config.toml
 # edit /etc/polywan/config.toml: your downlinks and uplinks
 polywan check-config
@@ -48,22 +48,26 @@ systemctl enable --now polywan
 polywan status
 ```
 
-On other distributions, use the static binary: see [Installation](docs/installation.md).
+On Fedora and RHEL, on Arch Linux, and on other distributions with the static binary: see [Installation](docs/installation.md).
+
+**Before you deploy**, read [Limits and compatibility](docs/limits.md), what PolyWAN does not do or does only under conditions, and the [security model](docs/security.md), what it runs with which privileges.
 
 ## Documentation
 
-- [Installation](docs/installation.md): packages, static binaries, the systemd unit, upgrades and removal.
+- [Installation](docs/installation.md): packages, static binaries, verifying downloads, the systemd unit, upgrades and removal, debugging a crash.
 - [Configuration reference](docs/configuration.md): every setting, with its default.
 - [How PolyWAN works](docs/how-it-works.md): routing, health checks, nftables, guarantees.
-- [Recipes](docs/recipes/): systemd-networkd, NetworkManager, PPPoE, CGNAT uplinks, port forwarding, IPv6, reverse-path filtering, larger setups.
+- [Recipes](docs/recipes/): systemd-networkd, NetworkManager, PPPoE, CGNAT uplinks, port forwarding, IPv6, reverse-path filtering, larger setups, containers and virtual machines.
 - [API, command line and access](docs/api.md): the sockets, every command and endpoint, metrics.
 - [Email notifications](docs/email.md): msmtp and how sending works.
 - [Troubleshooting](docs/troubleshooting.md): by symptom.
+- [Limits and compatibility](docs/limits.md): every finding's code, and what PolyWAN does not do, with the remedies.
+- [Security model](docs/security.md): privileges, the sandbox, inputs and their bounds, crashes and hangs.
 - `man 8 polywan`: every command and option.
 
 ## Releases
 
-Debian packages and static binaries are on the [releases page](https://github.com/drsound/polywan/releases), and the crate is on [crates.io](https://crates.io/crates/polywan). The changes of each release are listed in [CHANGELOG.md](CHANGELOG.md).
+Packages (`.deb`, `.rpm`), static binaries and their debugging symbols are on the [releases page](https://github.com/drsound/polywan/releases), with checksums and attestations; the AUR package is [polywan-bin](https://aur.archlinux.org/packages/polywan-bin), and the crate is on [crates.io](https://crates.io/crates/polywan). The changes of each release are listed in [CHANGELOG.md](CHANGELOG.md).
 
 The code is built and tested against a specification: [SPEC.md](SPEC.md).
 
@@ -103,6 +107,6 @@ PolyWAN 2.0 is licensed under either of the Apache License, Version 2.0 ([LICENS
 
 ## Contact
 
-Bugs and feature requests go to the [issues](https://github.com/drsound/polywan/issues), and security reports as described in [SECURITY.md](SECURITY.md).
+Bugs, setup questions and feature requests go to the [issues](https://github.com/drsound/polywan/issues), with the diagnostic report of `polywan bug-report` when it applies; security reports go privately, as described in [SECURITY.md](SECURITY.md).
 
 PolyWAN is written and maintained by Alessandro Zarrilli (Firenze, Italy).

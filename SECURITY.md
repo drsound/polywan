@@ -1,5 +1,7 @@
 # Security policy
 
+What PolyWAN runs with which privileges, how its systemd unit confines it, what it trusts and how its inputs are bounded are described in the [security model](docs/security.md).
+
 ## Supported versions
 
 Security fixes are released for the latest 2.x release. Fault Tolerant Router 1.x, the Ruby daemon on the `legacy/ruby` branch, is no longer maintained.

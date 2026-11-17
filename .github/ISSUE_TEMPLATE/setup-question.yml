@@ -1,0 +1,43 @@
+name: Setup question
+description: How to make PolyWAN do something, or whether it can.
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [documentation](https://github.com/drsound/polywan/tree/main/docs) and its [recipes](https://github.com/drsound/polywan/tree/main/docs/recipes) cover the common setups; [limits and compatibility](https://github.com/drsound/polywan/blob/main/docs/limits.md) lists what PolyWAN does not do.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What you want to achieve
+      description: Your lines, your networks and what should go where.
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you tried, and what happened
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and distribution
+      placeholder: polywan 2.1.0 on Debian 13
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Diagnostic report or configuration
+      description: |
+        If PolyWAN is installed, attach the file `sudo polywan bug-report` writes, after reading it: it holds your configuration with secrets, notification addresses, hook arguments and public addresses removed, but it cannot recognise everything. Otherwise paste the relevant part of your configuration, without keys, passwords or addresses you want to keep private. Attachments to issues are public.
+    validations:
+      required: false
+  - type: checkboxes
+    id: reviewed
+    attributes:
+      label: Before submitting
+      options:
+        - label: I have read everything I attached or pasted and removed what I do not want to publish.
+          required: true
