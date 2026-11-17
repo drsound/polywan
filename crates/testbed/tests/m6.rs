@@ -795,9 +795,15 @@ fn evaluated_on_time(f: &Polywan, after: u64, uplink: &str) -> Result<()> {
 /// replaced, from one dump.
 fn all_kept(t: &Topology, entries: &[Entry]) -> Result<bool> {
     let now = conntrack(t)?;
+    // The id and the reply tuple: the kernel derives the id from the
+    // entry's memory and original tuple, so an entry deleted and created
+    // again by the flow's next packet on the same processor gets the same
+    // id (measured on 7.1: 40 of 40 pinned to one processor, 0 of 40
+    // unpinned; a first sighting in CI, AS-75's total outage); one moved to
+    // another line differs in its reply tuple's translated address.
     Ok(entries
         .iter()
-        .all(|e| udp_entry(&now, e.original.src, port_of(e)).is_some_and(|n| n.id == e.id)))
+        .all(|e| udp_entry(&now, e.original.src, port_of(e)).is_some_and(|n| n.id == e.id && n.reply == e.reply)))
 }
 
 /// Waits until `uplink`'s path is in `state` in each of `families`.
@@ -977,8 +983,27 @@ fn as75_kill_switch_and_a_total_outage() -> Result<()> {
     f.wait_event(cursor, "udp_flows_recovered", "1 deleted", 1, Duration::from_secs(5))
         .with_context(|| f.log())?;
     assert!(up.elapsed() < Duration::from_secs(5), "no new delay");
-    assert!(!kept(&t, &before[0])?, "[a], [b]: b is healthy");
-    assert!(kept(&t, &before[1])?, "[a] default: D is false with the kill switch");
+    // The entries before and now, and the recovery's lines, on a failure.
+    let report = || -> String {
+        let now = conntrack(&t).map(|now| {
+            before
+                .iter()
+                .map(|e| format!("{:?}", udp_entry(&now, e.original.src, port_of(e))))
+                .collect::<Vec<_>>()
+        });
+        let log = f.log();
+        let lines: Vec<&str> = log.lines().filter(|l| l.contains("udp")).collect();
+        format!(
+            "before: {before:#?}\nnow: {now:#?}\nthe daemon's UDP lines:\n{}",
+            lines.join("\n")
+        )
+    };
+    assert!(!kept(&t, &before[0])?, "[a], [b]: b is healthy\n{}", report());
+    assert!(
+        kept(&t, &before[1])?,
+        "[a] default: D is false with the kill switch\n{}",
+        report()
+    );
     assert_deleted(&f, cursor, 1, "b recovered: [a], [b] only")?;
     drop(flows);
     f.stop()?;
