@@ -480,11 +480,7 @@ fn as92_every_feature_in_the_status_document() -> Result<()> {
 
     // The kill switch's table removed and repaired. The repair is at once:
     // the finding may have ended before the status is read (seen on a
-    // GitHub runner), and then its incident is the evidence. Read from the
-    // status, not from an event: another finding about the daemon (another
-    // scenario's user manager over its watch quota, seen on a runner) can
-    // hold the daemon's incident, whose damped event then names a repair
-    // this quick only by its count of changes (FR-EV-4, FR-API-7).
+    // GitHub runner), and then its incident is the evidence.
     let r = t.router();
     let code = Code::KillSwitchCompromised;
     let appearances = |s: &Value| {
@@ -493,7 +489,11 @@ fn as92_every_feature_in_the_status_document() -> Result<()> {
             .unwrap_or(0)
     };
     let before = appearances(&f.status()?);
+    let cursor = f.latest_event()?;
     r.run("nft", ["delete", "table", "inet", "polywan"])?;
+    // Its own event, whatever other finding about the daemon is active
+    // (FR-API-7: the daemon's findings are one incident per code).
+    appearance_event(&t, &f, cursor, code, "polywan")?;
     let mut seen = None;
     t.wait_for(
         "kill_switch_compromised, active or ended",

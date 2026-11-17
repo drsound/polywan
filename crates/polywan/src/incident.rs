@@ -9,7 +9,11 @@
 //! the earliest `since`, ties broken by the code's order in FR-API-8. The
 //! identity is kept while any of its codes remains, and for 10 s after the
 //! incident ends, so that a close and a reopen under another code within
-//! the damping interval stay one object.
+//! the damping interval stay one object. Findings about the daemon are
+//! independent incidents, one per code: sharing the daemon object never
+//! groups different codes nor shares their damping interval, so that each
+//! is reported under its own code (FR-API-7; `kill_switch_compromised`
+//! hidden behind another daemon finding, seen on a CI runner).
 //!
 //! An incident changes materially when its severity (the highest of its
 //! members'), its related codes, or the substance of a member's diagnosis
@@ -25,7 +29,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::damp::INTERVAL;
-use crate::doc::{Code, EventType, Finding, Object, Severity};
+use crate::doc::{Code, EventType, Finding, Object, ObjectKind, Severity};
 use crate::events::{EventBody, NewEvent};
 
 /// Whether `code`'s lifecycle event is `detection_changed`.
@@ -54,10 +58,19 @@ struct Incident {
     ended: Option<Instant>,
 }
 
+/// An incident's key: its object, and its code for the daemon's findings,
+/// which are one incident per code.
+type Key = (Object, Option<Code>);
+
+fn key(f: &Finding) -> Key {
+    let code = (f.object().kind == ObjectKind::Daemon).then(|| f.code());
+    (f.object().clone(), code)
+}
+
 /// The incidents of the running daemon.
 #[derive(Debug, Default)]
 pub struct Incidents {
-    by_object: BTreeMap<Object, Incident>,
+    by_key: BTreeMap<Key, Incident>,
 }
 
 /// The state `old` or `new` reports: `{"state": "active" | "ended",
@@ -70,17 +83,18 @@ impl Incidents {
     /// The `detection_changed` events of `findings` (every active finding)
     /// against what was last observed, at `now`.
     pub fn observe(&mut self, findings: &[Finding], now: Instant) -> Vec<NewEvent> {
-        let mut members: BTreeMap<&Object, Vec<&Finding>> = BTreeMap::new();
+        let mut members: BTreeMap<Key, Vec<&Finding>> = BTreeMap::new();
         let mut others: BTreeMap<&Object, BTreeSet<Code>> = BTreeMap::new();
         for f in findings {
             if detection(f.code()) {
-                members.entry(f.object()).or_default().push(f);
+                members.entry(key(f)).or_default().push(f);
             } else if f.code().meta().lifecycle.is_some() {
                 others.entry(f.object()).or_default().insert(f.code());
             }
         }
         let mut out = Vec::new();
-        for (object, mut fs) in members {
+        for (k, mut fs) in members {
+            let object = &k.0;
             fs.sort_by(|a, b| (a.severity(), a.since(), a.code()).cmp(&(b.severity(), b.since(), b.code())));
             let signature = Signature {
                 severity: fs.iter().map(|f| f.severity()).min().unwrap_or(Severity::Info),
@@ -92,7 +106,7 @@ impl Incidents {
                 members: fs.iter().map(|f| (f.code(), f.substance().into_owned())).collect(),
             };
             let summary = fs[0].summary().to_owned();
-            match self.by_object.get_mut(object) {
+            match self.by_key.get_mut(&k) {
                 Some(inc) => {
                     let reopened = inc.ended.take().is_some();
                     if reopened || inc.signature != signature {
@@ -115,23 +129,19 @@ impl Incidents {
                         ended: None,
                     };
                     out.push(event(object, &inc, None, true, "detected"));
-                    self.by_object.insert(object.clone(), inc);
+                    self.by_key.insert(k.clone(), inc);
                 }
             }
         }
-        let active: BTreeSet<Object> = findings
-            .iter()
-            .filter(|f| detection(f.code()))
-            .map(|f| f.object().clone())
-            .collect();
-        for (object, inc) in self.by_object.iter_mut().filter(|(o, _)| !active.contains(*o)) {
+        let active: BTreeSet<Key> = findings.iter().filter(|f| detection(f.code())).map(key).collect();
+        for (k, inc) in self.by_key.iter_mut().filter(|(k, _)| !active.contains(*k)) {
             if inc.ended.is_none() {
                 inc.ended = Some(now);
                 let old = state(true, inc.signature.severity);
-                out.push(event(object, inc, Some(old), false, "cleared"));
+                out.push(event(&k.0, inc, Some(old), false, "cleared"));
             }
         }
-        self.by_object
+        self.by_key
             .retain(|_, inc| inc.ended.is_none_or(|t| now < t + INTERVAL));
         out
     }
@@ -163,7 +173,6 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::doc::ObjectKind;
 
     fn rule(name: &str) -> Object {
         Object::new(ObjectKind::Rule, name)
@@ -310,5 +319,50 @@ mod tests {
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].code, Some(Code::UnmanagedEgressInterface));
         assert_eq!(e[0].related, vec![Code::VpnDefaultBlocked]);
+    }
+
+    /// The daemon's findings are one incident per code: a watch quota's
+    /// warning opened just before does not take the kill switch's
+    /// compromise into its incident, and through the damper the
+    /// compromise is reported at once under its own code, its quick end
+    /// held for its own interval only (FR-API-7, FR-EV-4, FR-KS-8).
+    #[test]
+    fn daemon_findings_are_one_incident_per_code() {
+        let t0 = Instant::now();
+        let d = Object::daemon();
+        let mut inc = Incidents::default();
+        let mut damper = crate::damp::Damper::default();
+        let quota = finding(Code::ScopeWatchLimit, Severity::Warning, &d, "t1", "quota");
+        let ks = finding(Code::KillSwitchCompromised, Severity::Degraded, &d, "t2", "compromised");
+        let pass = |inc: &mut Incidents, damper: &mut crate::damp::Damper, fs: &[Finding], at: Instant| {
+            inc.observe(fs, at)
+                .into_iter()
+                .filter_map(|e| damper.admit(e, at))
+                .collect::<Vec<_>>()
+        };
+        let e = pass(&mut inc, &mut damper, std::slice::from_ref(&quota), t0);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].code, Some(Code::ScopeWatchLimit));
+        let at = t0 + Duration::from_millis(500);
+        let e = pass(&mut inc, &mut damper, &[quota.clone(), ks.clone()], at);
+        assert_eq!(e.len(), 1, "the compromise at once: {e:?}");
+        assert_eq!(e[0].code, Some(Code::KillSwitchCompromised));
+        assert!(e[0].related.is_empty(), "no shared incident: {:?}", e[0].related);
+        assert_eq!(states(&e[0]), (None, Some(state(true, Severity::Degraded))));
+        // Repaired 180 ms later: its end is held by its own interval, the
+        // quota's incident untouched.
+        let at = at + Duration::from_millis(180);
+        assert!(pass(&mut inc, &mut damper, std::slice::from_ref(&quota), at).is_empty());
+        let due = damper.due(t0 + Duration::from_millis(10_600));
+        assert_eq!(due.len(), 1, "{due:?}");
+        assert_eq!(due[0].code, Some(Code::KillSwitchCompromised));
+        assert_eq!(states(&due[0]).1, Some(state(false, Severity::Degraded)));
+        // Concrete objects still group their codes.
+        let r = rule("r");
+        let a = finding(Code::ForeignRuleInRange, Severity::Degraded, &r, "t1", "a");
+        let b = finding(Code::ForeignMarkWriter, Severity::Warning, &r, "t2", "b");
+        let mut inc = Incidents::default();
+        inc.observe(std::slice::from_ref(&a), t0);
+        assert_eq!(inc.observe(&[a, b], t0)[0].code, Some(Code::ForeignRuleInRange));
     }
 }
