@@ -8894,7 +8894,8 @@ impl Daemon {
     fn observe_detections(&mut self) {
         let mut found: Vec<detect::Detection> = Vec::new();
         for d in checks::routing_of(&self.system, &self.cfg, true).items {
-            // One finding per object (several routes of one table).
+            // One finding per object (two foreign rules of one family and
+            // priority).
             if found.iter().any(|f| f.code == d.code && f.object == d.object) {
                 continue;
             }
@@ -9750,10 +9751,13 @@ impl Daemon {
             SysctlScope::Global => None,
             SysctlScope::Interface(i) => Some(i.as_str()),
         };
-        let settings: Vec<sysctl::Setting> = sysctl::desired(&self.cfg, &self.identification)
-            .into_iter()
-            .filter(|s| s.interface.as_deref() == interface)
-            .collect();
+        let settings: Vec<sysctl::Setting> = match interface {
+            None => sysctl::desired(&self.cfg, &self.identification)
+                .into_iter()
+                .filter(|s| s.interface.is_none())
+                .collect(),
+            Some(i) => sysctl::desired_on(&self.cfg, &self.identification, i),
+        };
         (*scope == SysctlScope::Global || !settings.is_empty()).then_some((settings, self.cfg.routing.manage_sysctls))
     }
 

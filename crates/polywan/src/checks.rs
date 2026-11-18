@@ -967,11 +967,12 @@ pub fn routing(
         }
         for r in &rules {
             let before = r.priority > 0 && r.priority < lowest.max(layout.priority_base);
-            let object = Object::new(ObjectKind::Rule, &format!("{family} priority {}", r.priority));
+            // Built only for a finding: this runs at every pass, over every rule.
+            let object = || Object::new(ObjectKind::Rule, &format!("{family} priority {}", r.priority));
             if priorities.contains(&r.priority) && !before && r.protocol != protocol && !r.l3mdev {
                 f.error(
                     Code::ForeignRuleInRange,
-                    object,
+                    object(),
                     format!(
                         "{fam}: another program's rule at priority {} (protocol {}) is inside PolyWAN's range {}–{}",
                         r.priority,
@@ -993,14 +994,17 @@ pub fn routing(
                 };
                 f.warning(
                     Code::ForeignRuleBeforeRange,
-                    object,
+                    object(),
                     format!("{fam}: the rule at priority {} precedes PolyWAN's rules{what}", r.priority),
                     "Nothing to do if the traffic it matches may bypass PolyWAN (a VPN's or a VRF's own rule); otherwise remove the rule, or have the program that installs it use a priority after PolyWAN's rules; PolyWAN leaves it in place. Why: the traffic it matches is routed before PolyWAN's rules see it, so PolyWAN's line choice and failover do not cover it.".to_owned(),
                 );
             }
         }
+        // One finding per table: its object is the table, and a table can
+        // hold very many routes of another program.
+        let mut reported = std::collections::BTreeSet::new();
         for r in system.routes_in_tables(family, tables.clone()) {
-            if r.protocol != protocol {
+            if r.protocol != protocol && reported.insert(r.table) {
                 f.error(
                     Code::ForeignRouteInRange,
                     Object::new(ObjectKind::Route, &format!("{family} table {}", r.table)),
@@ -2387,6 +2391,51 @@ mod tests {
         // With uplink id 1 configured it is a collision.
         let f = routing(&s, layout, 249, &[(Family::V4, 1001)], false);
         assert!(f.errors().iter().any(|e| e.contains("priority 1001")), "{f:?}");
+    }
+
+    /// FR-ROUTE-6: another program's routes in PolyWAN's tables give one
+    /// finding per table, however many of them a table holds.
+    #[test]
+    fn foreign_routes_give_one_finding_per_table() {
+        use netlink_packet_route::RouteNetlinkMessage;
+
+        let layout = Layout {
+            table_base: 1000,
+            priority_base: 1000,
+            mask: crate::model::FwMask::DEFAULT,
+        };
+        let scope = crate::system::Scope {
+            polywan_tables: vec![layout.tables()],
+            ..Default::default()
+        };
+        let route = |table, n: u8| crate::plan::Route {
+            family: Family::V4,
+            table,
+            destination: Some(format!("10.9.{n}.0/24").parse().unwrap()),
+            source: None,
+            nexthops: vec![crate::plan::NextHop {
+                ifindex: 9,
+                gateway: None,
+                onlink: false,
+                weight: 1,
+            }],
+        };
+        let mut s = System::default();
+        for (table, n) in [(1005, 1), (1005, 2), (1006, 3)] {
+            s.apply(
+                &scope,
+                &RouteNetlinkMessage::NewRoute(crate::netlink::msg::route_message(&route(table, n), 4)),
+            );
+        }
+        let f = routing(&s, layout, 249, &[(Family::V4, 1001)], false);
+        let found: Vec<String> = f
+            .errors()
+            .iter()
+            .filter(|e| e.contains("holds another program's route"))
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().any(|e| e.contains("table 1005")) && found.iter().any(|e| e.contains("table 1006")));
     }
 
     /// FR-ROUTE-6: an untagged rule at the unmanaged-family tail's

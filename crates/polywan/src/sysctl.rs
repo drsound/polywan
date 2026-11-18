@@ -65,6 +65,21 @@ pub fn desired(config: &Resolved, identification: &crate::identify::Identificati
     desired_named(config, |id| identification.uplink(id).map(str::to_owned))
 }
 
+/// The settings of [`desired`] on `interface` alone, without building the
+/// others' (a router with many lines asks for one interface at a time).
+pub fn desired_on(
+    config: &Resolved,
+    identification: &crate::identify::Identification,
+    interface: &str,
+) -> Vec<Setting> {
+    desired_named(config, |id| {
+        identification.uplink(id).filter(|n| *n == interface).map(str::to_owned)
+    })
+    .into_iter()
+    .filter(|s| s.interface.as_deref() == Some(interface))
+    .collect()
+}
+
 /// [`desired`] with each uplink's interface named by `name_of`.
 fn desired_named(config: &Resolved, name_of: impl Fn(crate::model::UplinkId) -> Option<String>) -> Vec<Setting> {
     let mut v = Vec::new();
@@ -455,6 +470,25 @@ name = "a"
 interface = "wan0.100"
 [uplink.ipv4]
 "#;
+
+    /// `desired_on` gives exactly `desired`'s settings of one interface.
+    #[test]
+    fn the_settings_of_one_interface_are_desired_s_own() {
+        let two = CONFIG.replace(
+            "[uplink.ipv4]\n",
+            "[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"\n",
+        ) + "[[uplink]]\nname = \"b\"\ninterface = \"wan1\"\n[uplink.ipv4]\n";
+        let cfg = config::resolved(&two);
+        let id = Identification::configured(&cfg);
+        for interface in ["wan0.100", "wan1", "lan", "absent"] {
+            let all: Vec<Setting> = desired(&cfg, &id)
+                .into_iter()
+                .filter(|s| s.interface.as_deref() == Some(interface))
+                .collect();
+            assert_eq!(desired_on(&cfg, &id, interface), all, "{interface}");
+        }
+        assert!(!desired_on(&cfg, &id, "wan1").is_empty());
+    }
 
     #[test]
     fn ipv4_only_configurations_change_no_ipv6_setting() {

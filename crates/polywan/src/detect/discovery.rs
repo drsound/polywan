@@ -135,19 +135,31 @@ pub struct LocalTarget {
 /// The configured probe targets local to the router, with the addresses
 /// `locals` present now.
 pub fn local_targets(locals: &[LocalAddress], config: &Resolved, identification: &Identification) -> Vec<LocalTarget> {
+    // Built once: this runs at every pass, over every target of every
+    // uplink, and a router with many lines has many addresses.
+    let mut router: std::collections::HashMap<IpAddr, &LocalAddress> =
+        std::collections::HashMap::with_capacity(locals.len());
+    for l in locals {
+        router.entry(l.address).or_insert(l);
+    }
+    let downlinks: std::collections::BTreeSet<&str> = identification.downlinks().map(|(_, n)| n).collect();
+    let on_downlinks: Vec<&LocalAddress> = locals
+        .iter()
+        .filter(|l| downlinks.contains(l.interface.as_str()))
+        .collect();
     let mut v = Vec::new();
     for u in &config.uplinks {
         for family in u.families() {
             for t in u.health.targets(family) {
                 let a = t.addr();
-                let locality = if let Some(l) = locals.iter().find(|l| l.address == a) {
+                let locality = if let Some(l) = router.get(&a) {
                     Locality::Router {
                         interface: l.interface.clone(),
                     }
-                } else if let Some(l) = locals.iter().find(|l| {
-                    identification.downlinks().any(|(_, n)| n == l.interface)
-                        && discover::contains(l.address, l.prefix_len, a)
-                }) {
+                } else if let Some(l) = on_downlinks
+                    .iter()
+                    .find(|l| discover::contains(l.address, l.prefix_len, a))
+                {
                     Locality::Downlink {
                         downlink: l.interface.clone(),
                         network: IpNet::new(discover::network(l.address, l.prefix_len), l.prefix_len)
