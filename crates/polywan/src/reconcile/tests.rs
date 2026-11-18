@@ -882,7 +882,9 @@ fn with_overlay(cfg: &Resolved, derived: bool) -> Desired {
 }
 
 /// FR-REC-2: a derived overlay's rules wait for its transport's set
-/// element; then the escapes precede its pinned rule and lookups.
+/// element; then the bypass, local and default escapes precede its pinned
+/// rule and lookups, and the path and source escapes follow its pinned rule
+/// (their places of FR-REC-1 step 5).
 #[test]
 fn a_derived_overlay_follows_its_element_then_its_escapes() {
     let cfg = config::resolved(CONFIG);
@@ -896,6 +898,9 @@ fn a_derived_overlay_follows_its_element_then_its_escapes() {
         assert!(position(&v, e) < pinned, "{e} before the pinned rule: {v:?}");
     }
     assert!(pinned < position(&v, "+OverlayDefault(0)"));
+    for e in ["+PathEscape", "+SourceEscape"] {
+        assert!(pinned < position(&v, e), "{e} after the pinned rule: {v:?}");
+    }
     // A repair or a partial adoption never opens the gate; external mode
     // has no element to wait for.
     assert_eq!(
