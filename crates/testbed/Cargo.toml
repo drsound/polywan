@@ -28,7 +28,7 @@ toml.workspace = true
 # lease service's pidfd on its driver.
 base64 = "=0.23.1"
 ring = "=0.17.14"
-rustls-webpki = { version = "=0.103.16", default-features = false, features = ["alloc"] }
+rustls-webpki = { version = "=0.103.17", default-features = false, features = ["alloc"] }
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "process", "event", "time"] }
 # The test SMTP server of AS-34 (src/smtp.rs): STARTTLS with a test
 # certificate authority.
@@ -36,7 +36,7 @@ rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", 
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
 # AS-92, AS-93: the documents and every events page validated against
 # docs/api/schema.json (src/schema.rs).
-jsonschema = { version = "=0.60.0", default-features = false }
+jsonschema = { version = "=0.60.2", default-features = false }
 
 [dev-dependencies]
 # m8's prefixes.

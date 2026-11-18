@@ -20,7 +20,7 @@ roff = "1"
 polywan = { path = "../polywan", features = ["schema"] }
 # Validation of the schema and of the documentation's examples, offline:
 # no remote references, no TLS (pre-1.0, pinned exactly).
-jsonschema = { version = "=0.60.0", default-features = false }
+jsonschema = { version = "=0.60.2", default-features = false }
 
 [lints]
 workspace = true

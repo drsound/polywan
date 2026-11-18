@@ -51,8 +51,8 @@ inotify = { version = "=0.11.5", default-features = false, features = ["stream"]
 ipnet.workspace = true
 # Pre-1.0 crates are pinned exactly (IMPL-2, checked by `cargo xtask deps`).
 netlink-packet-core = "=0.9.0"
-netlink-packet-route = "=0.33.0"
-netlink-proto = { version = "=0.13.0", default-features = false, features = ["tokio_socket"] }
+netlink-packet-route = "=0.34.0"
+netlink-proto = { version = "=0.14.1", default-features = false, features = ["tokio_socket"] }
 netlink-sys = { version = "=0.9.0", features = ["tokio_socket"] }
 # Account lookup, process-group signals, file flags and the clocks without
 # unsafe code in PolyWAN (IMPL-2).
@@ -65,7 +65,7 @@ schemars = { version = "1.2", optional = true, default-features = false, feature
 # they were serialised (raw_value).
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true, features = ["raw_value"] }
-sha2 = "=0.10.9"
+sha2 = "=0.11.1"
 socket2 = { version = "=0.6.5", features = ["all"] }
 tokio = { version = "1.53", features = ["rt", "rt-multi-thread", "macros", "time", "sync", "net", "process", "signal", "io-util"] }
 zbus = { version = "6.1", default-features = false, features = ["tokio", "proxy"] }
