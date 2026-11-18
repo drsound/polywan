@@ -87,7 +87,7 @@ done
 
 uplinks() {
   for i in 1 2 3 4; do
-    printf '\n[[uplink]]\nid = %d\nname = "isp%d"\ninterface = "wan%d"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = "masquerade"\n' "$i" "$i" "$i"
+    printf '\n[[uplink]]\nname = "isp%d"\ninterface = "wan%d"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = "masquerade"\n' "$i" "$i"
   done
 }
 
