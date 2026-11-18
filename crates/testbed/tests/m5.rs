@@ -4401,14 +4401,18 @@ impl TransportCase {
         let wait = (limit + Duration::from_secs(5)).saturating_sub(started.elapsed());
         self.t
             .wait_for("traffic through the tunnel after the move", wait, || {
-                Ok(self.sent(self.other)? > before
-                    && through_tunnel(&self.t.connect_to(
-                        Node::Client,
-                        &self.dsts,
-                        1,
-                        false,
-                        Duration::from_secs(1),
-                    )?))
+                // The connection first: it is what makes the router send
+                // through the tunnel. An inbound stream keeps resetting
+                // WireGuard's persistent keepalive and the router may send
+                // nothing else until the passive keepalive that inbound data
+                // arms expires, 10 s later.
+                let tunnel =
+                    through_tunnel(
+                        &self
+                            .t
+                            .connect_to(Node::Client, &self.dsts, 1, false, Duration::from_secs(1))?,
+                    );
+                Ok(tunnel && self.sent(self.other)? > before)
             })
             .with_context(|| {
                 format!(
