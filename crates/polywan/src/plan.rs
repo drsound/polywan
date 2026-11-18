@@ -607,9 +607,7 @@ impl Layout {
         ];
         // Path guard: any non-zero path-class value, as six rules
         // `fwmark encode(2^k)/encode(0xc0 + 2^k)` (FR-ROUTE-3).
-        for k in 0..6 {
-            let bit = 1u8 << k;
-            let (mark, mask) = self.partial(bit, 0xc0 | bit);
+        for (mark, mask) in self.path_classes() {
             v.push(r(265, Selector::mark(mark, mask), Action::Unreachable));
         }
         let (mark, mask) = self.partial(0xc0, 0xc0);
@@ -781,29 +779,31 @@ impl Layout {
     /// The escapes of a declared transport selector (FR-ROUTE-3): B + 101,
     /// the six at B + 264 (the selector with each non-zero path class, as
     /// the path guard's six rules), B + 364, B + 467, B + 580.
-    pub fn escape_rules(self, family: Family, transport: (u32, u32)) -> [Rule; 10] {
+    pub fn escape_rules(self, family: Family, transport: (u32, u32)) -> Vec<Rule> {
         let (v, m) = transport;
         let s = Selector::mark(v, m);
         let local = |fwmark| Selector {
             fwmark: Some(fwmark),
             ..Selector::local()
         };
-        let path = |k: u8| {
-            let (pv, pm) = self.partial(1 << k, 0xc0 | (1 << k));
-            self.rule(family, 264, local((v | pv, m | pm)), self.goto(578))
-        };
-        [
-            self.rule(family, 101, s.clone(), self.goto(199)),
-            path(0),
-            path(1),
-            path(2),
-            path(3),
-            path(4),
-            path(5),
+        let mut rules = vec![self.rule(family, 101, s.clone(), self.goto(199))];
+        rules.extend(
+            self.path_classes()
+                .map(|(pv, pm)| self.rule(family, 264, local((v | pv, m | pm)), self.goto(578))),
+        );
+        rules.extend([
             self.rule(family, 364, local((v, m)), self.goto(578)),
             self.rule(family, 467, s.clone(), self.goto(578)),
             self.rule(family, 580, s, self.goto(601)),
-        ]
+        ]);
+        rules
+    }
+
+    /// Every non-zero path class as six partial marks
+    /// `encode(2^k)/encode(0xc0 + 2^k)`: the path guard's selectors, which
+    /// the path escapes combine with a transport selector (FR-ROUTE-3).
+    fn path_classes(self) -> impl Iterator<Item = (u32, u32)> {
+        (0..6).map(move |k| self.partial(1 << k, 0xc0 | (1 << k)))
     }
 
     /// The transport selector an escape's mark selector stands for: B + 264

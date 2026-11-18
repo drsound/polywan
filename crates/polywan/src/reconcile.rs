@@ -286,7 +286,7 @@ fn transport_of(
     tables: &BTreeMap<u32, (u32, u32)>,
 ) -> Option<(u32, u32)> {
     match kind {
-        k if follows_element(k) => selector.fwmark.map(|m| layout.escaped_transport(k, m)),
+        k if follows_element(k) => element_transport(layout, k, selector),
         RuleKind::OverlayBypass(_) | RuleKind::OverlayDefault(_) => selector.fwmark,
         RuleKind::PinnedLookup(_) => match action {
             Action::Lookup(t) if !layout.is_path_table(t) => tables.get(&t).copied(),
@@ -294,6 +294,16 @@ fn transport_of(
         },
         _ => None,
     }
+}
+
+/// The transport selector a rule following its element stands for (an
+/// escape's or the tail's transport rule's mark, B + 264's without its path
+/// class); `None` for the other rules.
+fn element_transport(layout: Layout, kind: RuleKind, selector: &Selector) -> Option<(u32, u32)> {
+    if !follows_element(kind) {
+        return None;
+    }
+    selector.fwmark.map(|m| layout.escaped_transport(kind, m))
 }
 
 /// Whether an observed rule belongs to a derived overlay: its bypass or
@@ -635,10 +645,7 @@ pub fn kill_switch_kinds(layout: Layout) -> BTreeSet<RuleKind> {
 pub fn escaped_transports(system: &System, layout: Layout, protocol: u8) -> BTreeSet<(u32, u32)> {
     observed_rules(system, layout, protocol)
         .into_iter()
-        .filter_map(|o| {
-            let kind = layout.kind(o.priority).filter(|&k| follows_element(k))?;
-            Some(layout.escaped_transport(kind, o.shape.as_ref()?.0.fwmark?))
-        })
+        .filter_map(|o| element_transport(layout, layout.kind(o.priority)?, &o.shape.as_ref()?.0))
         .collect()
 }
 
@@ -691,9 +698,9 @@ pub(crate) fn has_role(layout: Layout, o: &ObservedRule) -> bool {
         K::TransitionGuard => is(&layout.transition_guard(f)),
         K::TailTransport => sel.fwmark.is_some_and(|t| is(&Layout::tail_transport(f, t))),
         K::TailAnchor | K::TailBypass | K::TailGuard => Layout::tail_rules(f).iter().any(is),
-        K::BypassEscape | K::PathEscape | K::SourceEscape | K::LocalEscape | K::DefaultEscape => sel
-            .fwmark
-            .is_some_and(|m| layout.escape_rules(f, layout.escaped_transport(kind, m)).iter().any(is)),
+        k if is_escape(k) => {
+            element_transport(layout, k, sel).is_some_and(|t| layout.escape_rules(f, t).iter().any(is))
+        }
         K::OverlayBypass(i) | K::OverlayDefault(i) => match (sel.fwmark, action) {
             (Some(transport), Action::Lookup(table) | Action::LookupSuppress { table, .. }) => layout
                 .overlay_lookups(

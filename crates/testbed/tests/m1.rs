@@ -3507,12 +3507,13 @@ fn as27_cleanup_step_by_step() -> Result<()> {
     // order is free), pinned rules 2xx, the foreign-mark pair 102-103, main
     // bypass 100, probe 1-63; then the class guards 64, 265, 464 and the
     // landings 104, 199, 578, 583, 601. The group pins come before all.
+    const LAST: [u32; 8] = [64, 265, 464, 104, 199, 578, 583, 601];
     let stage = |s: &str| -> u8 {
         match s
             .strip_prefix("delete ipv4 rule ")
             .map(|p| p.parse::<u32>().unwrap_or(0) - 1000)
         {
-            Some(64 | 265 | 464 | 104 | 199 | 578 | 583 | 601) => 3,
+            Some(o) if LAST.contains(&o) => 3,
             Some(_) => 2,
             None if s == "remove the group pins" => 0,
             None if s == "remove the nftables table" => 1,
@@ -3528,7 +3529,7 @@ fn as27_cleanup_step_by_step() -> Result<()> {
         .iter()
         .filter_map(|s| s.strip_prefix("delete ipv4 rule "))
         .map(|p| p.parse::<u32>().unwrap_or(0) - 1000)
-        .filter(|o| ![64, 265, 464, 104, 199, 578, 583, 601].contains(o))
+        .filter(|o| !LAST.contains(o))
         .collect();
     assert_eq!(offsets.first(), Some(&699), "{order:#?}");
     for (i, o) in offsets.iter().enumerate() {

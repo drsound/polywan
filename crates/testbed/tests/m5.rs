@@ -4276,6 +4276,18 @@ fn as97_an_absent_overlay_keeps_its_cut() -> Result<()> {
     Ok(())
 }
 
+/// How AS-102's cases fail the transport's line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failure {
+    /// Its provider announces a zero router lifetime (IPv6): the line keeps
+    /// its address and loses its default route.
+    ZeroRouterLifetime,
+    /// Its carrier goes down.
+    Carrier,
+    /// Its provider loses its upstream; the link stays up.
+    Silent,
+}
+
 /// AS-102's overlay: a wg-quick overlay over A and B in `fam` with
 /// `PersistentKeepalive = 1`, its transport established, and a counter of
 /// the transport's packets per line.
@@ -4332,37 +4344,21 @@ impl TransportCase {
         counter_value(&self.t, &format!("transport_{u}"))
     }
 
-    /// Tries through the tunnel every half second from `from` for at most
-    /// `limit`; the time from `from` to the first success.
-    fn back_within(&self, from: Instant, limit: Duration) -> Result<Option<Duration>> {
-        while from.elapsed() < limit {
-            let r = self
-                .t
-                .connect_to(Node::Client, &self.dsts, 1, false, Duration::from_secs(1))?;
-            if through_tunnel(&r) {
-                return Ok(Some(from.elapsed()));
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        Ok(None)
-    }
-
-    /// The transport's line loses its routes as `how` does; the tunnel
-    /// carries traffic again within `limit`, its transport through the
-    /// other line.
-    fn expect_moved(&self, how: &str, limit: Duration) -> Result<Duration> {
+    /// The transport's line fails as `how` says; the tunnel carries traffic
+    /// again within `limit`, its transport through the other line.
+    fn expect_moved(&self, how: Failure, limit: Duration) -> Result<()> {
         let before = self.sent(self.other)?;
-        let started = Instant::now();
+        let failed = Instant::now();
         match how {
-            "router lifetime 0" => self.t.set_router_lifetime(self.line, 0)?,
-            "carrier" => self.t.carrier_down(self.line)?,
-            "silent" => self.t.upstream_down(self.line)?,
-            _ => anyhow::bail!("unknown failure {how}"),
+            Failure::ZeroRouterLifetime => self.t.set_router_lifetime(self.line, 0)?,
+            Failure::Carrier => self.t.carrier_down(self.line)?,
+            Failure::Silent => self.t.upstream_down(self.line)?,
         }
-        // Timed from the moment the daemon sees the failure: the line not
-        // ready (its routes gone), or down for the silent failure.
+        // Timed from the moment the daemon sees the failure (the line not
+        // ready, its routes gone); the silent failure, which leaves the
+        // routes, from the failure itself.
+        let silent = how == Failure::Silent;
         let name = self.line.to_string().to_ascii_lowercase();
-        let silent = how == "silent";
         self.f.wait_path_where(
             &self.t,
             &name,
@@ -4377,27 +4373,41 @@ impl TransportCase {
                 }
             },
         )?;
-        let started = if silent { started } else { Instant::now() };
-        let back = self.back_within(started, limit + Duration::from_secs(5))?;
-        let ct = transport_entries(&self.t, self.fam)?;
-        eprintln!("{how}: back after {back:?}; transport entries: {ct}");
-        let back = back.with_context(|| {
-            format!(
-                "{how}: the tunnel did not carry traffic again: {ct}\n== routes\n{}\n== wg\n{}",
-                self.t
-                    .router()
-                    .sh(&format!("ip {} route show table all proto 249", self.fam.flag()))
-                    .unwrap_or_default(),
-                self.t.router().sh("wg show wg0").unwrap_or_default()
-            )
-        })?;
-        anyhow::ensure!(back <= limit, "{how}: back after {back:?}, more than {limit:?}");
+        let started = if silent { failed } else { Instant::now() };
+        let wait = (limit + Duration::from_secs(5)).saturating_sub(started.elapsed());
+        self.t
+            .wait_for("traffic through the tunnel", wait, || {
+                Ok(through_tunnel(&self.t.connect_to(
+                    Node::Client,
+                    &self.dsts,
+                    1,
+                    false,
+                    Duration::from_secs(1),
+                )?))
+            })
+            .with_context(|| {
+                format!(
+                    "{how:?}: the tunnel did not carry traffic again: {}\n== routes\n{}\n== wg\n{}",
+                    transport_entries(&self.t, self.fam).unwrap_or_default(),
+                    self.t
+                        .router()
+                        .sh(&format!("ip {} route show table all proto 249", self.fam.flag()))
+                        .unwrap_or_default(),
+                    self.t.router().sh("wg show wg0").unwrap_or_default()
+                )
+            })?;
+        let back = started.elapsed();
+        eprintln!(
+            "{how:?}: back after {back:?}; transport entries: {}",
+            transport_entries(&self.t, self.fam)?
+        );
+        anyhow::ensure!(back <= limit, "{how:?}: back after {back:?}, more than {limit:?}");
         anyhow::ensure!(
             self.sent(self.other)? > before,
-            "{how}: no transport packet through {:?}",
+            "{how:?}: no transport packet through {:?}",
             self.other
         );
-        Ok(back)
+        Ok(())
     }
 
     /// For `hold`, the tunnel keeps working and no transport packet leaves
@@ -4425,40 +4435,21 @@ impl TransportCase {
 
 /// The router's conntrack entries of the WireGuard transport in `fam`.
 fn transport_entries(t: &Topology, fam: Family) -> Result<String> {
-    t.router().sh(&format!(
-        "conntrack -L -f {} -p udp --dport 51820 2>/dev/null",
-        if fam == Family::V4 { "ipv4" } else { "ipv6" }
-    ))
+    t.router()
+        .sh(&format!("conntrack -L -f {fam} -p udp --dport 51820 2>/dev/null"))
 }
 
 /// A one-way stream from WireGuard server 1 to the router through the
 /// tunnel, 50 packets a second, dropped on the router's input without an
 /// answer: traffic that keeps arriving on the failed line while the router
-/// sends little. Stopped when dropped.
-struct InboundStream(std::process::Child);
-
-impl InboundStream {
-    fn start(t: &Topology, fam: Family) -> Result<InboundStream> {
-        t.router().nft(
-            "table inet t_stream {\n  chain input {\n    type filter hook input priority -300; policy accept;\n    iifname \"wg0\" udp dport 9 drop\n  }\n}\n",
-        )?;
-        let dst = testbed::plan::wg_router_addr(1, fam);
-        let family = if fam == Family::V6 { "AF_INET6" } else { "AF_INET" };
-        let script = format!(
-            "import socket,time\ns=socket.socket(socket.{family},socket.SOCK_DGRAM)\nwhile True:\n  s.sendto(b'x'*100,('{dst}',9))\n  time.sleep(0.02)\n"
-        );
-        let child = t
-            .inet()
-            .spawn("python3", ["-c", &script], &t.dir().join("inbound-stream.log"))?;
-        Ok(InboundStream(child))
-    }
-}
-
-impl Drop for InboundStream {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
+/// sends little (for at most 5 minutes). Stopped when dropped.
+fn inbound_stream(t: &Topology, fam: Family) -> Result<testbed::traffic::UdpFlows> {
+    t.router().nft(&format!(
+        "table inet t_stream {{\n  chain input {{\n    type filter hook input priority -300; policy accept;\n    iifname \"wg0\" udp dport {} drop\n  }}\n}}\n",
+        testbed::plan::UDP_SINK_PORT
+    ))?;
+    let dst = testbed::plan::wg_router_addr(1, fam);
+    t.udp_flows(Node::Inet, None, dst, 40100..40101, 15_000, Duration::from_millis(20))
 }
 
 /// AS-102 (INV-2, FR-ROUTE-3): the provider of the transport's line
@@ -4471,101 +4462,10 @@ impl Drop for InboundStream {
 #[ignore = "needs root and network namespaces"]
 fn as102_a_zero_router_lifetime_moves_the_transport_at_once() -> Result<()> {
     let c = TransportCase::start(Family::V6, "")?;
-    c.expect_moved("router lifetime 0", Duration::from_secs(5))?;
-    Ok(())
-}
-
-/// AS-102: the same with a one-way stream from the server through the
-/// tunnel, which keeps WireGuard relearning the failed line's address as
-/// its source (why clearing that source once was not enough, package 19).
-#[test]
-#[ignore = "needs root and network namespaces"]
-fn as102_the_transport_moves_under_an_inbound_stream() -> Result<()> {
-    let c = TransportCase::start(Family::V6, "")?;
-    let _stream = InboundStream::start(&c.t, c.fam)?;
-    std::thread::sleep(Duration::from_secs(1));
-    c.expect_moved("router lifetime 0", Duration::from_secs(5))?;
-    Ok(())
-}
-
-/// AS-102: the same with the other line's provider discarding packets whose
-/// source address is not its own: the transport's packets with the failed
-/// line's source are lost there until WireGuard's new-handshake timer
-/// (15 s) clears the source, then a new tuple leaves with the other line's.
-/// The server's passive keepalive, 10 s after the last data it received,
-/// still arrives on the failed line (it receives) and restarts that timer:
-/// 25.6 s measured three times (package 19).
-#[test]
-#[ignore = "needs root and network namespaces"]
-fn as102_a_filtering_provider_waits_for_wireguards_timer() -> Result<()> {
-    let c = TransportCase::start(Family::V6, "")?;
-    let own = address(&c.t, c.fam, c.other)?;
-    let prefix = format!("{}::/48", own.split(':').take(3).collect::<Vec<_>>().join(":"));
-    c.t.ns(c.other.provider()).nft(&format!(
-        "table inet t_filter {{\n  chain forward {{\n    type filter hook forward priority 0; policy accept;\n    iifname \"wan\" ip6 saddr != {prefix} drop\n  }}\n}}\n"
-    ))?;
-    c.expect_moved("router lifetime 0", Duration::from_secs(30))?;
-    let ct = transport_entries(&c.t, c.fam)?;
-    anyhow::ensure!(
-        ct.contains(&format!("src={own} ")),
-        "a transport tuple from {own}: {ct}"
-    );
-    Ok(())
-}
-
-/// AS-102: the transport's line loses its carrier: the path loses its
-/// routes and the transport leaves through the other line at once. IPv4
-/// moves at once (WireGuard drops its source when the output device
-/// changes); IPv6 keeps the failed line's source, whose replies cannot
-/// return, until WireGuard's 15 s timer (15.1–16.6 s measured), as Linux
-/// without PolyWAN; before the transport escapes the source guard rejected
-/// it locally and the timer never started.
-fn as102_a_lost_carrier_moves_the_transport_at_once(fam: Family) -> Result<()> {
-    let c = TransportCase::start(fam, "")?;
-    c.expect_moved("carrier", Duration::from_secs(if fam == Family::V4 { 5 } else { 20 }))?;
-    Ok(())
-}
-
-per_family!(as102_a_lost_carrier_moves_the_transport_at_once);
-
-/// AS-102, negative controls: healthy lines, the transport's line drained,
-/// every line drained (an empty active set): the transport stays on its
-/// line, whose path keeps its routes (INV-2, FR-SEL-3).
-#[test]
-#[ignore = "needs root and network namespaces"]
-fn as102_drain_and_health_alone_keep_the_transport() -> Result<()> {
-    let c = TransportCase::start(Family::V4, "")?;
-    let hold = Duration::from_secs(30);
-    c.expect_kept("healthy lines", hold)?;
-    let name = |u: Uplink| u.to_string().to_ascii_lowercase();
-    let out = c.f.drain(&name(c.line), true, false)?;
-    anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    c.expect_kept("its line drained", hold)?;
-    let out = c.f.drain(&name(c.other), true, true)?;
-    anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    c.expect_kept("every line drained", hold)?;
-    Ok(())
-}
-
-/// AS-102, negative control: a silent upstream failure leaves the path its
-/// routes, so the transport moves by WireGuard's own timer, as before the
-/// transport escapes (16.7 s measured).
-#[test]
-#[ignore = "needs root and network namespaces"]
-fn as102_a_silent_failure_moves_the_transport_by_wireguards_timer() -> Result<()> {
-    let c = TransportCase::start(Family::V4, "")?;
-    c.expect_moved("silent", Duration::from_secs(20))?;
-    Ok(())
-}
-
-/// AS-102, negative control: while the transport's line has no route,
-/// router traffic bound to its address is still rejected by the source
-/// guard (B + 365), never sent through the other line.
-#[test]
-#[ignore = "needs root and network namespaces"]
-fn as102_traffic_bound_to_the_routeless_line_stays_rejected() -> Result<()> {
-    let c = TransportCase::start(Family::V6, "")?;
-    c.expect_moved("router lifetime 0", Duration::from_secs(5))?;
+    c.expect_moved(Failure::ZeroRouterLifetime, Duration::from_secs(5))?;
+    // Negative control: router traffic bound to the routeless line's
+    // address is still rejected by the source guard (B + 365), never sent
+    // through the other line.
     let source: IpAddr = address(&c.t, c.fam, c.line)?.parse()?;
     let server = testbed::plan::server(c.fam, 2);
     counter(
@@ -4574,7 +4474,7 @@ fn as102_traffic_bound_to_the_routeless_line_stays_rejected() -> Result<()> {
         &format!(
             "oifname \"{}\" {} daddr {server} tcp dport {TCP_PORT}",
             c.other.carrier_iface(),
-            if c.fam == Family::V4 { "ip" } else { "ip6" }
+            ip(c.fam)
         ),
     )?;
     let r = c.t.connect_bound(
@@ -4594,6 +4494,92 @@ fn as102_traffic_bound_to_the_routeless_line_stays_rejected() -> Result<()> {
     Ok(())
 }
 
+/// AS-102: the same with a one-way stream from the server through the
+/// tunnel, which keeps WireGuard relearning the failed line's address as
+/// its source (why clearing that source once was not enough, package 19).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as102_the_transport_moves_under_an_inbound_stream() -> Result<()> {
+    let c = TransportCase::start(Family::V6, "")?;
+    let _stream = inbound_stream(&c.t, c.fam)?;
+    std::thread::sleep(Duration::from_secs(1));
+    c.expect_moved(Failure::ZeroRouterLifetime, Duration::from_secs(5))
+}
+
+/// AS-102: the same with the other line's provider discarding packets whose
+/// source address is not its own: the transport's packets with the failed
+/// line's source are lost there until WireGuard's new-handshake timer
+/// (15 s) clears the source, then a new tuple leaves with the other line's.
+/// The server's passive keepalive, 10 s after the last data it received,
+/// still arrives on the failed line (it receives) and restarts that timer:
+/// 25.6 s measured three times (package 19).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as102_a_filtering_provider_waits_for_wireguards_timer() -> Result<()> {
+    let c = TransportCase::start(Family::V6, "")?;
+    let own = address(&c.t, c.fam, c.other)?;
+    let prefix = c
+        .other
+        .public_prefixes()
+        .into_iter()
+        .find(|p| Family::of(p.addr) == c.fam)
+        .context("the provider's prefix")?;
+    c.t.ns(c.other.provider()).nft(&format!(
+        "table inet t_filter {{\n  chain forward {{\n    type filter hook forward priority 0; policy accept;\n    iifname \"wan\" ip6 saddr != {prefix} drop\n  }}\n}}\n"
+    ))?;
+    c.expect_moved(Failure::ZeroRouterLifetime, Duration::from_secs(30))?;
+    let ct = transport_entries(&c.t, c.fam)?;
+    anyhow::ensure!(
+        ct.contains(&format!("src={own} ")),
+        "a transport tuple from {own}: {ct}"
+    );
+    Ok(())
+}
+
+/// AS-102: the transport's line loses its carrier: the path loses its
+/// routes and the transport leaves through the other line at once. IPv4
+/// moves at once (WireGuard drops its source when the output device
+/// changes); IPv6 keeps the failed line's source, whose replies cannot
+/// return, until WireGuard's 15 s timer (15.1–16.6 s measured), as Linux
+/// without PolyWAN; before the transport escapes the source guard rejected
+/// it locally and the timer never started.
+fn as102_a_lost_carrier_moves_the_transport_at_once(fam: Family) -> Result<()> {
+    let c = TransportCase::start(fam, "")?;
+    c.expect_moved(
+        Failure::Carrier,
+        Duration::from_secs(if fam == Family::V4 { 5 } else { 20 }),
+    )
+}
+
+per_family!(as102_a_lost_carrier_moves_the_transport_at_once);
+
+/// AS-102, negative controls: healthy lines, the transport's line drained,
+/// every line drained (an empty active set): the transport stays on its
+/// line, whose path keeps its routes (INV-2, FR-SEL-3).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as102_drain_and_health_alone_keep_the_transport() -> Result<()> {
+    let c = TransportCase::start(Family::V4, "")?;
+    let hold = Duration::from_secs(30);
+    c.expect_kept("healthy lines", hold)?;
+    let name = |u: Uplink| u.to_string().to_ascii_lowercase();
+    polywan::succeeded(c.f.drain(&name(c.line), true, false)?)?;
+    c.expect_kept("its line drained", hold)?;
+    polywan::succeeded(c.f.drain(&name(c.other), true, true)?)?;
+    c.expect_kept("every line drained", hold)?;
+    Ok(())
+}
+
+/// AS-102, negative control: a silent upstream failure leaves the path its
+/// routes, so the transport moves by WireGuard's own timer, as before the
+/// transport escapes (16.7 s measured).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as102_a_silent_failure_moves_the_transport_by_wireguards_timer() -> Result<()> {
+    let c = TransportCase::start(Family::V4, "")?;
+    c.expect_moved(Failure::Silent, Duration::from_secs(20))
+}
+
 /// AS-102: under the kill switch the escaped transport leaves through the
 /// other line, which FR-KS-5 admits by its selector, and inner traffic
 /// stays in the tunnel.
@@ -4601,6 +4587,5 @@ fn as102_traffic_bound_to_the_routeless_line_stays_rejected() -> Result<()> {
 #[ignore = "needs root and network namespaces"]
 fn as102_the_transport_moves_under_the_kill_switch() -> Result<()> {
     let c = TransportCase::start(Family::V6, "overlay_kill_switch = true\n")?;
-    c.expect_moved("router lifetime 0", Duration::from_secs(5))?;
-    Ok(())
+    c.expect_moved(Failure::ZeroRouterLifetime, Duration::from_secs(5))
 }
