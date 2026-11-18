@@ -4381,9 +4381,13 @@ impl TransportCase {
         )?;
         // A first success can precede the move (seen once on min under load:
         // the tunnel working 12 ms after the line showed not ready, no
-        // transport packet through the other line yet, presumably before
-        // the route left the table): the move is the tunnel working once
-        // the transport has left through the other line.
+        // transport packet through the other line yet). The status shows a
+        // decision before the routing applies it: a pass hands its batch to
+        // the reconciler task and the same loop iteration publishes the
+        // status (daemon.rs, `step` then `flush_events`), so the route
+        // leaves the table a few milliseconds later, more under load. The
+        // move is the tunnel working once the transport has left through
+        // the other line.
         let started = if silent {
             // Health alone does not move the transport (INV-2, FR-ROUTE-7).
             anyhow::ensure!(
