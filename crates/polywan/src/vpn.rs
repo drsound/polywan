@@ -139,6 +139,9 @@ pub fn describe(system: &System, r: &ObservedRoute) -> String {
     if let Some(id) = r.nexthop_id {
         s += &format!(" nhid {id}");
     }
+    if r.encap {
+        s += " encap";
+    }
     for h in &r.nexthops {
         match h.gateway {
             // `ip route`'s form of `RTA_VIA`.
@@ -320,6 +323,15 @@ fn family(cfg: &Resolved, system: &System, vpn_links: &BTreeSet<u32>, f: Family,
                 let why = NotCopied::UnsupportedShape {
                     route: describe(system, w),
                     shape: "a gateway of the other family",
+                };
+                refuse(w, why, &mut out);
+            }
+            // A lightweight tunnel encapsulation, which the copy would
+            // leave out.
+            [w] if vpn(w) && w.encap => {
+                let why = NotCopied::UnsupportedShape {
+                    route: describe(system, w),
+                    shape: "an encapsulation",
                 };
                 refuse(w, why, &mut out);
             }

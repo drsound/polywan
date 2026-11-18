@@ -156,6 +156,9 @@ pub fn route(r: &ObservedRoute, names: &BTreeMap<u32, String>) -> String {
     if let Some(id) = r.nexthop_id {
         let _ = write!(s, " nhid {id}");
     }
+    if r.encap {
+        s.push_str(" encap");
+    }
     match r.nexthops.as_slice() {
         [h] => {
             if let Some(g) = h.gateway {

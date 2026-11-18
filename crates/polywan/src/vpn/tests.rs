@@ -78,6 +78,7 @@ fn route(dst: Option<&str>, hops: &[(u32, Option<&str>)], metric: u32) -> Observ
             })
             .collect(),
         nexthop_id: None,
+        encap: false,
         preference: 0,
         expires_at: None,
     }
@@ -277,6 +278,76 @@ fn ties_multipath_two_interfaces_and_shapes_refuse_the_family() {
     same.push(route(None, &[(TUN0, None)], 50));
     same.push(route(None, &[(TUN0, Some("10.8.0.1"))], 50));
     assert_eq!(refusal(same), "tie");
+}
+
+/// A chosen route with an encapsulation is refused, decoded from the wire
+/// beside a congestion-control metric (a string since netlink-packet-route
+/// 0.34); the same route without the encapsulation is copied.
+#[test]
+fn an_encapsulated_route_is_not_copied() {
+    use netlink_packet_core::{NetlinkMessage, NetlinkPayload};
+    use netlink_packet_route::route::{
+        MplsLabel, RouteAttribute, RouteLwEnCapType, RouteLwTunnelEncap, RouteMessage, RouteMetric, RouteMplsIpTunnel,
+        RouteProtocol,
+    };
+    use netlink_packet_route::{AddressFamily, RouteNetlinkMessage};
+    let wire = |encap: bool| {
+        let mut m = RouteMessage::default();
+        m.header.address_family = AddressFamily::Inet;
+        m.header.table = 254;
+        m.header.protocol = RouteProtocol::Boot;
+        m.header.kind = RouteType::Unicast;
+        m.attributes = vec![
+            RouteAttribute::Table(TABLE_MAIN),
+            RouteAttribute::Priority(50),
+            RouteAttribute::Metrics(vec![RouteMetric::CcAlgo("cubic".into())]),
+            RouteAttribute::Oif(TUN0),
+        ];
+        if encap {
+            m.attributes.push(RouteAttribute::EncapType(RouteLwEnCapType::Mpls));
+            m.attributes.push(RouteAttribute::Encap(vec![RouteLwTunnelEncap::Mpls(
+                RouteMplsIpTunnel::Destination(vec![MplsLabel {
+                    label: 100,
+                    traffic_class: 0,
+                    bottom_of_stack: true,
+                    ttl: 0,
+                }]),
+            )]));
+        }
+        let mut nl = NetlinkMessage::from(RouteNetlinkMessage::NewRoute(m));
+        nl.finalize();
+        let mut buf = vec![0; nl.buffer_len()];
+        nl.serialize(&mut buf);
+        match NetlinkMessage::<RouteNetlinkMessage>::deserialize(&buf)
+            .unwrap()
+            .payload
+        {
+            NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(m)) => ObservedRoute::parse(&m).unwrap(),
+            p => panic!("{p:?}"),
+        }
+    };
+    let cfg = cfg("");
+    let mut plain = uplinks4();
+    plain.push(wire(false));
+    let (d, o) = eval(&cfg, plain);
+    assert!(d.refusal.is_none());
+    assert_eq!(o.published.prefixes.entries(), ["default"]);
+    let mut encapsulated = uplinks4();
+    encapsulated.push(wire(true));
+    let (d, o) = eval(&cfg, encapsulated);
+    assert!(o.copies.is_empty());
+    assert_eq!(codes(&o).last(), Some(&Code::VpnDefaultNotCopied), "{o:?}");
+    assert!(
+        matches!(
+            &d.refusal,
+            Some(NotCopied::UnsupportedShape {
+                route,
+                shape: "an encapsulation",
+            }) if route == "default encap dev tun0 metric 50"
+        ),
+        "{:?}",
+        d.refusal
+    );
 }
 
 #[test]

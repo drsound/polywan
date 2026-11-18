@@ -388,6 +388,10 @@ pub struct ObservedRoute {
     /// `RTA_NH_ID`: the route uses a nexthop object (FR-DISC-3); the kernel
     /// also reports the resolved gateway and interface.
     pub nexthop_id: Option<u32>,
+    /// `RTA_ENCAP` on the route or one of its next hops: a lightweight
+    /// tunnel encapsulation (MPLS, seg6, an IP tunnel…), a shape PolyWAN
+    /// never reproduces (FR-ROUTE-9).
+    pub encap: bool,
     /// IPv6 router preference: -1 low, 0 medium, 1 high.
     pub preference: i8,
     /// When the route expires (Router Advertisement routes), as of the
@@ -406,6 +410,7 @@ impl ObservedRoute {
         let mut multipath = None;
         let mut preference = 0;
         let mut expires_at = None;
+        let mut encap = false;
         for a in &m.attributes {
             match a {
                 RouteAttribute::CacheInfo(c) => expires_at = expiry(c.expires),
@@ -419,6 +424,7 @@ impl ObservedRoute {
                 RouteAttribute::Oif(i) => oif = Some(*i),
                 RouteAttribute::NhId(i) => nh_id = Some(*i),
                 RouteAttribute::MultiPath(h) => multipath = Some(h),
+                RouteAttribute::Encap(_) => encap = true,
                 RouteAttribute::Preference(p) => {
                     preference = match p {
                         RoutePreference::High => 1,
@@ -430,6 +436,10 @@ impl ObservedRoute {
             }
         }
         let flags = m.header.flags;
+        encap |= multipath.is_some_and(|hops| {
+            hops.iter()
+                .any(|h| h.attributes.iter().any(|a| matches!(a, RouteAttribute::Encap(_))))
+        });
         let nexthops = match multipath {
             Some(hops) => hops
                 .iter()
@@ -493,6 +503,7 @@ impl ObservedRoute {
             tos: m.header.tos,
             nexthops,
             nexthop_id: nh_id,
+            encap,
             preference,
             expires_at,
         })
@@ -1525,6 +1536,62 @@ mod tests {
         let o = ObservedRoute::parse(&reparse_route(&route_message(&split, 249))).unwrap();
         assert_eq!(o.as_planned().unwrap(), split);
         assert_eq!(o.key(), split.key());
+    }
+
+    /// `RTA_ENCAP` on the route or on a multipath member, through the wire
+    /// (a member's is decoded without its type, as an opaque encapsulation).
+    #[test]
+    fn an_encapsulation_on_the_route_or_a_member_is_seen() {
+        use netlink_packet_route::route::{MplsLabel, RouteLwEnCapType, RouteLwTunnelEncap, RouteMplsIpTunnel};
+        let gw: IpAddr = Ipv4Addr::new(192, 0, 2, 1).into();
+        let single = Route {
+            family: Family::V4,
+            table: 1001,
+            destination: None,
+            source: None,
+            nexthops: vec![NextHop {
+                ifindex: 5,
+                gateway: Some(gw),
+                onlink: false,
+                weight: 1,
+            }],
+        };
+        let encap = |attributes: &mut Vec<RouteAttribute>| {
+            attributes.push(RouteAttribute::EncapType(RouteLwEnCapType::Mpls));
+            attributes.push(RouteAttribute::Encap(vec![RouteLwTunnelEncap::Mpls(
+                RouteMplsIpTunnel::Destination(vec![MplsLabel {
+                    label: 100,
+                    traffic_class: 0,
+                    bottom_of_stack: true,
+                    ttl: 0,
+                }]),
+            )]));
+        };
+        let seen = |m: &RouteMessage| ObservedRoute::parse(&reparse_route(m)).unwrap();
+        let m = route_message(&single, 249);
+        assert!(!seen(&m).encap);
+        let mut top = m.clone();
+        encap(&mut top.attributes);
+        assert!(seen(&top).encap);
+        let mut members = m.clone();
+        members
+            .attributes
+            .retain(|a| !matches!(a, RouteAttribute::Gateway(_) | RouteAttribute::Oif(_)));
+        let mut plain = RouteNextHop::default();
+        plain.interface_index = 5;
+        plain.attributes.push(RouteAttribute::Gateway(gw.into()));
+        let mut other = plain.clone();
+        other.interface_index = 6;
+        let mut without = members.clone();
+        without
+            .attributes
+            .push(RouteAttribute::MultiPath(vec![plain.clone(), other.clone()]));
+        assert!(!seen(&without).encap);
+        encap(&mut other.attributes);
+        members.attributes.push(RouteAttribute::MultiPath(vec![plain, other]));
+        let o = seen(&members);
+        assert_eq!(o.nexthops.len(), 2);
+        assert!(o.encap);
     }
 
     #[test]

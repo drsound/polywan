@@ -646,6 +646,7 @@ mod tests {
                 linkdown: false,
             }],
             nexthop_id: None,
+            encap: false,
             preference: 0,
             expires_at: None,
         }

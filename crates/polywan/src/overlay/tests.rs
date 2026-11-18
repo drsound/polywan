@@ -66,6 +66,7 @@ fn route(table: u32, dst: Option<&str>, kind: RouteType, ifindex: Option<u32>) -
             .into_iter()
             .collect(),
         nexthop_id: None,
+        encap: false,
         preference: 0,
         expires_at: None,
     }

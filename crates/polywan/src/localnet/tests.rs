@@ -74,6 +74,7 @@ fn route(table: u32, dst: &str, ifindex: u32, gateway: Option<&str>) -> Observed
             linkdown: false,
         }],
         nexthop_id: None,
+        encap: false,
         preference: 0,
         expires_at: None,
     }

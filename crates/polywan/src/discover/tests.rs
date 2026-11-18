@@ -79,6 +79,7 @@ fn default_route(table: u32, metric: u32, hops: &[(u32, [u8; 4])]) -> ObservedRo
             })
             .collect(),
         nexthop_id: None,
+        encap: false,
         preference: 0,
         expires_at: None,
     }

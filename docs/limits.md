@@ -536,9 +536,9 @@ A VPN's default route is not used because the main table prefers another route f
 
 *Severity:* warning. *Reported in:* the status, check-config. *Event:* `vpn_default_changed`. *Feature:* overlays.
 
-PolyWAN cannot copy a VPN's default route, and so copies nothing for the family: the main table's choice is a tie or a multipath route involving the VPN, the chosen routes go through more than one VPN interface, or a VPN route has a source prefix, a TOS or a nexthop object. New connections that no policy or overlay claims go through your lines without the VPN ([the VPN default](how-it-works.md#the-vpn-default)).
+PolyWAN cannot copy a VPN's default route, and so copies nothing for the family: the main table's choice is a tie or a multipath route involving the VPN, the chosen routes go through more than one VPN interface, a VPN route has a source prefix or a TOS, or the VPN route the main table chooses has a nexthop object, a gateway of the other family or an encapsulation (MPLS, segment routing). New connections that no policy or overlay claims go through your lines without the VPN ([the VPN default](how-it-works.md#the-vpn-default)).
 
-**Remedy:** Make the change the message names in the VPN's settings: a metric different from the other routes' for a tie, one next hop for a multipath route, the default routes of one VPN only, or a route without the source prefix, TOS or nexthop object.
+**Remedy:** Make the change the message names in the VPN's settings: a metric different from the other routes' for a tie, one next hop for a multipath route, the default routes of one VPN only, or a route without the source prefix, TOS, nexthop object, gateway of the other family or encapsulation.
 
 #### `vpn_default_blocked`
 
