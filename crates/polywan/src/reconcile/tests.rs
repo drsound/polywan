@@ -933,6 +933,45 @@ fn a_lost_overlay_loses_lookups_then_escapes_then_its_element() {
     assert!(escaped_transports(&s, layout, 249).is_empty());
 }
 
+/// PKC-15: rules at the escapes' priorities without an escape's shape (a
+/// guard-shaped rule, an unreachable one) or with a zero selector never
+/// contribute a transport selector, so that no such element enters the
+/// kill switch's transport sets.
+#[test]
+fn a_malformed_escape_contributes_no_transport() {
+    let cfg = config::resolved(CONFIG);
+    let mut s = installed(&cfg);
+    let layout = Layout::of(&cfg);
+    for (priority, action, fwmark) in [
+        (1264, plan::Action::Unreachable, (0x0100_0000, 0xc1ff_ffff)),
+        (1364, plan::Action::Unreachable, (0, 0x00ff_ffff)),
+        (1467, plan::Action::Goto(1578), (0, 0x00ff_ffff)),
+    ] {
+        let rule = plan::Rule {
+            family: Family::V4,
+            priority,
+            selector: plan::Selector {
+                fwmark: Some(fwmark),
+                ..Default::default()
+            },
+            action,
+            kind: RuleKind::PathEscape,
+        };
+        s.apply(
+            &scope(&cfg),
+            &RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(&rule, 249)),
+        );
+    }
+    assert_eq!(
+        observed_rules(&s, layout, 249)
+            .iter()
+            .filter(|o| [1264, 1364, 1467].contains(&o.priority))
+            .count(),
+        3
+    );
+    assert!(escaped_transports(&s, layout, 249).is_empty());
+}
+
 /// FR-REC-8: in a partial state the missing landing comes first, before
 /// the deletions and lookup rules of the configuration's change, which
 /// keep their runtime order (PK7-D18).

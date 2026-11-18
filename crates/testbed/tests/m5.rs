@@ -4466,11 +4466,15 @@ fn transport_entries(t: &Topology, fam: Family) -> Result<String> {
 /// sends little (for at most 5 minutes). Stopped when dropped.
 fn inbound_stream(t: &Topology, fam: Family) -> Result<testbed::traffic::UdpFlows> {
     t.router().nft(&format!(
-        "table inet t_stream {{\n  chain input {{\n    type filter hook input priority -300; policy accept;\n    iifname \"wg0\" udp dport {} drop\n  }}\n}}\n",
+        "table inet t_stream {{\n  counter c {{}}\n  chain input {{\n    type filter hook input priority -300; policy accept;\n    iifname \"wg0\" udp dport {} counter name c drop\n  }}\n}}\n",
         testbed::plan::UDP_SINK_PORT
     ))?;
     let dst = testbed::plan::wg_router_addr(1, fam);
-    t.udp_flows(Node::Inet, None, dst, 40100..40101, 15_000, Duration::from_millis(20))
+    let flows = t.udp_flows(Node::Inet, None, dst, 40100..40101, 15_000, Duration::from_millis(20))?;
+    t.wait_for("the inbound stream", Duration::from_secs(10), || {
+        Ok(counter_value(t, "stream")? > 0)
+    })?;
+    Ok(flows)
 }
 
 /// AS-102 (INV-2, FR-ROUTE-3): the provider of the transport's line
@@ -4523,8 +4527,11 @@ fn as102_a_zero_router_lifetime_moves_the_transport_at_once() -> Result<()> {
 fn as102_the_transport_moves_under_an_inbound_stream() -> Result<()> {
     let c = TransportCase::start(Family::V6, "")?;
     let _stream = inbound_stream(&c.t, c.fam)?;
-    std::thread::sleep(Duration::from_secs(1));
-    c.expect_moved(Failure::ZeroRouterLifetime, Duration::from_secs(5))
+    let before = counter_value(&c.t, "stream")?;
+    c.expect_moved(Failure::ZeroRouterLifetime, Duration::from_secs(5))?;
+    let after = counter_value(&c.t, "stream")?;
+    anyhow::ensure!(after > before, "the stream stopped: {before} packets, then {after}");
+    Ok(())
 }
 
 /// AS-102: the same with the other line's provider discarding packets whose
@@ -4608,5 +4615,9 @@ fn as102_a_silent_failure_moves_the_transport_by_wireguards_timer() -> Result<()
 #[ignore = "needs root and network namespaces"]
 fn as102_the_transport_moves_under_the_kill_switch() -> Result<()> {
     let c = TransportCase::start(Family::V6, "overlay_kill_switch = true\n")?;
-    c.expect_moved(Failure::ZeroRouterLifetime, Duration::from_secs(5))
+    let mut egress = c.t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    c.expect_moved(Failure::ZeroRouterLifetime, Duration::from_secs(5))?;
+    no_server_traffic(&egress.since(&mark)?, "the transport's move under the kill switch");
+    Ok(())
 }
