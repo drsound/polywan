@@ -4379,6 +4379,11 @@ impl TransportCase {
                 }
             },
         )?;
+        // A first success can precede the move (seen once on min under load:
+        // the tunnel working 12 ms after the line showed not ready, no
+        // transport packet through the other line yet, presumably before
+        // the route left the table): the move is the tunnel working once
+        // the transport has left through the other line.
         let started = if silent {
             // Health alone does not move the transport (INV-2, FR-ROUTE-7).
             anyhow::ensure!(
@@ -4391,14 +4396,15 @@ impl TransportCase {
         };
         let wait = (limit + Duration::from_secs(5)).saturating_sub(started.elapsed());
         self.t
-            .wait_for("traffic through the tunnel", wait, || {
-                Ok(through_tunnel(&self.t.connect_to(
-                    Node::Client,
-                    &self.dsts,
-                    1,
-                    false,
-                    Duration::from_secs(1),
-                )?))
+            .wait_for("traffic through the tunnel after the move", wait, || {
+                Ok(self.sent(self.other)? > before
+                    && through_tunnel(&self.t.connect_to(
+                        Node::Client,
+                        &self.dsts,
+                        1,
+                        false,
+                        Duration::from_secs(1),
+                    )?))
             })
             .with_context(|| {
                 format!(
@@ -4422,11 +4428,6 @@ impl TransportCase {
         anyhow::ensure!(
             !silent || back >= Duration::from_secs(10),
             "{how:?}: back after {back:?}, before WireGuard's timer"
-        );
-        anyhow::ensure!(
-            self.sent(self.other)? > before,
-            "{how:?}: no transport packet through {:?}",
-            self.other
         );
         Ok(())
     }
