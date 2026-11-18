@@ -863,10 +863,9 @@ fn a_local_policy_rewrite_is_guarded_until_consistent() {
     assert_eq!(v, ["-1468"]);
 }
 
-/// The overlay inputs of the next tests: a WireGuard overlay (id 6) whose
-/// transport is `0xca6c/0xff00ffff`, routed through table 51820.
-/// A WireGuard transport under CONFIG's default `fwmark_mask`: the fixed
-/// mask is every bit outside the field (FR-ROUTE-7, `nft::transport_masks`).
+/// The transport of the next tests' WireGuard overlay (id 6, routed through
+/// table 51820) under CONFIG's default `fwmark_mask`: the fixed mask is
+/// every bit outside the field (FR-ROUTE-7, `nft::transport_masks`).
 const TRANSPORT: (u32, u32) = (0x0000_ca6c, 0x00ff_ffff);
 
 fn with_overlay(cfg: &Resolved, derived: bool) -> Desired {

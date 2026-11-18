@@ -3559,13 +3559,18 @@ fn transport_elements(t: &Topology) -> Result<usize> {
         .sum())
 }
 
-/// The router's rules matching the overlay's transport mark: its escapes.
+/// The router's transport escapes (B + 101, 264, 364, 467, 580, the
+/// overlay's only), by priority: B + 264 combines the transport's mark with
+/// a path class.
 fn escapes(t: &Topology) -> Result<Vec<String>> {
-    let needle = format!("fwmark {:#x}/", transport_mark());
     Ok(t.router()
         .ip("rule")?
         .lines()
-        .filter(|l| l.contains(&needle))
+        .filter(|l| {
+            ["1101:", "1264:", "1364:", "1467:", "1580:"]
+                .iter()
+                .any(|p| l.starts_with(p))
+        })
         .map(str::to_owned)
         .collect())
 }
@@ -4366,14 +4371,24 @@ impl TransportCase {
             "the failure seen",
             Duration::from_secs(30),
             |p| {
+                // A silent failure leaves the path its routes (ready).
                 if silent {
-                    p["state"] == "down"
+                    p["state"] == "down" && p["ready"] == true
                 } else {
                     p["ready"] == false
                 }
             },
         )?;
-        let started = if silent { failed } else { Instant::now() };
+        let started = if silent {
+            // Health alone does not move the transport (INV-2, FR-ROUTE-7).
+            anyhow::ensure!(
+                self.sent(self.other)? == before,
+                "{how:?}: the transport moved when health went down"
+            );
+            failed
+        } else {
+            Instant::now()
+        };
         let wait = (limit + Duration::from_secs(5)).saturating_sub(started.elapsed());
         self.t
             .wait_for("traffic through the tunnel", wait, || {
@@ -4402,6 +4417,12 @@ impl TransportCase {
             transport_entries(&self.t, self.fam)?
         );
         anyhow::ensure!(back <= limit, "{how:?}: back after {back:?}, more than {limit:?}");
+        // WireGuard's new-handshake timer needs 15 s of unanswered data:
+        // earlier, something else moved the transport.
+        anyhow::ensure!(
+            !silent || back >= Duration::from_secs(10),
+            "{how:?}: back after {back:?}, before WireGuard's timer"
+        );
         anyhow::ensure!(
             self.sent(self.other)? > before,
             "{how:?}: no transport packet through {:?}",

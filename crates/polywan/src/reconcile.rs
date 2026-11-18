@@ -506,10 +506,14 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
         .filter(|r| !tail_first(r) && !observed.iter().any(|o| o.is(r, d.protocol)))
         .filter(|r| gate_open(transport_of(d.layout, r.kind, &r.selector, r.action, &tables)))
         .collect();
-    // At a runtime derivation the escapes precede the overlay's pinned rule
-    // and lookups (FR-REC-2); a cold installation keeps FR-REC-1 step 5's.
+    // At a runtime derivation the bypass, local and default escapes precede
+    // the overlay's pinned rule and lookups (FR-REC-2); the path and source
+    // escapes keep their places after the pinned and source rules and their
+    // guards in every phase, and a cold installation keeps FR-REC-1 step 5's.
     let rank = |k: RuleKind| match k {
-        k if is_escape(k) && d.phase != Phase::Installing => (3, 0),
+        RuleKind::BypassEscape | RuleKind::LocalEscape | RuleKind::DefaultEscape if d.phase != Phase::Installing => {
+            (3, 0)
+        }
         k => install_rank(k),
     };
     adds.sort_by_key(|r| {
