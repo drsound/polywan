@@ -943,8 +943,12 @@ fn a_malformed_escape_contributes_no_transport() {
     let mut s = installed(&cfg);
     let layout = Layout::of(&cfg);
     for (priority, action, fwmark) in [
-        (1264, plan::Action::Unreachable, (0x0100_0000, 0xc1ff_ffff)),
+        // Guard-shaped, with a non-zero transport part: has_role alone
+        // refuses it.
+        (1264, plan::Action::Unreachable, (0x0100_ca6c, 0xc1ff_ffff)),
         (1364, plan::Action::Unreachable, (0, 0x00ff_ffff)),
+        // Escape-shaped, with a zero selector: the non-zero rule alone
+        // refuses it.
         (1467, plan::Action::Goto(1578), (0, 0x00ff_ffff)),
     ] {
         let rule = plan::Rule {

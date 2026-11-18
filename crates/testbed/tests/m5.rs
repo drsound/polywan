@@ -4529,8 +4529,12 @@ fn as102_the_transport_moves_under_an_inbound_stream() -> Result<()> {
     let _stream = inbound_stream(&c.t, c.fam)?;
     let before = counter_value(&c.t, "stream")?;
     c.expect_moved(Failure::ZeroRouterLifetime, Duration::from_secs(5))?;
-    let after = counter_value(&c.t, "stream")?;
-    anyhow::ensure!(after > before, "the stream stopped: {before} packets, then {after}");
+    // The stream still arrives on the failed line while its route is absent.
+    let moved = counter_value(&c.t, "stream")?;
+    anyhow::ensure!(moved > before, "the stream stopped: {before} packets, then {moved}");
+    c.t.wait_for("the stream after the move", Duration::from_secs(5), || {
+        Ok(counter_value(&c.t, "stream")? > moved)
+    })?;
     Ok(())
 }
 
