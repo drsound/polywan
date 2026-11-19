@@ -4,20 +4,22 @@
 # machine booted with the kernel of a root filesystem made by build-rootfs.sh.
 #
 # Usage:
-#   tests/vm/run-suite.sh [--host | --vm ROOTFS | --build-only] [--bindir DIR] [--unit [--installed]] [-- TEST-ARGS...]
+#   tests/vm/run-suite.sh [--host | --vm ROOTFS | --build-only [--target TRIPLE]] [--bindir DIR] [--unit [--installed]] [-- TEST-ARGS...]
 #
 # The build runs as the invoking user; running the suite needs root, so the
 # script uses sudo when it is not already root. Extra arguments after "--"
 # go to the test binary (for example a test name filter). --build-only
-# leaves the binaries in the suite directory; --bindir runs binaries built
-# earlier (copied to a machine without a Rust toolchain, for example) and
-# skips the build. --unit runs the M1 to M4 scenarios, then those that
-# need the unit (tests/unit.rs), on this host with the daemon started as
-# the shipped packaging/polywan.service (AS-34; copied next to the
-# binaries), once, with the default fwmark_mask unless POLYWAN_TEST_MASKS
-# says otherwise. --installed starts the daemon and the
-# unit that the polywan package installed instead of the suite's (AS-34
-# against the package, tests/package/lifecycle.sh).
+# leaves the binaries in the suite directory, with --target built for
+# another architecture (aarch64-unknown-linux-musl for a Raspberry Pi, built
+# on a faster machine); --bindir runs binaries built earlier (copied to a
+# machine without a Rust toolchain, for example) and skips the build.
+# --unit runs the M1 to M4 scenarios, then those that need the unit
+# (tests/unit.rs), on this host with the daemon started as the shipped
+# packaging/polywan.service (AS-34; copied next to the binaries), once,
+# with the default fwmark_mask unless POLYWAN_TEST_MASKS says otherwise.
+# --installed starts the daemon and the unit that the polywan package
+# installed instead of the suite's (AS-34 against the package,
+# tests/package/lifecycle.sh).
 #
 # The timing phase: the scenarios of $timing below, whose tight bounds
 # (SPEC.md §14.3) a loaded machine exceeds, are left out of the scenarios'
@@ -32,11 +34,13 @@ rootfs=
 prebuilt=
 unit=
 installed=
+cross=
 while [ $# -gt 0 ]; do
   case $1 in
     --host) mode=host; shift ;;
     --vm) mode=vm; rootfs=${2:?--vm needs a root filesystem}; shift 2 ;;
     --build-only) mode=build; shift ;;
+    --target) cross=${2:?--target needs a target triple}; shift 2 ;;
     --bindir) prebuilt=${2:?--bindir needs a directory}; shift 2 ;;
     --unit) unit=1; shift ;;
     --installed) installed=1; shift ;;
@@ -51,6 +55,16 @@ case $(uname -m) in
   aarch64) target=aarch64-unknown-linux-musl ;;
   *) target=x86_64-unknown-linux-musl ;;
 esac
+cross_config=
+if [ -n "$cross" ]; then
+  [ "$mode" = build ] && [ -z "$prebuilt" ] || { echo "--target needs --build-only and no --bindir" >&2; exit 2; }
+  target=$cross
+  # As run-vm.sh's armv7 build: clang for the C of ring (the testbed's
+  # TLS), rust-lld to link.
+  t=$(echo "$target" | tr - _)
+  export "CC_$t=clang" "CFLAGS_$t=--target=$target" "AR_$t=llvm-ar"
+  cross_config="--config target.$target.linker=\"rust-lld\""
+fi
 target_dir=${CARGO_TARGET_DIR:-$repo/target}
 bindir=$target_dir/netns-suite
 # The daemon's kernel tests (crates/polywan/tests/kernel_*.rs).
@@ -66,7 +80,7 @@ else
   export CARGO_PROFILE_DEV_DEBUG=${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}
   # The daemon under test has the hooks of the acceptance scenarios
   # (crates/polywan/src/test_hooks.rs).
-  cargo build --target $target -p testbed --bin polywan-testbed -p polywan --bin polywan \
+  cargo build --target $target $cross_config -p testbed --bin polywan-testbed -p polywan --bin polywan \
     --features polywan/test-hooks
   # Test executables by target name, one cargo call per package.
   test_exes() { # PACKAGE TEST...
@@ -74,7 +88,7 @@ else
     shift
     tests=
     for t in "$@"; do tests="$tests --test $t"; done
-    cargo test --target $target -p "$pkg" $tests --no-run --message-format=json \
+    cargo test --target $target $cross_config -p "$pkg" $tests --no-run --message-format=json \
       | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true) | "\(.target.name) \(.executable)"'
   }
   rm -rf "$bindir"
@@ -141,8 +155,10 @@ vm_skip_args() {
     if [ "$b" = "$1" ]; then printf ' --skip %s' "$n"; fi
   done
 }
-# Every timing test exists: a renamed one would leave the phase silently.
-printf '%s\n' "$timing" | while read -r b n; do
+# Every timing test exists: a renamed one would leave the phase silently
+# (checked where the binaries run: not after a build for another
+# architecture).
+[ -n "$cross" ] || printf '%s\n' "$timing" | while read -r b n; do
   [ -z "$b" ] || "$bindir/$b" --list --ignored "$n" | grep -q ': test$' \
     || { echo "timing phase: $b has no test $n" >&2; exit 1; }
 done

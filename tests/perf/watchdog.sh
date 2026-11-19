@@ -65,7 +65,7 @@ cleanup() {
   for i in $(seq "$uplinks"); do ip netns del "$id-p$i" 2>/dev/null || true; done
   ip netns del "$client" 2>/dev/null || true
   ip netns del "$router" 2>/dev/null || true
-  [ -z "$out" ] || { mkdir -p "$out"; cp "$dir"/report.txt "$dir"/notify.log "$dir"/phases.log "$dir"/details "$dir"/status-*.txt "$dir"/daemon.log "$out"/ 2>/dev/null || true; }
+  [ -z "$out" ] || { mkdir -p "$out"; cp "$dir"/report.txt "$dir"/notify.log "$dir"/phases.log "$dir"/details "$dir"/status-*.txt "$dir"/daemon.log "$dir"/reloads "$out"/ 2>/dev/null || true; }
   rm -rf "$dir"
 }
 trap cleanup EXIT INT TERM
@@ -226,6 +226,9 @@ for i in $(seq "$uplinks"); do
   providers="$providers $p"
   ip netns add "$p"
   ip -n "$p" link set lo up
+  # The probers phase sets the provider's side down and up: its IPv6
+  # gateway address must survive it, as a real provider's does.
+  ip netns exec "$p" sysctl -qw net.ipv6.conf.all.keep_addr_on_down=1 net.ipv6.conf.default.keep_addr_on_down=1
   for a in 1.1.1.1 8.8.8.8 9.9.9.9 208.67.222.222 198.51.100.1; do ip -n "$p" addr add "$a/32" dev lo; done
   for a in 2606:4700:4700::1111 2001:4860:4860::8888 2620:fe::fe; do ip -n "$p" addr add "$a/128" dev lo; done
   ip link add "wan$i" netns "$router" type veth peer name core netns "$p"
@@ -278,9 +281,35 @@ config 1 "$uplinks" > "$dir/b.toml"
 config 0 "$((uplinks - 8))" > "$dir/c.toml"
 cp "$dir/a.toml" "$dir/config.toml"
 chmod 0644 "$dir"/*.toml
+# applied_wait WHAT: up to 30 s until the status shows the configuration
+# last written applied (its digest, desired = applied generation), else the
+# load did not happen as requested.
+applied_wait() {
+  want=$(sha256sum < "$dir/config.toml" | cut -c 1-12)
+  n=0
+  until "$bin" status --socket "$dir/status.sock" 2>/dev/null | sed -n 2p \
+    | grep -q "configuration $want (generation desired \([0-9]*\), applied \1)"; do
+    n=$((n + 1))
+    [ "$n" -le 60 ] || { echo "INVALID: $1: the configuration $want was not applied within 30 s" >> "$dir/invalid"; return 1; }
+    sleep 0.5
+  done
+}
+# reload NAME: to NAME.toml, timed, the daemon's answer read from --json
+# (FR-API-3: "unknown" when not applied in time, while the daemon goes on
+# applying, and "partial", a step failed and retried: then the next step
+# waits until it is applied; "rejected" or no answer: the load is invalid).
 reload() {
   cp "$dir/$1.toml" "$dir/config.toml"
-  "$bin" reload --socket "$dir/api.sock" > /dev/null || echo "reload to $1 failed" >> "$dir/errors"
+  t0=$(now)
+  # Exit status 1 unless applied: the answer says why.
+  "$bin" reload --json --socket "$dir/api.sock" > "$dir/reload.out" 2> "$dir/reload.err" || true
+  r=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("result", "none"))' "$dir/reload.out" 2>/dev/null || echo none)
+  echo "$1 $((($(now) - t0) / 1000000)) $r" >> "$dir/reloads"
+  case $r in
+    applied) ;;
+    unknown|partial) applied_wait "the reload to $1" || true ;;
+    *) echo "INVALID: the reload to $1 was not taken ($r): $(tail -n 1 "$dir/reload.err")" >> "$dir/invalid" ;;
+  esac
 }
 
 python3 "$dir/h.py" record "$dir/notify.sock" "$dir/notify.log" &
@@ -295,6 +324,7 @@ phase() {
     n=$((n + 1)); [ "$n" -le 150 ] || break
     sleep 0.1
   done
+  applied_wait "after the phase $1" || true
   {
     printf '%s: status "%s"; ' "$1" "$(grep '^[0-9]* [KU] STATUS=' "$dir/notify.log" | tail -n 1 | cut -d = -f 2- | cut -d ';' -f 1)"
     printf '%s; ' "$(in_router python3 "$dir/h.py" metrics 127.0.0.1:9750 2>&1 | tail -n 1)"
@@ -379,15 +409,20 @@ hz=$(getconf CLK_TCK)
   echo "host: $(uname -m), Linux $(uname -r), $(nproc) CPUs ($(awk -F': ' '/^(model name|Model)/ {print $2; exit}' /proc/cpuinfo))"
   echo "daemon: $bin, $("$bin" --version), sha256 $(sha256sum "$bin" | cut -d ' ' -f 1)"
   echo "configuration: $uplinks lines (both families), 31 strategies, 31 forwarded and 39 local policies ($groups on units), reconcile_interval 10 s, WATCHDOG_USEC 1 s"
-  if python3 "$dir/h.py" report "$dir/notify.log" "$dir/phases.log" "$start"; then echo 0; else echo $?; fi > "$dir/verdict"
+  # The report goes to report.txt, its exit status to verdict.
+  if python3 "$dir/h.py" report "$dir/notify.log" "$dir/phases.log" "$start"; then r=0; else r=$?; fi
+  echo "$r" > "$dir/verdict"
   cat "$dir/details"
   [ ! -e "$dir/errors" ] || cat "$dir/errors"
-  echo "CPU: $(((cpu1 - cpu0) * 1000 / hz)) ms after READY=1; memory: RSS $((rss / 1024)) MB, peak $((hwm / 1024)) MB"
+  [ ! -e "$dir/reloads" ] || awk '{ n++; if ($2 > m) m = $2; u += $3 == "unknown"; p += $3 == "partial"; r += $3 != "applied" && $3 != "unknown" && $3 != "partial" } END { printf "reloads: %d, the longest answered in %d ms; %d not applied within the answer'"'"'s 10 s (\"unknown\"), %d partial, %d not taken\n", n, m, u, p, r }' "$dir/reloads"
+  echo "CPU: $(((cpu1 - cpu0) * 1000 / hz)) ms after READY=1; memory: RSS $((rss / 1024)) MB ($rss kB), peak $((hwm / 1024)) MB ($hwm kB)"
   if kill -0 "$pid" 2>/dev/null; then echo "daemon alive at the end"; else echo "daemon NOT alive at the end"; echo x >> "$dir/invalid"; fi
   [ ! -e "$dir/invalid" ] || cat "$dir/invalid"
 } > "$dir/report.txt"
 cat "$dir/report.txt"
-# 0 PASS, 1 FAIL, 2 invalid (the load did not happen as requested).
+# 0 PASS, 1 FAIL, 2 invalid (the load did not happen as requested). A FAIL
+# stays a FAIL when the load was also incomplete: an L above 10 s is a
+# failure whatever load produced it.
 v=$(cat "$dir/verdict")
 [ ! -e "$dir/invalid" ] || [ "$v" = 1 ] || v=2
 exit "$v"
