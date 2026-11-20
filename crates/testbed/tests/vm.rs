@@ -5910,14 +5910,16 @@ fn as89_cold_boots_with_the_bus_late_and_without_a_bus() {
     // AS-89's boot cases on a router with the .deb: services enabled at
     // boot, registered by name (falling-through and terminal), by an alias
     // (`Alias=`), and by two names of one service.
-    // With the bus answering late (dbus.service held 25 s): PolyWAN's start
-    // is not delayed; the handshakes answered without the manager
+    // With the bus answering late (45 s after PolyWAN's start): PolyWAN's
+    // start is not delayed; the handshakes answered without the manager
     // (`manager_unreachable`): the falling-through services start
-    // unattached, the terminal one is kept from starting, the alias's
-    // handshake is answered from its group, whose key and number are those
-    // of the earlier boot; once the manager answers, the running services
-    // are attached in place and the two names are a `group_conflict`
-    // naming both. With a terminal slice the late bus is waited for, and
+    // unattached at once, a terminal one asks again for 30 s and is kept
+    // from starting, another terminal one, whose own commands take 25 s
+    // before its handshake, asks again until the manager answers and
+    // starts attached (FR-GRP-2); the alias's handshake is answered from
+    // its group, whose key and number are those of the earlier boot; once
+    // the manager answers, the running services are attached in place and
+    // the two names are a `group_conflict` naming both. With a terminal slice the late bus is waited for, and
     // the terminal service then starts attached. Without a message bus
     // (dbus removed): a terminal slice makes startup exit with 78;
     // without it PolyWAN starts degraded (`groups_unavailable`, the D-Bus
@@ -5942,14 +5944,19 @@ fn as89_cold_boots_with_the_bus_late_and_without_a_bus() {
                 &[
                     ("pwt-a.service", enabled("")),
                     ("pwt-t.service", enabled("")),
+                    (
+                        "pwt-r.service",
+                        sleeping_service("ExecStartPre=/bin/sleep 25\n[Install]\nWantedBy=multi-user.target\n"),
+                    ),
                     ("pwt-real.service", enabled("pwt-al.service")),
                     ("pwt-two.service", enabled("pwt-two-al.service")),
                 ],
             )?;
-            m.sh("systemctl enable pwt-a.service pwt-t.service pwt-real.service pwt-two.service")?;
+            m.sh("systemctl enable pwt-a.service pwt-t.service pwt-r.service pwt-real.service pwt-two.service")?;
             let base = polywan_config(&[Uplink::A, Uplink::B], spec.host)
                 + &unit_policy("a", "pwt-a.service", "balance")
                 + &unit_policy("t", "pwt-t.service", "block")
+                + &unit_policy("r", "pwt-r.service", "block")
                 + &unit_policy("al", "pwt-al.service", "balance");
             m.op::<_, ()>(
                 "installed.configure",
@@ -5968,16 +5975,30 @@ fn as89_cold_boots_with_the_bus_late_and_without_a_bus() {
                 + &unit_policy("two-al", "pwt-two-al.service", "balance");
             m.sh("systemctl stop polywan")?;
             write_guest_config(m, &(base.clone() + &two))?;
-            // The bus answers 20 s after PolyWAN's start, whatever the
+            // The bus answers 45 s after PolyWAN's start, whatever the
             // lines' own start takes (a fixed delay of the bus alone could
-            // end before network.target).
+            // end before network.target): after pwt-t's 30 s of handshakes
+            // (the last one up to 7 s long), within pwt-r's, which begin
+            // 25 s after PolyWAN's start.
             late_bus(
                 m,
-                "[Unit]\\nAfter=polywan.service\\n[Service]\\nExecStartPre=/bin/sleep 20\\n",
+                "[Unit]\\nAfter=polywan.service\\n[Service]\\nExecStartPre=/bin/sleep 45\\n",
             )?;
             m.reboot()?;
             fixture_back(m, "after the boot with the bus late")?;
-            start_ended(m, "polywan.service")?;
+            // Each start decided (the bus 45 s late, pwt-t's handshakes up
+            // to 37 s) before the journals are read.
+            for unit in [
+                "polywan.service",
+                "dbus.service",
+                "pwt-a.service",
+                "pwt-t.service",
+                "pwt-r.service",
+                "pwt-real.service",
+                "pwt-two.service",
+            ] {
+                start_ended(m, unit)?;
+            }
             let (polywan, dbus) = (active_since(m, "polywan.service")?, active_since(m, "dbus.service")?);
             eprintln!(
                 "{}: bus late: polywan active at {polywan} µs, dbus at {dbus} µs",
@@ -5986,6 +6007,17 @@ fn as89_cold_boots_with_the_bus_late_and_without_a_bus() {
             ensure!(
                 polywan > 0 && polywan < dbus,
                 "PolyWAN waited for the bus: {polywan} µs, dbus {dbus} µs"
+            );
+            // The bus's socket listened while its service was held, so each
+            // of PolyWAN's connection attempts waited (up to 10 s) instead of
+            // failing at once: the reconnections stayed a second apart (30
+            // fast failures would space them 30 s), and the one pending
+            // when the bus started was served at once, within pwt-r's
+            // window.
+            ensure!(
+                unit_property(m, "dbus.socket", "ActiveState")? == "active"
+                    && active_since(m, "dbus.socket")? < polywan,
+                "the bus's socket did not listen before PolyWAN's start"
             );
             ensure!(
                 unit_journal(m, "pwt-a.service")?.contains("starts without its group"),
@@ -6021,6 +6053,24 @@ fn as89_cold_boots_with_the_bus_late_and_without_a_bus() {
                 service_entry(&s, "pwt-t.service")["attachment"] == "kept_from_starting",
                 "pwt-t: {}",
                 service_entry(&s, "pwt-t.service")
+            );
+            let s = wait_service(m, "pwt-r.service", "attachment", "attached")?;
+            let r_journal = unit_journal(m, "pwt-r.service")?;
+            ensure!(
+                !kept_from_starting(&r_journal) && unit_property(m, "pwt-r.service", "ActiveState")? == "active",
+                "pwt-r: {r_journal}"
+            );
+            // Refused first, then asked again: the retry recovered it.
+            ensure!(
+                unit_journal(m, "polywan.service")?
+                    .contains("pwt-r.service's handshake: the system manager did not give"),
+                "pwt-r's first handshake was not refused: {}",
+                unit_journal(m, "polywan.service")?
+            );
+            eprintln!(
+                "{}: pwt-r active at {} µs, dbus at {dbus} µs",
+                m.name(),
+                active_since(m, "pwt-r.service")?
             );
             ensure!(
                 !findings_with(&s, "service_kept_from_starting").is_empty(),

@@ -120,7 +120,9 @@ pub type Handshake = (Vec<super::effective::Exec>, Vec<String>);
 enum Command {
     Watch(BTreeSet<String>),
     Resync,
-    Resolve(String, oneshot::Sender<Result<Unit, String>>),
+    /// A handshake's resolution, with when it was asked (its queue wait is
+    /// logged).
+    Resolve(String, tokio::time::Instant, oneshot::Sender<Result<Unit, String>>),
     Reload(oneshot::Sender<Result<(), String>>),
     Handshakes(
         Vec<String>,
@@ -157,8 +159,9 @@ impl Manager {
     /// when not connected.
     pub async fn resolve(&self, name: String) -> Result<Unit, String> {
         let (tx, rx) = oneshot::channel();
+        let asked = tokio::time::Instant::now();
         self.tx
-            .send(Command::Resolve(name, tx))
+            .send(Command::Resolve(name, asked, tx))
             .await
             .map_err(|_| "the system manager connection ended".to_owned())?;
         rx.await.map_err(|_| "the system manager connection ended".to_owned())?
@@ -228,19 +231,59 @@ async fn load_unit(c: &zbus::Connection, name: &str) -> Result<zbus::OwnedObject
     within(&format!("LoadUnit({name})"), manager.call("LoadUnit", &(name,))).await
 }
 
+/// The slowest call of a sequence, for the debug lines that time the
+/// manager's answers.
+#[derive(Default)]
+struct Slowest {
+    what: &'static str,
+    took: Duration,
+}
+
+impl Slowest {
+    async fn time<T>(&mut self, what: &'static str, f: impl std::future::Future<Output = T>) -> T {
+        let start = tokio::time::Instant::now();
+        let v = f.await;
+        let took = start.elapsed();
+        if took > self.took {
+            *self = Slowest { what, took };
+        }
+        v
+    }
+}
+
+impl std::fmt::Display for Slowest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "slowest {} {} ms", self.what, self.took.as_millis())
+    }
+}
+
 /// Resolves one unit, with its object path.
 async fn resolve(c: &zbus::Connection, name: &str) -> Result<(String, Unit), String> {
-    let path = load_unit(c, name).await?;
+    resolve_timed(c, name, &mut Slowest::default()).await
+}
+
+/// [`resolve`], its slowest call kept in `slow`.
+async fn resolve_timed(c: &zbus::Connection, name: &str, slow: &mut Slowest) -> Result<(String, Unit), String> {
+    let path = slow.time("LoadUnit", load_unit(c, name)).await?;
     let unit = within(name, proxy(c, path.as_str(), UNIT)).await?;
-    let id: String = within(name, unit.get_property("Id")).await?;
-    let names: Vec<String> = within(name, unit.get_property("Names")).await?;
-    let load_state: String = within(name, unit.get_property("LoadState")).await?;
-    let active_state: String = within(name, unit.get_property("ActiveState")).await?;
+    let id: String = slow.time("Id", within(name, unit.get_property("Id"))).await?;
+    let names: Vec<String> = slow.time("Names", within(name, unit.get_property("Names"))).await?;
+    let load_state: String = slow
+        .time("LoadState", within(name, unit.get_property("LoadState")))
+        .await?;
+    let active_state: String = slow
+        .time("ActiveState", within(name, unit.get_property("ActiveState")))
+        .await?;
     let (control_group, control_group_id) = match typed_interface(&id) {
         Some(interface) if load_state != "not-found" => {
             let typed = within(name, proxy(c, path.as_str(), interface)).await?;
-            let cg: String = within(name, typed.get_property("ControlGroup")).await?;
-            let cg_id: u64 = within(name, typed.get_property("ControlGroupId")).await.unwrap_or(0);
+            let cg: String = slow
+                .time("ControlGroup", within(name, typed.get_property("ControlGroup")))
+                .await?;
+            let cg_id: u64 = slow
+                .time("ControlGroupId", within(name, typed.get_property("ControlGroupId")))
+                .await
+                .unwrap_or(0);
             // Empty or the root: not attachable now (FR-GRP-1).
             ((!cg.is_empty() && cg != "/").then_some(cg), cg_id)
         }
@@ -624,19 +667,28 @@ impl Watched {
     }
 
     async fn read(&mut self, c: &zbus::Connection) {
-        let names: Vec<String> = if std::mem::take(&mut self.all) {
+        let all = std::mem::take(&mut self.all);
+        let names: Vec<String> = if all {
             self.dirty.clear();
             self.names.iter().cloned().collect()
         } else {
             std::mem::take(&mut self.dirty).into_iter().collect()
         };
+        let names: Vec<String> = names.into_iter().filter(|n| self.names.contains(n)).collect();
+        if names.is_empty() {
+            return;
+        }
+        let (start, mut slow) = (tokio::time::Instant::now(), Slowest::default());
+        let count = names.len();
         for name in names {
-            if !self.names.contains(&name) {
-                continue;
-            }
-            let r = resolve(c, &name).await;
+            let r = resolve_timed(c, &name, &mut slow).await;
             self.record(name, r);
         }
+        tracing::debug!(
+            "read {count} watched units again ({}) in {} ms, {slow}",
+            if all { "all of them" } else { "those the signals named" },
+            start.elapsed().as_millis()
+        );
     }
 
     /// A watched name's resolution, read now.
@@ -686,7 +738,7 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Un
     let disconnected = |c: Command, watched: &mut Watched| match c {
         Command::Watch(n) => watched.names = n,
         Command::Resync => {}
-        Command::Resolve(_, tx) => {
+        Command::Resolve(_, _, tx) => {
             let _ = tx.send(Err("the system manager is not reachable".into()));
         }
         Command::Reload(tx) => {
@@ -829,8 +881,22 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Un
                         watched.all = true;
                         due = Some(tokio::time::Instant::now());
                     }
-                    Some(Command::Resolve(name, tx)) => {
-                        let r = resolve(&c, &name).await;
+                    Some(Command::Resolve(name, asked, tx)) => {
+                        let queued = asked.elapsed().as_millis();
+                        // The handshake stopped waiting (its deadline
+                        // passed): a later request would queue behind it.
+                        if tx.is_closed() {
+                            tracing::debug!("{name}: resolution skipped, its handshake stopped waiting after {queued} ms in the queue");
+                            continue;
+                        }
+                        let (start, mut slow) = (tokio::time::Instant::now(), Slowest::default());
+                        let r = resolve_timed(&c, &name, &mut slow).await;
+                        tracing::debug!(
+                            "{name}: resolved for a handshake after {queued} ms in the queue, calls {} ms, {slow}, {}{}",
+                            start.elapsed().as_millis(),
+                            if r.is_ok() { "answered" } else { "failed" },
+                            if tx.is_closed() { ", the handshake had stopped waiting" } else { "" }
+                        );
                         // A watched name's fresh resolution is published
                         // before the answer, so that the groups task never
                         // takes an older snapshot after acting on it.
@@ -843,10 +909,12 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Un
                     Some(Command::Handshakes(names, tx)) => {
                         let mut read = BTreeMap::new();
                         let mut error = None;
+                        let (start, mut slow) = (tokio::time::Instant::now(), Slowest::default());
+                        let count = names.len();
                         for n in names {
                             // A unit the manager does not know has no
                             // handshake to read (`unknown_service`).
-                            match resolve(&c, &n).await {
+                            match resolve_timed(&c, &n, &mut slow).await {
                                 Ok((_, u)) if !u.known() => continue,
                                 Ok(_) => {}
                                 Err(e) => {
@@ -854,7 +922,7 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Un
                                     break;
                                 }
                             }
-                            match handshake(&c, &n).await {
+                            match slow.time("handshake", handshake(&c, &n)).await {
                                 Ok(h) => {
                                     read.insert(n, h);
                                 }
@@ -864,6 +932,10 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Un
                                 }
                             }
                         }
+                        tracing::debug!(
+                            "read the handshakes of {count} services in {} ms, {slow}",
+                            start.elapsed().as_millis()
+                        );
                         let _ = tx.send(error.map_or(Ok(read), Err));
                     }
                     Some(Command::Reload(tx)) => {
@@ -956,7 +1028,7 @@ impl Manager {
                         };
                         let _ = tx.send(r);
                     }
-                    Command::Resolve(_, tx) => {
+                    Command::Resolve(_, _, tx) => {
                         let _ = tx.send(Err("scripted".into()));
                     }
                     Command::Watch(_) | Command::Resync => {}

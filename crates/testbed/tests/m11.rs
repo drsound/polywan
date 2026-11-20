@@ -184,7 +184,18 @@ fn log_tail(f: &Polywan) -> String {
         .lines()
         .filter(|l| {
             [
-                "group", "pin", "manager", "bus", "attach", "cgroup", "scope", "follow", "WARN", "ERROR",
+                "group",
+                "pin",
+                "manager",
+                "bus",
+                "attach",
+                "cgroup",
+                "scope",
+                "follow",
+                "handshake",
+                "watched",
+                "WARN",
+                "ERROR",
             ]
             .iter()
             .any(|n| l.contains(n))
@@ -605,6 +616,19 @@ fn handshake(f: &Polywan, unit: &str, fail_closed: bool) -> Result<String> {
     ))
 }
 
+/// `r`, with `unit`'s journal and the daemon's log when it failed: a
+/// handshake's failure stays traced after the fixture removes the run's
+/// directory.
+fn traced<T>(f: &Polywan, unit: &str, r: Result<T>) -> Result<T> {
+    r.with_context(|| {
+        format!(
+            "{unit}'s journal:\n{}\nthe daemon's log:\n{}",
+            journal(unit),
+            log_tail(f)
+        )
+    })
+}
+
 /// `unit`'s journal.
 fn journal(unit: &str) -> String {
     std::process::Command::new("journalctl")
@@ -642,13 +666,17 @@ fn as89_the_handshake_attaches_before_the_main_process() -> Result<()> {
         &t,
         &config(&[unit_policy("svc", &svc, "b"), unit_policy("fc", &fc, "c")]),
     )?;
-    let cg = t.start_service_with("svc", None, &[handshake(f, &svc, false)?])?;
+    let cg = traced(
+        f,
+        &svc,
+        t.start_service_with("svc", None, &[handshake(f, &svc, false)?]),
+    )?;
     wait_service(&t, f, &svc, "attached")?;
     assert_through(&t, &cg, Uplink::B, "after the handshake")?;
     let first = assert_one_program(&cg, "after the handshake")?;
     // Every start: the restart's new control group attached by its
     // handshake.
-    t.systemctl("restart", &svc)?;
+    traced(f, &svc, t.systemctl("restart", &svc))?;
     wait_service(&t, f, &svc, "attached")?;
     assert_through(&t, &cg, Uplink::B, "after the restart")?;
     let second = assert_one_program(&cg, "after the restart")?;
@@ -678,7 +706,7 @@ fn as89_the_handshake_attaches_before_the_main_process() -> Result<()> {
     // The daemon stopped: decided at once.
     f.stop()?;
     let started = std::time::Instant::now();
-    t.systemctl("restart", &svc)?;
+    traced(f, &svc, t.systemctl("restart", &svc))?;
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "attach waited {:?} for a daemon that is not loaded",
@@ -742,10 +770,14 @@ fn as89_effective_handshakes_are_checked() -> Result<()> {
         ])
     };
     let f = &mut start_groups(&t, &policies("balance"))?;
-    t.start_service_with("good", None, &[handshake(f, &good, true)?])?;
+    traced(
+        f,
+        &good,
+        t.start_service_with("good", None, &[handshake(f, &good, true)?]),
+    )?;
     t.start_service("plain", None)?;
     let ignored = handshake(f, &minus, false)?.replacen('+', "-+", 1);
-    t.start_service_with("minus", None, &[ignored])?;
+    traced(f, &minus, t.start_service_with("minus", None, &[ignored]))?;
     wait_service(&t, f, &good, "attached")?;
     // The next start reads them (a host daemon-reload would serve as well,
     // but systemd 252 drops a transient unit's ExecStartPre= at a reload:
@@ -946,7 +978,7 @@ fn as89_the_generator_writes_the_handshakes() -> Result<()> {
 
     // The generated line is an effective handshake.
     let pre = line(&svc, true).trim_start_matches("ExecStartPre=").to_owned();
-    t.start_service_with("svc", None, &[pre])?;
+    traced(f, &svc, t.start_service_with("svc", None, &[pre]))?;
     wait_service(&t, f, &svc, "attached")?;
 
     // Invalid: nothing, and why in the kernel log; no file: nothing.

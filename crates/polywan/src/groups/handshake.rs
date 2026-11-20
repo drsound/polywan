@@ -265,7 +265,15 @@ async fn decide(groups: &Handle, name: &str, peer: Option<Process>, received: In
         match tokio::time::timeout(left, manager.resolve(name.to_owned())).await {
             Ok(Ok(u)) => break u,
             _ if Instant::now() + RESOLVE_RETRY < attach_by => tokio::time::sleep(RESOLVE_RETRY).await,
-            _ => return unresolved(unreachable(&g)).await,
+            _ => {
+                // Logged now: the manager's own line for this resolution
+                // may come later, or never if the daemon stops first.
+                tracing::warn!(
+                    "{name}'s handshake: the system manager did not give the service's control group within {} s, so it is answered manager_unreachable",
+                    ATTACH_BY.as_secs()
+                );
+                return unresolved(unreachable(&g)).await;
+            }
         }
     };
     let Some(cg) = unit.control_group.clone() else {
@@ -421,17 +429,32 @@ pub fn reason_text(r: UnattachedReason) -> &'static str {
 /// `polywan attach --unit NAME [--fail-closed]`: `Ok(true)` lets the
 /// service start, `Ok(false)` stops it (the reason already printed).
 pub async fn client(socket: &Path, unit: &str, fail_closed: bool, json: bool) -> bool {
+    attach(socket, unit, fail_closed, json, RETRY_FOR).await
+}
+
+/// [`client`], retrying for `retry_for`.
+async fn attach(socket: &Path, unit: &str, fail_closed: bool, json: bool, retry_for: Duration) -> bool {
     let body = serde_json::json!({"unit": unit, "fail_closed": fail_closed}).to_string();
     let start = Instant::now();
     // With `json`, one object: the last response received, after the
     // retries (A1).
     let mut last: Option<crate::cli::Response> = None;
+    // A terminal group's `manager_unreachable` refusal, asked again while
+    // the 30 s last (FR-GRP-2): only a later answer of the daemon replaces
+    // it, never a busy or unreachable daemon, which would otherwise let the
+    // service start without `--fail-closed`.
+    let mut held: Option<Outcome> = None;
     let print = |last: &Option<crate::cli::Response>| {
         if json && let Some(r) = last {
             r.print();
         }
     };
     let why = loop {
+        // After a held refusal, no attempt starts once the window has
+        // passed: the refusal stands.
+        if held.is_some() && start.elapsed() >= retry_for {
+            break String::new();
+        }
         let r = crate::cli::call(
             socket,
             hyper::Method::POST,
@@ -444,20 +467,38 @@ pub async fn client(socket: &Path, unit: &str, fail_closed: bool, json: bool) ->
         let error = match r {
             Ok(r) => {
                 let reading = read(r.status, &r.value);
-                last = Some(r);
                 match reading {
+                    Reading::Outcome(o @ Outcome::Refused(ErrorCode::ManagerUnreachable, _))
+                        if start.elapsed() < retry_for =>
+                    {
+                        tracing::debug!("refused manager_unreachable: asking again");
+                        last = Some(r);
+                        held = Some(o);
+                        tokio::time::sleep(RETRY_EVERY).await;
+                        continue;
+                    }
                     Reading::Outcome(o) => {
+                        last = Some(r);
                         print(&last);
                         return report(unit, &o, fail_closed);
                     }
-                    Reading::Busy(m) if start.elapsed() < RETRY_FOR => {
+                    Reading::Busy(m) if start.elapsed() < retry_for => {
                         tracing::debug!("busy: {m}");
+                        if held.is_none() {
+                            last = Some(r);
+                        }
                         tokio::time::sleep(RETRY_EVERY).await;
                         continue;
                     }
                     // Still busy at the end: as an unreachable daemon.
-                    Reading::Busy(m) => break format!("PolyWAN stayed busy for {} s ({m})", RETRY_FOR.as_secs()),
+                    Reading::Busy(m) => {
+                        if held.is_none() {
+                            last = Some(r);
+                        }
+                        break format!("PolyWAN stayed busy for {} s ({m})", retry_for.as_secs());
+                    }
                     Reading::Uninterpretable(m) => {
+                        last = Some(r);
                         print(&last);
                         eprintln!(
                             "polywan attach: {unit} does not start: PolyWAN's answer cannot be read ({m}); check that the installed polywan binary is the running daemon's release"
@@ -477,23 +518,26 @@ pub async fn client(socket: &Path, unit: &str, fail_closed: bool, json: bool) ->
         {
             break format!("polywan.service is {}", if load == "loaded" { active } else { load });
         }
-        if start.elapsed() >= RETRY_FOR {
+        if start.elapsed() >= retry_for {
             break match state {
                 Ok(_) => format!(
                     "no answer on {} within {} s ({error})",
                     socket.display(),
-                    RETRY_FOR.as_secs()
+                    retry_for.as_secs()
                 ),
                 Err(m) => format!(
                     "no answer on {} within {} s ({error}), and the system manager could not be asked ({m})",
                     socket.display(),
-                    RETRY_FOR.as_secs()
+                    retry_for.as_secs()
                 ),
             };
         }
         tokio::time::sleep(RETRY_EVERY).await;
     };
     print(&last);
+    if let Some(o) = held {
+        return report(unit, &o, fail_closed);
+    }
     if fail_closed {
         eprintln!(
             "polywan attach: {unit} does not start: start PolyWAN first (systemctl start polywan), then this service. Why: PolyWAN is unreachable ({why}), and --fail-closed lets the service start only in its group"
@@ -673,5 +717,109 @@ mod tests {
         assert_eq!(daemon_state("loaded", "activating", false), DaemonState::Pending);
         assert_eq!(daemon_state("loaded", "deactivating", true), DaemonState::Pending);
         assert_eq!(daemon_state("loaded", "active", false), DaemonState::Pending);
+    }
+
+    /// A daemon that answers `POST /v1/attach` with `answers` in turn, one
+    /// connection each, the last one repeated; returns its socket and the
+    /// count of requests.
+    fn daemon(
+        name: &str,
+        answers: Vec<(u16, serde_json::Value)>,
+    ) -> (std::path::PathBuf, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::Ordering;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let socket = std::env::temp_dir().join(format!("polywan-attach-{}-{name}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = std::sync::Arc::clone(&count);
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = listener.accept().await {
+                let n = seen.fetch_add(1, Ordering::SeqCst);
+                let (status, body) = answers[n.min(answers.len() - 1)].clone();
+                // The request: its head and its short body.
+                let mut buf = vec![0u8; 4096];
+                let _ = c.read(&mut buf).await;
+                let body = body.to_string();
+                let reason = match status {
+                    200 => "OK",
+                    409 => "Conflict",
+                    _ => "Service Unavailable",
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = c.write_all((head + &body).as_bytes()).await;
+                let _ = c.shutdown().await;
+            }
+        });
+        (socket, count)
+    }
+
+    fn refused(code: &str) -> (u16, serde_json::Value) {
+        (409, json!({"error": {"code": code, "message": "m"}}))
+    }
+
+    /// FR-GRP-2 (owner, 2026-11-20): a terminal group's `manager_unreachable`
+    /// refusal is asked again within the window, and a later answer
+    /// decides; a busy daemon at the window's end never turns it into a
+    /// start without the group, even without `--fail-closed`; other answers,
+    /// a falling-through group's `manager_unreachable` included, decide at
+    /// once.
+    #[tokio::test]
+    async fn fr_grp_2_a_terminal_manager_unreachable_is_asked_again() {
+        use std::sync::atomic::Ordering;
+        let attached = (200, json!({"result": "attached"}));
+        let window = Duration::from_millis(1500);
+
+        let (s, n) = daemon(
+            "recovers",
+            vec![
+                refused("manager_unreachable"),
+                refused("manager_unreachable"),
+                attached.clone(),
+            ],
+        );
+        assert!(
+            attach(&s, "a.service", true, false, window).await,
+            "attached after two refusals"
+        );
+        assert_eq!(n.load(Ordering::SeqCst), 3);
+
+        let busy = (503, json!({"error": {"code": "busy", "message": "m"}}));
+        let (s, n) = daemon("busy", vec![refused("manager_unreachable"), busy]);
+        assert!(
+            !attach(&s, "a.service", false, false, window).await,
+            "the refusal holds over a busy daemon, without --fail-closed"
+        );
+        assert!(n.load(Ordering::SeqCst) > 2, "asked again while busy");
+
+        let (s, n) = daemon("exhausted", vec![refused("manager_unreachable")]);
+        assert!(!attach(&s, "a.service", false, false, window).await);
+        assert!(n.load(Ordering::SeqCst) > 2, "asked again until the window ended");
+
+        let (s, n) = daemon(
+            "final",
+            vec![refused("manager_unreachable"), refused("peer_mismatch"), attached],
+        );
+        assert!(
+            !attach(&s, "a.service", false, false, window).await,
+            "a later refusal decides"
+        );
+        assert_eq!(n.load(Ordering::SeqCst), 2);
+
+        let unattached = (200, json!({"result": "unattached", "reason": "manager_unreachable"}));
+        let (s, n) = daemon("falls-through", vec![unattached]);
+        assert!(
+            attach(&s, "a.service", false, false, window).await,
+            "starts unattached at once"
+        );
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+        for name in ["recovers", "busy", "exhausted", "final", "falls-through"] {
+            let _ = std::fs::remove_file(
+                std::env::temp_dir().join(format!("polywan-attach-{}-{name}.sock", std::process::id())),
+            );
+        }
     }
 }
