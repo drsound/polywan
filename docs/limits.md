@@ -51,6 +51,10 @@ How offload works is in [how it works](how-it-works.md#flow-offload), its settin
 - Right after a start, the status can show offload `active` a moment before the flowtable is installed.
 - Offload needs the managed firewall mode and at least one downlink: in external mode and in host mode it is `inactive`.
 
+### Many lines
+
+Each retirement destroys the flowtable and creates it again, which takes longer the more interfaces it lists: with 63 lines and one downlink, about 2 s on a server (Intel Xeon Gold 6138, Linux 7.1) and about 3 s on a Raspberry Pi 4. In a test with that configuration where every reload moved every policy to another strategy, the replacement of PolyWAN's table, which is itself a retirement, was followed by two more. Those reloads were answered in 4 to 6 s on the server, against about 1 s there with `flow_offload = "off"`; on the Raspberry Pi 4 they took about 6 s to apply, longer when a periodic full reconciliation coincided, and 4 of 24 consecutive reloads were not confirmed in time. When the daemon cannot confirm a reload within 8 s of the request, `polywan reload` and `systemctl reload polywan` fail and report that the outcome is unknown, while the daemon goes on applying it. **Remedy:** after such a report, look in `polywan events` for the `config_reloaded` event whose `new` digest is the configuration's: its `reason` says whether the reload was applied, partially applied, or superseded by a later one; where reloads must be confirmed in time with that many lines on a small board, set `flow_offload = "off"`.
+
 ## Kill switch
 
 How the kill switch works is in [how it works](how-it-works.md#the-kill-switch).

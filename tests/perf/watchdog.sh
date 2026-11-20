@@ -15,10 +15,10 @@
 # WATCHDOG_USEC=1000000: an epoch begins every 333 ms, at a tick after the
 # previous keep-alive (heartbeat::run delays missed ticks), so each gap g
 # between keep-alives bounds the epoch it ends: g - 333 ms <= L <= g. The
-# report gives, per phase, the longest gap (an upper bound of L; the script
+# report gives, per phase, the longest gap from READY=1 (an upper bound of
+# L, READY=1 to the first keep-alive counting as the first gap; the script
 # waits for a keep-alive after each phase, so that its last gap is closed)
-# and, for
-# the start, the time from the exec to READY=1 and to the first
+# and, for the start, the time from the launch to READY=1 and to the first
 # keep-alive (keep-alives begin only at READY=1). The recorder stamps each
 # datagram with the kernel's receive time. A keep-alive the socket dropped
 # only lengthens a gap: the bound stays an upper bound. After each phase
@@ -28,7 +28,10 @@
 # resident memory over the whole run.
 #
 # Phases:
-#   start     the initial reconciliation of the largest configuration;
+#   start     the initial reconciliation of the largest configuration:
+#             the time from the launch to READY=1 is recorded, and a start
+#             not ready within the packaged TimeoutStartSec (90 s) fails;
+#             keep-alives, and with them L, begin at READY=1 (IMPL-12);
 #   steady    120 s with full reconciliations every 10 s (the minimum);
 #   reloads   20 reloads alternating two configurations in which every
 #             policy names another strategy (every local-policy slot
@@ -58,8 +61,18 @@ pid=
 helper=
 units=
 
+# Whether process $1 is alive (a zombie is not).
+alive() { s=$(awk '{print $3}' "/proc/$1/stat" 2>/dev/null) && [ "$s" != Z ]; }
+
 cleanup() {
-  [ -z "$pid" ] || { kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null; } || true
+  if [ -n "$pid" ] && kill "$pid" 2>/dev/null; then
+    # A daemon stalled at startup may never handle SIGTERM: 10 s, then
+    # SIGKILL.
+    n=0
+    while alive "$pid" && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
   [ -z "$helper" ] || kill $helper 2>/dev/null || true
   for u in $units; do systemctl stop "$u" 2>/dev/null || true; done
   for i in $(seq "$uplinks"); do ip netns del "$id-p$i" 2>/dev/null || true; done
@@ -158,28 +171,40 @@ def flows(n, rate):
         time.sleep(max(0.0, nxt - time.monotonic()))
 
 def report(notify, phases, start_ns):
-    keep, ready, untimed = [], None, 0
+    # In the recorder's order: a keep-alive before READY=1 is a defect
+    # (IMPL-12), whatever the timestamps.
+    keep, ready, ready_timed, untimed, early = [], None, False, 0, 0
     for line in open(notify):
         t, src, msg = line.rstrip("\n").split(" ", 2)
         t = int(t)
         untimed += src != "K"
         if msg == "WATCHDOG=1":
-            keep.append(t)
+            if ready is None:
+                early += 1
+            else:
+                keep.append(t)
         elif msg == "READY=1" and ready is None:
-            ready = t
+            ready, ready_timed = t, src == "K"
     ms = lambda ns: f"{ns / 1e6:.0f} ms"
     first = keep[0] - start_ns if keep else None
-    print(f"start: READY=1 {ms(ready - start_ns) if ready else 'never'} after the exec, first keep-alive {ms(first) if keep else 'never'} after it (L during the initial reconciliation at most that)")
-    worst = first or 0
+    print(f"start: READY=1 {ms(ready - start_ns) if ready else 'never'} after the launch (at most 90 s, the packaged TimeoutStartSec), first keep-alive {ms(first) if keep else 'never'} after the launch")
+    worst = 0
     invalid = []
     if untimed:
         invalid.append(f"{untimed} datagrams without the kernel's timestamp")
+    if ready is None:
+        invalid.append("no READY=1")
+    # L from readiness: READY=1 to the first keep-alive is the first gap
+    # (the coordinator's epochs run before readiness, their sends held).
+    beats = ([ready] if ready is not None else []) + keep
+    if early:
+        print(f"{early} keep-alives before READY=1 (IMPL-12 sends none before readiness)")
     for line in open(phases):
         name, a, b = line.split()
         a, b = int(a), int(b)
         # Every closed gap that overlaps the phase: the script waits for a
         # keep-alive after each phase's end, so the last one is closed too.
-        gaps = [y - x for x, y in zip(keep, keep[1:]) if y > a and x < b]
+        gaps = [y - x for x, y in zip(beats, beats[1:]) if y > a and x < b]
         if not keep or keep[-1] <= b:
             invalid.append(f"{name}: no keep-alive after its end")
         g = max(gaps, default=None)
@@ -188,14 +213,22 @@ def report(notify, phases, start_ns):
             continue
         worst = max(worst, g)
         print(f"{name}: {(b - a) / 1e9:.0f} s, {len(gaps)} gaps, longest {ms(g)} (L at most that)")
-    whole = max((y - x for x, y in zip(keep, keep[1:])), default=0)
+    whole = max((y - x for x, y in zip(beats, beats[1:])), default=0)
     worst = max(worst, whole)
-    print(f"whole run: longest gap {ms(whole)}")
+    print(f"whole run: longest gap from READY=1 {ms(whole)}")
+    # A proven failure wins over an incomplete run.
+    # A late start is proven only by READY=1's kernel timestamp.
+    if early or (ready is not None and ready_timed and ready - start_ns > 90e9):
+        if invalid:
+            print("also incomplete: " + "; ".join(invalid))
+        print(f"FAIL: {early} keep-alives before READY=1, start {ms(ready - start_ns) if ready is not None else 'never'} (at most 90 s)")
+        sys.exit(1)
     if invalid:
         print("INVALID: " + "; ".join(invalid))
         sys.exit(2)
-    verdict = "PASS" if keep and worst <= 10e9 else "FAIL"
-    print(f"L bound over every phase: {ms(worst)} ({verdict}: at most 10 s)")
+    started = ready - start_ns <= 90e9
+    verdict = "PASS" if keep and worst <= 10e9 and started and not early else "FAIL"
+    print(f"L bound over every phase from READY=1: {ms(worst)}; start {ms(ready - start_ns)} ({verdict}: L at most 10 s, start at most 90 s)")
     sys.exit(0 if verdict == "PASS" else 1)
 
 if __name__ == "__main__":
@@ -339,6 +372,14 @@ NOTIFY_SOCKET=$dir/notify.sock WATCHDOG_USEC=1000000 \
 pid=$!
 until grep -q 'READY=1' "$dir/notify.log" 2>/dev/null; do
   kill -0 "$pid" 2>/dev/null || { tail -n 30 "$dir/daemon.log"; exit 1; }
+  # The packaged TimeoutStartSec: a daemon not ready 90 s after the launch
+  # fails (a READY=1 recorded meanwhile is judged by its timestamp).
+  if [ $(($(now) - start)) -gt 90000000000 ]; then
+    grep -q 'READY=1' "$dir/notify.log" 2>/dev/null && break
+    echo "FAIL: not ready within 90 s of the launch" >&2
+    tail -n 30 "$dir/daemon.log"
+    exit 1
+  fi
   kill -0 "$helper" 2>/dev/null || { echo "the recorder ended" >&2; exit 1; }
   sleep 0.2
 done
