@@ -241,7 +241,11 @@ fn the_status_and_the_findings_name_what_is_matched_and_why_not() {
     );
     assert_eq!(
         (s.unmatched, s.seen, s.conflicting.as_slice()),
-        (Some("identity_conflict"), None, &["enp1s0".to_owned()][..])
+        (
+            Some(crate::doc::Code::IdentityConflict.as_str()),
+            None,
+            &["enp1s0".to_owned()][..]
+        )
     );
     let (name, s) = crate::status::IdentityStatus::of(&i, Block::Uplink(lte), false);
     assert_eq!(

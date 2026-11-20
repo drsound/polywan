@@ -687,7 +687,7 @@ fn as92_runtime_findings_appear_and_end_in_turn() -> Result<()> {
         .collect();
     assert_eq!(
         reasons,
-        ["foreign_route_in_range", "foreign_rule_in_range"]
+        [Code::ForeignRouteInRange.as_str(), Code::ForeignRuleInRange.as_str()]
             .map(str::to_owned)
             .into(),
         "{:#}",
@@ -699,7 +699,7 @@ fn as92_runtime_findings_appear_and_end_in_turn() -> Result<()> {
     assert_eq!(s["status"]["state"], "degraded", "{:#}", s["status"]);
     assert_eq!(
         s["status"]["reasons"],
-        serde_json::json!(["foreign_route_in_range"]),
+        serde_json::json!([Code::ForeignRouteInRange.as_str()]),
         "the other's reason left"
     );
     let s = ends(&t, &f, Code::ForeignRouteInRange, "ipv4 table 1050", || {
@@ -733,7 +733,7 @@ fn as92_runtime_findings_appear_and_end_in_turn() -> Result<()> {
     let op = f
         .events_json(failed_from)?
         .into_iter()
-        .find(|e| e["type"] == "apply_failed")
+        .find(|e| e["type"] == Code::ApplyFailed.as_str())
         .context("the apply_failed event")?;
     assert!(
         op["code"] == Code::ApplyFailed.as_str()
@@ -1142,7 +1142,7 @@ fn as92_startup_and_check_config_codes() -> Result<()> {
     // An occupied control socket path.
     std::fs::write(f.control_socket(), "")?;
     let out = f.run_refused(&[])?;
-    refused(&out, 78, "listener_failed")?;
+    refused(&out, 78, Code::ListenerFailed.as_str())?;
     expect_code_in_log(&polywan::output_text(&out), Code::ListenerFailed);
     std::fs::remove_file(f.control_socket())?;
 
@@ -1181,7 +1181,7 @@ fn as92_startup_and_check_config_codes() -> Result<()> {
         Code::NetworkdManagesForeign,
     );
     let out = f.run_refused(&[])?;
-    refused(&out, 1, "networkd_manages_foreign")?;
+    refused(&out, 1, Code::NetworkdManagesForeign.as_str())?;
     expect_code_in_log(&polywan::output_text(&out), Code::NetworkdManagesForeign);
     let _ = networkd.kill();
     let _ = networkd.wait();
@@ -1195,7 +1195,7 @@ fn as92_startup_and_check_config_codes() -> Result<()> {
         Code::PlatformUnsupported,
     );
     let out = f.run_refused(&[])?;
-    refused(&out, 1, "platform_unsupported")?;
+    refused(&out, 1, Code::PlatformUnsupported.as_str())?;
     expect_code_in_log(&polywan::output_text(&out), Code::PlatformUnsupported);
     Ok(())
 }
@@ -1720,7 +1720,7 @@ fn as94_reload_forget_and_cli_answers() -> Result<()> {
     assert_eq!(v["result"], "rejected");
     expect_code(&v, Code::ConfigInvalid);
     let out = ctl(&f, &["reload"])?;
-    refused(&out, 1, "config_invalid")?;
+    refused(&out, 1, Code::ConfigInvalid.as_str())?;
     assert!(out.stdout.is_empty(), "{}", polywan::output_text(&out));
     // A stale digest, then the matching one.
     f.write_config(&config)?;
@@ -1773,15 +1773,16 @@ fn as94_reload_forget_and_cli_answers() -> Result<()> {
         "[[uplink]]\nname = \"a\"\ninterface = \"wana\"\nprioriy = 1\n[uplink.ipv4]\n",
     )?;
     let out = f.cli(&["check-config", "--offline", "--json", "--config", &path])?;
-    refused(&out, 1, "config_invalid")?;
+    refused(&out, 1, Code::ConfigInvalid.as_str())?;
     let v = printed(&out, "CheckAnswer")?;
     assert_eq!(v["result"], "rejected");
     assert!(
         v["findings"].as_array().is_some_and(|f| f
             .iter()
-            .any(|f| f["code"] == "config_invalid" && f["severity"] == "error")),
+            .any(|f| f["code"] == Code::ConfigInvalid.as_str() && f["severity"] == "error")),
         "{v}"
     );
+    expect_code(&v, Code::ConfigInvalid);
     refused(&f.cli(&["check-config", "--offline", "--config", &path])?, 1, "invalid")?;
     Ok(())
 }
@@ -2224,7 +2225,7 @@ fn as101_unprivileged_stopped_and_invalid_configurations() -> Result<()> {
         report_section(&report, "Configuration").contains("not valid TOML (line 1, column"),
         "{report}"
     );
-    assert!(report_section(&report, "Configuration check").contains("config_invalid"));
+    expect_code_in_log(report_section(&report, "Configuration check"), Code::ConfigInvalid);
 
     // Line numbers after a multiline string: check-config's line holds
     // the key in the configuration section.

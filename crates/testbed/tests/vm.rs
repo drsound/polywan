@@ -2422,7 +2422,7 @@ fn vm_ipsec_without_xfrm_user_warns_with_pfkey() {
     // check-config; unloading `af_key` ends it at the next full
     // reconciliation (60 s) in both.
     let case = "vm_ipsec_without_xfrm_user_warns_with_pfkey";
-    let code = "offload_ipsec_unfollowed";
+    let code = ::polywan::doc::Code::OffloadIpsecUnfollowed.as_str();
     let warned = |m: &Machine| -> Result<(String, bool, bool)> {
         let s = guest_status(m)?;
         let out = m.sh("polywan check-config --json 2>/dev/null || true")?;
@@ -3104,7 +3104,7 @@ fn vm_as85_delayed_email_survives_a_restart_and_a_reboot() {
                     let e = &s["notifications"]["email"];
                     Ok((e["delayed"] == 0
                         && e["failing_since"].is_null()
-                        && findings_of(&s, "email_failing").is_empty())
+                        && findings_of(&s, ::polywan::doc::Code::EmailFailing.as_str()).is_empty())
                     .then_some(()))
                 },
             )
@@ -4073,9 +4073,10 @@ fn vm_network_manager_reports_a_captive_portal() {
                 })
             };
             let s = wait("portal_detected for a and b", &|s| {
-                let v = findings_of(s, "portal_detected");
+                let v = findings_of(s, ::polywan::doc::Code::PortalDetected.as_str());
                 v.contains(&"a".to_owned()) && v.contains(&"b".to_owned())
             })?;
+            ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::PortalDetected);
             ensure!(s["portal_login"].is_null(), "no window opened: {}", s["portal_login"]);
             eprintln!(
                 "{}: portal reported; {}",
@@ -4086,7 +4087,7 @@ fn vm_network_manager_reports_a_captive_portal() {
             );
             m.sh("printf 'NetworkManager is online' > /tmp/portal/check")?;
             wait("portal_detected cleared", &|s| {
-                findings_of(s, "portal_detected").is_empty()
+                findings_of(s, ::polywan::doc::Code::PortalDetected.as_str()).is_empty()
             })?;
             // The kill switch blocks NetworkManager's check.
             let config = testbed::polywan::config(
@@ -4102,11 +4103,12 @@ fn vm_network_manager_reports_a_captive_portal() {
                 config
             };
             m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
-            let s = wait("connectivity_check_blocked", &|s| {
-                !findings_of(s, "connectivity_check_blocked").is_empty()
+            let s = wait(::polywan::doc::Code::ConnectivityCheckBlocked.as_str(), &|s| {
+                !findings_of(s, ::polywan::doc::Code::ConnectivityCheckBlocked.as_str()).is_empty()
             })?;
+            ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::ConnectivityCheckBlocked);
             ensure!(
-                findings_of(&s, "portal_detected").is_empty(),
+                findings_of(&s, ::polywan::doc::Code::PortalDetected.as_str()).is_empty(),
                 "{}",
                 s["findings"]["entries"]
             );
@@ -4162,7 +4164,7 @@ fn vm_resolved_servers_of_a_router_line() {
             m.sleep(Duration::from_secs(12));
             let s = guest_status(m)?;
             ensure!(
-                findings_of(&s, "provider_resolver_unpinned").is_empty(),
+                findings_of(&s, ::polywan::doc::Code::ProviderResolverUnpinned.as_str()).is_empty(),
                 "the providers' servers are on their lines: {}",
                 s["findings"]["entries"]
             );
@@ -4180,16 +4182,17 @@ fn vm_resolved_servers_of_a_router_line() {
                 Duration::from_secs(1),
                 || {
                     let s = guest_status(m)?;
-                    Ok(findings_of(&s, "provider_resolver_unpinned")
+                    Ok(findings_of(&s, ::polywan::doc::Code::ProviderResolverUnpinned.as_str())
                         .contains(&"a".to_owned())
                         .then_some(s))
                 },
             )?;
+            ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::ProviderResolverUnpinned);
             let detail = s["findings"]["entries"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|f| f["code"] == "provider_resolver_unpinned")
+                .find(|f| f["code"] == ::polywan::doc::Code::ProviderResolverUnpinned.as_str())
                 .and_then(|f| f["detail"].as_str())
                 .unwrap_or_default()
                 .to_owned();
@@ -4204,7 +4207,9 @@ fn vm_resolved_servers_of_a_router_line() {
                 Duration::from_secs(1),
                 || {
                     let s = guest_status(m)?;
-                    Ok(findings_of(&s, "provider_resolver_unpinned").is_empty().then_some(()))
+                    Ok(findings_of(&s, ::polywan::doc::Code::ProviderResolverUnpinned.as_str())
+                        .is_empty()
+                        .then_some(()))
                 },
             )?;
             Ok(())
@@ -4690,8 +4695,10 @@ fn vm_permanent_mac_uplink_plugged_cloned_and_replaced() {
             ensure!(m.plug(&slots[1], &clone)? == n2, "the clone's name in {}", slots[1]);
             let s = status_where(m, "a in an identity conflict", Duration::from_secs(10), |s| {
                 let a = uplink_entry(s, "a");
-                a["unmatched"] == "identity_conflict" && not_ready_with(s, "a", "identity_conflict")
+                a["unmatched"] == ::polywan::doc::Code::IdentityConflict.as_str()
+                    && not_ready_with(s, "a", ::polywan::doc::Code::IdentityConflict.as_str())
             })?;
+            ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::IdentityConflict);
             let a = uplink_entry(&s, "a");
             let mut conflicting: Vec<String> = a["conflicting"]
                 .as_array()
@@ -4703,7 +4710,7 @@ fn vm_permanent_mac_uplink_plugged_cloned_and_replaced() {
             let mut both = vec![n1.clone(), n2.clone()];
             both.sort();
             ensure!(conflicting == both, "{a}");
-            let found = findings_full(&s, "identity_conflict");
+            let found = findings_full(&s, ::polywan::doc::Code::IdentityConflict.as_str());
             ensure!(
                 found
                     .iter()
@@ -4741,13 +4748,14 @@ fn vm_permanent_mac_uplink_plugged_cloned_and_replaced() {
                     &format!("the replacement hinted {when}"),
                     Duration::from_secs(30),
                     |s| {
-                        findings_full(s, "identity_hint_replaced_device")
+                        findings_full(s, ::polywan::doc::Code::IdentityHintReplacedDevice.as_str())
                             .iter()
                             .any(|(o, summary, detail)| {
                                 o == "a" && summary.contains(&n2) && detail.contains(&other.mac_lower())
                             })
                     },
                 )?;
+                ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::IdentityHintReplacedDevice);
                 let a = uplink_entry(&s, "a");
                 ensure!(
                     a["unmatched"] == "no_device" && none_ready(&s, "a"),
@@ -4806,10 +4814,10 @@ fn vm_identity_hints_and_one_device_named_twice() {
             let conflict = |s: &serde_json::Value, device: &str| {
                 ["a", "c"].iter().all(|u| {
                     let e = uplink_entry(s, u);
-                    e["unmatched"] == "identity_conflict"
+                    e["unmatched"] == CONFLICT.as_str()
                         && e["conflicting"] == serde_json::json!([device])
                         && none_ready(s, u)
-                }) && findings_full(s, "identity_conflict")
+                }) && findings_full(s, CONFLICT.as_str())
                     .iter()
                     .filter(|(o, summary, _)| {
                         (o == "a" || o == "c")
@@ -4830,26 +4838,28 @@ fn vm_identity_hints_and_one_device_named_twice() {
             // At startup the paths' first reason is the conflict; later the
             // `reason` of a path that stays not ready follows the current
             // cause (owner's decision 33).
-            status_where(
+            let s = status_where(
                 m,
                 "a and c in conflict over wana at startup",
                 Duration::from_secs(30),
                 |s| {
                     conflict(s, "wana")
-                        && not_ready_with(s, "a", "identity_conflict")
-                        && not_ready_with(s, "c", "identity_conflict")
+                        && not_ready_with(s, "a", CONFLICT.as_str())
+                        && not_ready_with(s, "c", CONFLICT.as_str())
                 },
             )?;
+            ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::IdentityConflict);
             balancing(m, &["wanb"], "with wana named twice")?;
             let out = m.sh("polywan check-config --json; true")?;
             let answer: serde_json::Value =
                 serde_json::from_str(out.trim()).with_context(|| format!("check-config: {out}"))?;
             ensure!(answer["result"] == "accepted", "check-config accepts it: {answer}");
-            let named = findings_of(&answer, "identity_conflict");
+            let named = findings_of(&answer, CONFLICT.as_str());
             ensure!(
                 named.contains(&"a".to_owned()) && named.contains(&"c".to_owned()),
                 "online check-config reports both: {answer}"
             );
+            ::polywan::doc::testing::expect_code(&answer, ::polywan::doc::Code::IdentityConflict);
             // The same conflict by a rename at runtime.
             m.op::<_, ()>(
                 "installed.configure",
@@ -4862,16 +4872,17 @@ fn vm_identity_hints_and_one_device_named_twice() {
                 uplink_entry(s, "c")["device"]["name"] == "wana" && uplink_entry(s, "a")["unmatched"] == "no_device"
             })?;
             m.sh("ip link set wana down && ip link set wana name wanz && ip link set wanz up")?;
-            status_where(
+            let s = status_where(
                 m,
                 "a and c in conflict over wanz after the rename",
                 Duration::from_secs(10),
                 // a, without a device until then, now shows the conflict.
-                |s| conflict(s, "wanz") && not_ready_with(s, "a", "identity_conflict"),
+                |s| conflict(s, "wanz") && not_ready_with(s, "a", CONFLICT.as_str()),
             )?;
+            ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::IdentityConflict);
             m.sh("ip link set wanz down && ip link set wanz name wana && ip link set wana up")?;
             status_where(m, "c matches wana again", Duration::from_secs(10), |s| {
-                uplink_entry(s, "c")["device"]["name"] == "wana" && findings_full(s, "identity_conflict").is_empty()
+                uplink_entry(s, "c")["device"]["name"] == "wana" && findings_full(s, CONFLICT.as_str()).is_empty()
             })?;
             // A bond that inherits wana's address.
             let config = testbed::polywan::config(
@@ -4887,6 +4898,8 @@ fn vm_identity_hints_and_one_device_named_twice() {
                 uplink_entry(s, "a")["device"]["name"] == "wana"
             })?;
             const PORT: ::polywan::doc::Code = ::polywan::doc::Code::InterfaceIsPort;
+            const CONFLICT: ::polywan::doc::Code = ::polywan::doc::Code::IdentityConflict;
+            const INHERITED: ::polywan::doc::Code = ::polywan::doc::Code::IdentityHintInheritedAddress;
             // On debian13-server a new bond kept an address of its own after
             // the enslaving (measured; systemd-udev's MACAddressPolicy is the
             // likely cause, not verified): the adapter's address is set on
@@ -4909,7 +4922,7 @@ fn vm_identity_hints_and_one_device_named_twice() {
             })?;
             ::polywan::doc::testing::expect_code(&s, PORT);
             ensure!(
-                findings_full(&s, "identity_hint_inherited_address").is_empty(),
+                findings_full(&s, INHERITED.as_str()).is_empty(),
                 "a matched port is no hint: {s}"
             );
             let a = uplink_entry(&s, "a");
@@ -4945,19 +4958,18 @@ fn vm_identity_hints_and_one_device_named_twice() {
                 "ip link add br9 address {spare} type bridge && ip link set br9 up"
             ))?;
             let s = status_where(m, "br9 hinted", Duration::from_secs(10), |s| {
-                findings_full(s, "identity_hint_inherited_address")
-                    .iter()
-                    .any(|(o, summary, detail)| {
-                        o == "br9" && summary.contains(&spare) && detail.contains("interface = \"br9\"")
-                    })
+                findings_full(s, INHERITED.as_str()).iter().any(|(o, summary, detail)| {
+                    o == "br9" && summary.contains(&spare) && detail.contains("interface = \"br9\"")
+                })
             })?;
+            ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::IdentityHintInheritedAddress);
             ensure!(
                 uplink_entry(&s, "a")["unmatched"] == "no_device",
                 "the bridge is never matched: {s}"
             );
             m.sh("ip link del br9")?;
             status_where(m, "the hint cleared", Duration::from_secs(10), |s| {
-                findings_full(s, "identity_hint_inherited_address").is_empty()
+                findings_full(s, INHERITED.as_str()).is_empty()
             })?;
             Ok(())
         },
@@ -5257,15 +5269,19 @@ fn vm_network_manager_clat_on_an_ipv6_only_line() {
                 )?;
                 let what = format!("kill switch {kill_switch}, {families:?}: {start:?}");
                 let s = status_where(m, &what, Duration::from_secs(60), |s| {
-                    let clat = findings_full(s, "clat_unsupported");
+                    let clat = findings_full(s, ::polywan::doc::Code::ClatUnsupported.as_str());
                     let shown = if start.is_empty() {
                         clat.is_empty()
                     } else {
                         clat.iter().any(|(o, _, d)| o == "a/ipv4" && d.starts_with(start))
                     };
-                    shown && !findings_of(s, "family_not_enabled").contains(&"a".to_owned())
+                    shown && !findings_of(s, ::polywan::doc::Code::FamilyNotEnabled.as_str()).contains(&"a".to_owned())
                 })?;
-                eprintln!("{}: {what}: {:?}", m.name(), findings_full(&s, "clat_unsupported"));
+                eprintln!(
+                    "{}: {what}: {:?}",
+                    m.name(),
+                    findings_full(&s, ::polywan::doc::Code::ClatUnsupported.as_str())
+                );
                 Ok(())
             };
             let other = "IPv4 traffic uses b while a offers IPv4 only through translation. Why:";
@@ -5629,11 +5645,12 @@ fn as89_registered_services_under_the_packaged_unit() {
                     s["groups"]
                 );
             }
-            let mismatched: Vec<String> = findings_with(&s, "handshake_mismatch")
+            let mismatched: Vec<String> = findings_with(&s, ::polywan::doc::Code::HandshakeMismatch.as_str())
                 .iter()
                 .filter_map(|f| f["object"]["name"].as_str().map(str::to_owned))
                 .collect();
             ensure!(mismatched.len() == 4, "handshake_mismatch: {mismatched:?}");
+            ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::HandshakeMismatch);
             ensure!(s["status"]["state"] == "degraded", "{}", s["status"]["reasons"]);
             let generated = m.sh("cat /run/systemd/generator/pwt-a.service.d/polywan-attach.conf")?;
             ensure!(
@@ -5675,11 +5692,12 @@ fn as89_registered_services_under_the_packaged_unit() {
             let check: serde_json::Value = serde_json::from_slice(&out.stdout)
                 .with_context(|| String::from_utf8_lossy(&out.stderr).into_owned())?;
             ensure!(
-                findings_with(&check, "unit_alias")
+                findings_with(&check, ::polywan::doc::Code::UnitAlias.as_str())
                     .iter()
                     .any(|f| f["object"]["name"] == "system/pwt-al.service"),
                 "check-config: {check}"
             );
+            ::polywan::doc::testing::expect_code(&check, ::polywan::doc::Code::UnitAlias);
 
             // A reload registering pwt-new, making pwt-u terminal and
             // deregistering pwt-sh: confirmed, the drop-ins follow.
@@ -5713,11 +5731,7 @@ fn as89_registered_services_under_the_packaged_unit() {
             write_guest_config(m, &(good.clone() + "\n[[policy]]\nname = \"broken\"\n"))?;
             m.sh("systemctl daemon-reload")?;
             let s = wait_service(m, "pwt-a.service", "handshake", "missing")?;
-            ensure!(
-                !findings_with(&s, "handshake_mismatch").is_empty(),
-                "{}",
-                s["findings"]["entries"]
-            );
+            ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::HandshakeMismatch);
             let kmsg = m.sh("dmesg | grep polywan-generator || true")?;
             ensure!(!kmsg.trim().is_empty(), "no generator line in the kernel log");
             eprintln!(
@@ -5765,11 +5779,12 @@ fn as89_registered_services_under_the_packaged_unit() {
                 || {
                     let out = m.ssh("polywan check-config --json")?;
                     let check: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-                    Ok(findings_with(&check, "unknown_service")
+                    Ok(findings_with(&check, ::polywan::doc::Code::UnknownService.as_str())
                         .into_iter()
                         .find(|f| f["object"]["name"] == "system/pwt-al.service"))
                 },
             )?;
+            ::polywan::doc::testing::expect_code(&unknown, ::polywan::doc::Code::UnknownService);
             ensure!(
                 unknown.to_string().contains("Alias="),
                 "unknown_service without the Alias= explanation: {unknown}"
@@ -5830,8 +5845,9 @@ fn as89_registered_services_under_the_packaged_unit() {
                     m,
                     &format!("groups unavailable without {what}"),
                     Duration::from_secs(30),
-                    |s| !findings_with(s, "groups_unavailable").is_empty(),
+                    |s| !findings_with(s, ::polywan::doc::Code::GroupsUnavailable.as_str()).is_empty(),
                 )?;
+                ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::GroupsUnavailable);
                 ensure!(
                     s["status"]["state"] == "degraded",
                     "without {what}: {}",
@@ -6072,18 +6088,15 @@ fn as89_cold_boots_with_the_bus_late_and_without_a_bus() {
                 m.name(),
                 active_since(m, "pwt-r.service")?
             );
-            ensure!(
-                !findings_with(&s, "service_kept_from_starting").is_empty(),
-                "{}",
-                s["findings"]["entries"]
-            );
-            let conflict = findings_with(&s, "group_conflict");
+            ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::ServiceKeptFromStarting);
+            let conflict = findings_with(&s, ::polywan::doc::Code::GroupConflict.as_str());
             ensure!(
                 conflict
                     .iter()
                     .any(|f| f.to_string().contains("pwt-two.service") && f.to_string().contains("pwt-two-al.service")),
                 "group_conflict naming both: {conflict:?}"
             );
+            ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::GroupConflict);
             let two_journal = unit_journal(m, "pwt-two.service")?;
             ensure!(
                 two_journal.contains("starts without its group"),
@@ -6130,16 +6143,17 @@ fn as89_cold_boots_with_the_bus_late_and_without_a_bus() {
             write_guest_config(m, &base)?;
             m.sh("systemctl reset-failed polywan; systemctl restart polywan")?;
             let s = wait_status(m, "groups unavailable without a bus", Duration::from_secs(30), |s| {
-                !findings_with(s, "groups_unavailable").is_empty()
+                !findings_with(s, ::polywan::doc::Code::GroupsUnavailable.as_str()).is_empty()
             })?;
             ensure!(s["status"]["state"] == "degraded", "{}", s["status"]["reasons"]);
             ensure!(
-                findings_with(&s, "groups_unavailable")
+                findings_with(&s, ::polywan::doc::Code::GroupsUnavailable.as_str())
                     .iter()
                     .any(|f| f.to_string().contains("D-Bus")),
                 "the remedy: {}",
                 s["findings"]["entries"]
             );
+            ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::GroupsUnavailable);
             m.sh("systemctl restart pwt-a.service pwt-real.service")?;
             for u in ["pwt-a.service", "pwt-al.service"] {
                 wait_service(m, u, "attachment", "unattached")?;
@@ -6280,8 +6294,11 @@ fn as88_full_control_group_ids_on_the_32_bit_kernel() {
                 ours == vec![pin.clone()],
                 "the slice's pins after the restart: {ours:?}"
             );
+            // The attachment's field bears the code's name.
             ensure!(
-                group_entry(&s, "unit:pwt.slice")["attached"]["entries"][0]["coverage_unknown"] == false,
+                group_entry(&s, "unit:pwt.slice")["attached"]["entries"][0]
+                    [::polywan::doc::Code::CoverageUnknown.as_str()]
+                    == false,
                 "{}",
                 group_entry(&s, "unit:pwt.slice")
             );
@@ -6838,10 +6855,11 @@ fn as91_applications_and_following_on_desktops() {
                             n["scope"]
                                 .as_str()
                                 .is_some_and(|x| x.contains("/snap.firefox.firefox-"))
-                                && n["reason"] == "group_conflict"
+                                && n["reason"] == ::polywan::doc::Code::GroupConflict.as_str()
                         })
-                        && has_code(s, "launch_not_followed")
+                        && has_code(s, ::polywan::doc::Code::LaunchNotFollowed.as_str())
                 })?;
+                ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::LaunchNotFollowed);
                 let moved = attached_to(&s, key)
                     .into_iter()
                     .find(|x| x.contains("/snap.firefox.firefox-"));
@@ -6991,8 +7009,9 @@ fn as91_applications_and_following_on_desktops() {
                                     .as_str()
                                     .is_some_and(|x| x.contains("/app-org.chromium.Chromium-"))
                             })
-                            && has_code(s, "unmatched_scope")
+                            && has_code(s, ::polywan::doc::Code::UnmatchedScope.as_str())
                     })?;
+                    ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::UnmatchedScope);
                     ensure!(
                         !attached_to(&s, "launcher:work")
                             .iter()

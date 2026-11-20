@@ -774,7 +774,7 @@ fn as98_the_configuration_file_changed_but_not_applied() -> Result<()> {
     let edited = Instant::now();
     f.wait_status(
         &t,
-        "config_not_reloaded",
+        Code::ConfigNotReloaded.as_str(),
         Duration::from_secs(80),
         has(Code::ConfigNotReloaded),
     )?;
@@ -791,7 +791,7 @@ fn as98_the_configuration_file_changed_but_not_applied() -> Result<()> {
     std::fs::write(&f.config, format!("{running}[routing]\nprioriy = 1\n"))?;
     f.wait_status(
         &t,
-        "config_file_invalid",
+        Code::ConfigFileInvalid.as_str(),
         Duration::from_secs(15),
         has(Code::ConfigFileInvalid),
     )?;
@@ -840,10 +840,7 @@ fn as98_no_line_with_a_priority() -> Result<()> {
             "{extra:?}: no_default_lines in the status"
         );
         let out = f.cli_config(&["check-config"])?;
-        assert!(
-            polywan::output_text(&out).contains("no_default_lines"),
-            "{extra:?}: check-config"
-        );
+        ::polywan::doc::testing::expect_code_in_log(&polywan::output_text(&out), Code::NoDefaultLines);
         all_through(&t, Node::Client, fam, None, "no default line")?;
         f.stop()?;
         polywan::succeeded(f.cli_config(&["cleanup"])?)?;
@@ -883,7 +880,8 @@ fn as98_a_rule_without_priority_added_while_running() -> Result<()> {
         let named = format!("priority {priority}");
         f.wait_status(&t, "the foreign rule reported", Duration::from_secs(5), |s| {
             s["findings"]["entries"].as_array().into_iter().flatten().any(|x| {
-                x["code"] == "foreign_rule_before_range" && x["summary"].as_str().is_some_and(|d| d.contains(&named))
+                x["code"] == Code::ForeignRuleBeforeRange.as_str()
+                    && x["summary"].as_str().is_some_and(|d| d.contains(&named))
             })
         })
         .with_context(|| {
@@ -894,6 +892,7 @@ fn as98_a_rule_without_priority_added_while_running() -> Result<()> {
                     .unwrap_or_default()
             )
         })?;
+        ::polywan::doc::testing::expect_code(&f.status()?, Code::ForeignRuleBeforeRange);
         f.stop()?;
         f.start(&t)?;
         f.wait_installed(&t)
@@ -901,9 +900,10 @@ fn as98_a_rule_without_priority_added_while_running() -> Result<()> {
         assert!(
             f.log()
                 .lines()
-                .any(|l| l.contains("foreign_rule_before_range") && l.contains(&named)),
+                .any(|l| l.contains(Code::ForeignRuleBeforeRange.as_str()) && l.contains(&named)),
             "the warning at the start: {rule}"
         );
+        ::polywan::doc::testing::expect_code_in_log(&f.log(), Code::ForeignRuleBeforeRange);
         f.stop()?;
         t.router().ip("rule del table 4242")?;
         polywan::succeeded(f.cli_config(&["cleanup"])?)?;

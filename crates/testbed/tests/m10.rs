@@ -1073,7 +1073,8 @@ fn as85_state_file_unwritable_then_unreadable() -> Result<()> {
     assert!(made, "could not put a directory in the email state's place");
     succeeded(f.drain("a", true, false)?)?;
     f.wait_status(&t, "the state not persisted", Duration::from_secs(3), |s| {
-        s["notifications"]["email"]["state_persisted"] == false && has_finding(s, "email_state_not_persisted")
+        s["notifications"]["email"]["state_persisted"] == false
+            && has_finding(s, ::polywan::doc::Code::EmailStateNotPersisted.as_str())
     })
     .with_context(|| {
         format!(
@@ -1082,6 +1083,7 @@ fn as85_state_file_unwritable_then_unreadable() -> Result<()> {
             excerpt(&f)
         )
     })?;
+    ::polywan::doc::testing::expect_code(&f.status()?, ::polywan::doc::Code::EmailStateNotPersisted);
     wait_members(&t, Family::V4, &["wanb"], Duration::from_secs(10))?;
     wait_accepted(&t, &stub, mark, "the drain's email", Duration::from_secs(10), |c| {
         body(c).contains(" uplink_drained a")
@@ -1089,7 +1091,8 @@ fn as85_state_file_unwritable_then_unreadable() -> Result<()> {
     .with_context(|| evidence(&stub, &f))?;
     std::fs::remove_dir(&file)?;
     f.wait_status(&t, "the state persisted again", Duration::from_secs(8), |s| {
-        s["notifications"]["email"]["state_persisted"] == true && !has_finding(s, "email_state_not_persisted")
+        s["notifications"]["email"]["state_persisted"] == true
+            && !has_finding(s, ::polywan::doc::Code::EmailStateNotPersisted.as_str())
     })
     .with_context(|| {
         format!(
@@ -1107,7 +1110,7 @@ fn as85_state_file_unwritable_then_unreadable() -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     f.wait_status(&t, "the state unreadable", Duration::from_secs(5), |s| {
-        has_finding(s, "email_state_unreadable")
+        has_finding(s, ::polywan::doc::Code::EmailStateUnreadable.as_str())
     })
     .with_context(|| {
         format!(
@@ -1116,7 +1119,8 @@ fn as85_state_file_unwritable_then_unreadable() -> Result<()> {
             excerpt(&f)
         )
     })?;
-    assert!(f.log().contains("email_state_unreadable"), "{}", f.log());
+    ::polywan::doc::testing::expect_code(&f.status()?, ::polywan::doc::Code::EmailStateUnreadable);
+    ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::EmailStateUnreadable);
     // A is still drained: the undrain's email goes out.
     wait_members(&t, Family::V4, &["wanb"], Duration::from_secs(10))?;
     succeeded(f.drain("a", false, false)?)?;

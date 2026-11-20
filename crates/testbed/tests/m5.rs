@@ -451,7 +451,7 @@ fn as57_overlay_types_at_startup_and_reload() -> Result<()> {
     write("[Interface]\nMTU = 1380\n")?;
     let text = polywan::output_text(&both.cli_config(&["check-config"])?);
     let _ = std::fs::remove_file(&file);
-    assert!(!text.contains("overlay_mtu_missing"), "{text}");
+    assert!(!text.contains(Code::OverlayMtuMissing.as_str()), "{text}");
     Ok(())
 }
 
@@ -1331,7 +1331,7 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
         detail_of(s, Code::LocalNetworkNotCovered, "a").contains("is inside wg0's routes")
             || blocked(s)
                 .iter()
-                .any(|b| b["address"] == "10.71.0.200" && b["report"] == "local_network_not_covered")
+                .any(|b| b["address"] == "10.71.0.200" && b["report"] == Code::LocalNetworkNotCovered.as_str())
     })
     .with_context(|| {
         let s = f.status().unwrap_or_default();
@@ -1357,11 +1357,12 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
     // A failed elements transaction is reported and retried.
     std::fs::write(&faults, "match:apply the nftables elements")?;
     t.router().ip("route add 10.72.0.0/24 dev wana")?;
-    f.wait_status(&t, "apply_failed", Duration::from_secs(10), |s| {
+    f.wait_status(&t, Code::ApplyFailed.as_str(), Duration::from_secs(10), |s| {
         s["status"]["reasons"]
             .as_array()
-            .is_some_and(|r| r.iter().any(|x| x == "apply_failed"))
+            .is_some_and(|r| r.iter().any(|x| x == Code::ApplyFailed.as_str()))
     })?;
+    expect_code(&f.status()?, Code::ApplyFailed);
     std::fs::write(&faults, "")?;
     f.wait_status(&t, "retried", Duration::from_secs(30), |s| {
         lists(
@@ -1370,17 +1371,18 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
             None,
         ) && !s["status"]["reasons"]
             .as_array()
-            .is_some_and(|r| r.iter().any(|x| x == "apply_failed"))
+            .is_some_and(|r| r.iter().any(|x| x == Code::ApplyFailed.as_str()))
     })?;
     // The key off: the private host is blocked, and said so.
     f.write_config(&config(false))?;
     let out = f.reload_cli()?;
     assert!(out.status.success(), "{}", polywan::output_text(&out));
     assert_eq!(router_tcp(&t, "10.71.0.1:8080")?, Outcome::Refused);
-    f.wait_status(&t, "local_network_blocked", Duration::from_secs(25), |s| {
+    f.wait_status(&t, Code::LocalNetworkBlocked.as_str(), Duration::from_secs(25), |s| {
         has(s, Code::LocalNetworkBlocked, "a")
     })?;
     let s = f.status()?;
+    expect_code(&s, Code::LocalNetworkBlocked);
     assert!(
         detail_of(&s, Code::LocalNetworkBlocked, "a")
             .starts_with("To reach devices on a's local network (10.71.0.0/25) while the kill switch is on"),
@@ -2128,7 +2130,7 @@ fn as69_tailscaled_not_connected_is_shown_with_its_state() -> Result<()> {
     f.wait_installed(&t)?;
     let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
     let _up = t.tailscale_up_child(&ts, &hs, "router", &[], 120)?;
-    f.wait_status(&t, "tailscale_not_connected", Duration::from_secs(90), |s| {
+    f.wait_status(&t, Code::TailscaleNotConnected.as_str(), Duration::from_secs(90), |s| {
         has(s, Code::TailscaleNotConnected, "tailscale0")
     })?;
     let s = f.status()?;
@@ -2203,7 +2205,7 @@ fn as69_external_mode_reports_missing_stages_and_differing_transports() -> Resul
         finding(s, Code::ExternalRulesetMismatch).is_none()
             && !s["status"]["reasons"]
                 .as_array()
-                .is_some_and(|r| r.iter().any(|x| x == "external_ruleset_missing"))
+                .is_some_and(|r| r.iter().any(|x| x == Code::ExternalRulesetMissing.as_str()))
     })?;
     // Without the final stage.
     t.router().sh("nft delete chain inet polywan ks_final")?;
@@ -3059,7 +3061,7 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
         s["status"]["state"] == "degraded"
             && s["status"]["reasons"]
                 .as_array()
-                .is_some_and(|r| r.iter().any(|x| x == "foreign_rule_after_guard"))
+                .is_some_and(|r| r.iter().any(|x| x == Code::ForeignRuleAfterGuard.as_str()))
             && has(s, Code::ForeignRuleAfterGuard, "ipv4 priority 31900")
             && has(s, Code::WireguardMarkInField, "wg2")
     })?;
@@ -3144,13 +3146,15 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
     let s = f.status()?;
     let reasons = s["status"]["reasons"].to_string();
     assert!(
-        reasons.contains("foreign_rule_in_range") && reasons.contains("foreign_route_in_range"),
+        reasons.contains(Code::ForeignRuleInRange.as_str()) && reasons.contains(Code::ForeignRouteInRange.as_str()),
         "{reasons}"
     );
+    expect_code(&s, Code::ForeignRuleInRange);
+    expect_code(&s, Code::ForeignRouteInRange);
     assert!(
         f.events()?
             .iter()
-            .any(|(_, kind, line)| kind == "detection_changed" && line.contains("foreign_rule_in_range")),
+            .any(|(_, kind, line)| kind == "detection_changed" && line.contains(Code::ForeignRuleInRange.as_str())),
         "detection_changed"
     );
     // Never changed by PolyWAN.
@@ -3172,7 +3176,7 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
     f.wait_status(&t, "cleared", Duration::from_secs(2), |s| {
         !codes(s)
             .iter()
-            .any(|c| c.starts_with("foreign_rule") || c == "foreign_route_in_range")
+            .any(|c| c.starts_with("foreign_rule") || c == Code::ForeignRouteInRange.as_str())
             && !s["status"]["reasons"].to_string().contains("foreign_r")
     })?;
     let _ = marked.kill();
@@ -3699,8 +3703,9 @@ fn as69_a_wireguard_overlay_without_mtu_beside_a_tailscale_exit_node() -> Result
             overlay_named(s, "tailscale0")["derivation"] == "derived"
                 && overlay_named(s, &wg)["derivation"] == "derived"
         })?;
-        f.wait_log(&t, "overlay_mtu_missing", 1, Duration::from_secs(5))
+        f.wait_log(&t, Code::OverlayMtuMissing.as_str(), 1, Duration::from_secs(5))
             .with_context(|| format!("{start}: {}", f.log()))?;
+        expect_code_in_log(&f.log(), Code::OverlayMtuMissing);
         f.stop()?;
     }
     let text = polywan::output_text(&f.cli_config(&["check-config"])?);
@@ -4158,9 +4163,12 @@ fn as97_a_ppp_peer_is_an_on_link_prefix() -> Result<()> {
         )
     })?;
     assert_eq!(router_tcp(&t, "203.0.113.1:8080")?, Outcome::Refused);
-    f.wait_status(&t, "local_network_not_covered", Duration::from_secs(25), |s| {
-        has(s, Code::LocalNetworkNotCovered, "c")
-    })?;
+    f.wait_status(
+        &t,
+        Code::LocalNetworkNotCovered.as_str(),
+        Duration::from_secs(25),
+        |s| has(s, Code::LocalNetworkNotCovered, "c"),
+    )?;
     let s = f.status()?;
     assert!(
         blocked(&s).iter().all(|b| b["report"] != "undeclared_vpn"),

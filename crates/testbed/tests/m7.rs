@@ -682,8 +682,9 @@ fn as74_a_failed_retirement_suspends_until_a_full_reconciliation() -> Result<()>
     assert_eq!(s["offload"]["state"], "suspended", "{}", s["offload"]);
     assert_eq!(
         s["offload"]["reasons"]["entries"][0]["code"],
-        "offload_retirement_failed"
+        Code::OffloadRetirementFailed.as_str()
     );
+    ::polywan::doc::testing::expect_code(&s, Code::OffloadRetirementFailed);
     assert!(
         common::finding(&s, Code::OffloadRetirementFailed).is_some(),
         "{}",
@@ -1779,7 +1780,11 @@ fn as74_a_failed_retry_with_the_objects_suspends_as_the_retirement() -> Result<(
         1,
         Duration::from_secs(5),
     )?;
-    assert!(!f.log().contains("offload_install_failed"), "{}", log_tail(&f));
+    assert!(
+        !f.log().contains(Code::OffloadInstallFailed.as_str()),
+        "{}",
+        log_tail(&f)
+    );
     faults.disarm()?;
     t.wait_for("the table without the objects", Duration::from_secs(3), || {
         Ok(!flowtable_exists(&t)? && t.router().sh("nft list table inet polywan").is_ok())
@@ -1832,9 +1837,10 @@ fn as74_a_failing_removal_for_a_suspension_waits_for_its_backoff() -> Result<()>
         "{attempts} attempts in {elapsed:?}: {:?}",
         faults.steps()
     );
-    f.wait_status(&t, "offload_removal_failed", Duration::from_secs(3), |s| {
+    f.wait_status(&t, Code::OffloadRemovalFailed.as_str(), Duration::from_secs(3), |s| {
         common::finding(s, Code::OffloadRemovalFailed).is_some()
     })?;
+    ::polywan::doc::testing::expect_code(&f.status()?, Code::OffloadRemovalFailed);
     faults.disarm()?;
     t.wait_for("the objects removed", Duration::from_secs(10), || {
         Ok(!flowtable_exists(&t)?)
@@ -1923,7 +1929,7 @@ fn as74_a_change_of_the_objects_that_commits_and_fails_is_retried_by_a_replaceme
     resume("again")?;
     let log = f.log();
     assert!(
-        !log.contains("offload_retirement_failed") && !log.contains("offload_install_failed"),
+        !log.contains(Code::OffloadRetirementFailed.as_str()) && !log.contains(Code::OffloadInstallFailed.as_str()),
         "{}",
         log_tail(&f)
     );
@@ -1942,8 +1948,9 @@ fn as74_a_change_of_the_objects_that_commits_and_fails_is_retried_by_a_replaceme
         "tc qdisc add dev wana clsact && tc filter add dev wana egress protocol ip flower ct_state +trk+est action pass",
     )?;
     f.wait_status(&t, "held: suspended by the filter", Duration::from_secs(10), |s| {
-        s["offload"]["state"] == "suspended" && s["offload"].to_string().contains("offload_tc_mark_filter")
+        s["offload"]["state"] == "suspended" && s["offload"].to_string().contains(Code::OffloadTcMarkFilter.as_str())
     })?;
+    ::polywan::doc::testing::expect_code(&f.status()?, Code::OffloadTcMarkFilter);
     std::fs::remove_file(&hold)?;
     t.wait_for("the change committed and failed", Duration::from_secs(5), || {
         Ok(faults.steps().iter().any(|s| *s == format!("{change} failed after")))
@@ -2100,7 +2107,7 @@ fn as73_a_forking_nft_path_runs_both_phases_as_polywans() -> Result<()> {
     );
     let f = start(&t, &config)?;
     let forks = || -> Result<bool> { Ok(common::finding(&f.status()?, Code::NftPathForks).is_some()) };
-    t.wait_for("nft_path_forks", Duration::from_secs(15), forks)
+    t.wait_for(Code::NftPathForks.as_str(), Duration::from_secs(15), forks)
         .with_context(|| log_tail(&f))?;
     // Until the script was recognised its changes were another's (each
     // repaired by a replacement): only what follows counts.
@@ -2230,10 +2237,13 @@ fn as72_a_full_evidence_set_keeps_new_connections_on_the_slow_path() -> Result<(
             }) && s["offload"]["evidence"]["failed_updates"]
                 .as_u64()
                 .is_some_and(|n| n > 0)
-                && reasons.iter().any(|r| r["code"] == "offload_evidence_pressure")
+                && reasons
+                    .iter()
+                    .any(|r| r["code"] == Code::OffloadEvidencePressure.as_str())
         },
     )
     .with_context(|| format!("the last status: {:#}", last["offload"]))?;
+    ::polywan::doc::testing::expect_code(&last, Code::OffloadEvidencePressure);
     // A warning: offload stays active.
     assert_eq!(last["offload"]["state"], "active", "{:#}", last["offload"]);
     assert!(
@@ -3234,7 +3244,7 @@ fn as74_external_mode_leaves_offload_off_with_a_note() -> Result<()> {
     f.wait_status(&t, "the loaded table matches", Duration::from_secs(15), |s| {
         !s["status"]["reasons"].as_array().is_some_and(|r| {
             r.iter()
-                .any(|x| x == "external_ruleset_missing" || x == "external_ruleset_mismatch")
+                .any(|x| x == Code::ExternalRulesetMissing.as_str() || x == Code::ExternalRulesetMismatch.as_str())
         })
     })?;
     let summary = "flow offload is off in external firewall mode";
@@ -3440,11 +3450,11 @@ fn as74_a_table_refused_with_the_objects_is_applied_without_them() -> Result<()>
 
     // Every replacement refused: the table's failure, no suspension.
     let suspensions = f.log().matches(suspended).count();
-    let failures = f.log().matches("apply_failed").count();
+    let failures = f.log().matches(Code::ApplyFailed.as_str()).count();
     faults.arm_matching("apply the nftables table")?;
     t.router().sh("nft add chain inet polywan m7foreign")?;
     t.wait_for("the table's failure reported", Duration::from_secs(5), || {
-        Ok(f.log().matches("apply_failed").count() > failures)
+        Ok(f.log().matches(Code::ApplyFailed.as_str()).count() > failures)
     })?;
     // Arming starts a new list of steps. The backoff's retries go without
     // the objects while the table fails: one transaction each (Fable
@@ -4983,9 +4993,10 @@ fn as74_a_retirement_storm_suspends_until_a_quiet_minute() -> Result<()> {
         s["offload"]["state"] == "suspended"
             && s["offload"]["reasons"]["entries"]
                 .as_array()
-                .is_some_and(|r| r.iter().any(|x| x["code"] == "offload_retirement_storm"))
+                .is_some_and(|r| r.iter().any(|x| x["code"] == Code::OffloadRetirementStorm.as_str()))
     })
     .with_context(|| format!("{last:#}\n{}", log_tail(&f)))?;
+    ::polywan::doc::testing::expect_code(&last, Code::OffloadRetirementStorm);
     assert!(started.elapsed() < Duration::from_secs(30));
     assert!(!flowtable_exists(&t)?);
     // Changes while suspended keep it: 10 s more.
@@ -5032,11 +5043,12 @@ fn check_config_says_when_the_ruleset_cannot_be_listed() -> Result<()> {
     let text = polywan::output_text(&out);
     assert!(
         out.status.success()
-            && text.contains("offload_inspection_incomplete")
+            && text.contains(Code::OffloadInspectionIncomplete.as_str())
             && text.contains("PolyWAN cannot tell whether the nftables ruleset suits flow offload: cannot list it (")
             && text.contains("injected nft failure"),
         "{text}"
     );
+    ::polywan::doc::testing::expect_code_in_log(&text, Code::OffloadInspectionIncomplete);
     Ok(())
 }
 
@@ -5076,7 +5088,11 @@ fn as33_a_pppoe_line_identified_later_is_compared_at_once() -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     f.wait_settled(&t)?;
-    let foreign = |s: &serde_json::Value| s["status"]["reasons"].to_string().contains("foreign_flowtable");
+    let foreign = |s: &serde_json::Value| {
+        s["status"]["reasons"]
+            .to_string()
+            .contains(Code::ForeignFlowtable.as_str())
+    };
     r.nft("table inet m7ft {\n  flowtable f {\n    hook ingress priority 0; devices = { wanc };\n  }\n}\n")?;
     // The ruleset's change is inspected with nothing below the line that
     // was never identified.
@@ -5091,7 +5107,7 @@ fn as33_a_pppoe_line_identified_later_is_compared_at_once() -> Result<()> {
         // when another topology's pppd left it unidentified.
         let mut poked = std::time::Instant::now();
         let mut s = serde_json::Value::Null;
-        t.wait_for("foreign_flowtable", Duration::from_secs(30), || {
+        t.wait_for(Code::ForeignFlowtable.as_str(), Duration::from_secs(30), || {
             s = f.status()?;
             if poked.elapsed() > Duration::from_secs(3) {
                 let _ = r.sh("ip addr add 10.255.72.1/32 dev ppp0 && ip addr del 10.255.72.1/32 dev ppp0");
@@ -5100,6 +5116,7 @@ fn as33_a_pppoe_line_identified_later_is_compared_at_once() -> Result<()> {
             Ok(foreign(&s))
         })
         .with_context(|| format!("{:#}", s["uplinks"]))?;
+        ::polywan::doc::testing::expect_code(&s, Code::ForeignFlowtable);
         Ok(())
     })();
     r.sh("nft delete table inet m7ft")?;

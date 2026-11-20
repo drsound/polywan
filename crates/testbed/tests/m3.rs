@@ -919,9 +919,11 @@ fn api_socket_lifecycle() -> Result<()> {
     let text = polywan::output_text(&out);
     assert_eq!(out.status.code(), Some(78), "{text}");
     assert!(
-        text.contains("listener_failed") && text.contains("PolyWAN cannot identify as its own"),
+        text.contains(::polywan::doc::Code::ListenerFailed.as_str())
+            && text.contains("PolyWAN cannot identify as its own"),
         "{text}"
     );
+    ::polywan::doc::testing::expect_code_in_log(&text, ::polywan::doc::Code::ListenerFailed);
     assert_eq!(std::fs::read_to_string(&status)?, "not a socket", "left alone");
     std::fs::remove_file(&status)?;
     let faults = f.dir.join("faults");
@@ -969,10 +971,11 @@ fn api_socket_lifecycle() -> Result<()> {
     f.reload()?;
     f.wait_log(&t, "reload_failed", 1, Duration::from_secs(10))?;
     assert!(
-        f.log().contains("listener_failed") && f.log().contains("cannot reach the socket"),
+        f.log().contains(::polywan::doc::Code::ListenerFailed.as_str()) && f.log().contains("cannot reach the socket"),
         "{}",
         f.log()
     );
+    ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::ListenerFailed);
     assert!(!closed.join("status.sock").exists());
     // Two replacements, the second failing: the first goes back, its old
     // access kept, and its listener still serves (A4).
@@ -2691,9 +2694,17 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
     faults.arm_matching("(LocalPolicyLookup(3))")?;
     f.write_config(&appended)?;
     f.reload()?;
-    f.wait_status(&t, "apply_failed", Duration::from_secs(15), |s| {
-        s["status"]["reasons"].to_string().contains("apply_failed")
-    })?;
+    f.wait_status(
+        &t,
+        ::polywan::doc::Code::ApplyFailed.as_str(),
+        Duration::from_secs(15),
+        |s| {
+            s["status"]["reasons"]
+                .to_string()
+                .contains(::polywan::doc::Code::ApplyFailed.as_str())
+        },
+    )?;
+    ::polywan::doc::testing::expect_code(&f.status()?, ::polywan::doc::Code::ApplyFailed);
     let r = local(1001)?;
     assert!(
         r.iter().all(|c| c.uplink() == Some(Uplink::B)),
@@ -2711,9 +2722,17 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
     faults.arm_matching("(LocalPolicyLookup(0))")?;
     f.write_config(&before)?;
     f.reload()?;
-    f.wait_status(&t, "policy_transition", Duration::from_secs(15), |s| {
-        s["status"]["reasons"].to_string().contains("policy_transition")
-    })?;
+    f.wait_status(
+        &t,
+        ::polywan::doc::Code::PolicyTransition.as_str(),
+        Duration::from_secs(15),
+        |s| {
+            s["status"]["reasons"]
+                .to_string()
+                .contains(::polywan::doc::Code::PolicyTransition.as_str())
+        },
+    )?;
+    ::polywan::doc::testing::expect_code(&f.status()?, ::polywan::doc::Code::PolicyTransition);
     assert!(
         polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1468:")),
         "guard kept"
@@ -2740,7 +2759,7 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
     t.wait_for("the reason to clear", Duration::from_secs(5), || {
         Ok(!f.status()?["status"]["reasons"]
             .to_string()
-            .contains("policy_transition"))
+            .contains(::polywan::doc::Code::PolicyTransition.as_str()))
     })?;
 
     // A crash in the middle of a rewrite, after the guard and before the
@@ -3112,13 +3131,20 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
             .flatten()
             .any(|x| x["code"] == ::polywan::doc::Code::NftPathForks.as_str())
     };
-    t.wait_for("nft_path_forks", Duration::from_secs(15), || Ok(forks(&f.status()?)))
-        .with_context(|| f.log())?;
+    t.wait_for(
+        ::polywan::doc::Code::NftPathForks.as_str(),
+        Duration::from_secs(15),
+        || Ok(forks(&f.status()?)),
+    )
+    .with_context(|| f.log())?;
     std::thread::sleep(Duration::from_secs(3));
     let other = "changed by another process";
     assert!(!f.log().contains(other), "own changes read as another's:\n{}", f.log());
     let s = f.status()?;
-    for reason in ["kill_switch_compromised", "ownership_conflict"] {
+    for reason in [
+        ::polywan::doc::Code::KillSwitchCompromised.as_str(),
+        ::polywan::doc::Code::OwnershipConflict.as_str(),
+    ] {
         assert!(!s["status"]["reasons"].to_string().contains(reason), "{reason}: {s}");
     }
     ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::NftPathForks);
@@ -3311,15 +3337,19 @@ fn as100_an_unmanaged_family_is_blocked_on_undeclared_interfaces() -> Result<()>
         r.sh("ip -6 rule show")?
     );
     // The explanation, naming ppp0 and IPv6.
-    t.wait_for("kill_switch_unmanaged_default", Duration::from_secs(20), || {
-        let s = f.status()?;
-        Ok(
-            finding(&s, ::polywan::doc::Code::KillSwitchUnmanagedDefault).is_some_and(|x| {
-                let x = x.to_string();
-                x.contains("ppp0") && x.contains("IPv6")
-            }),
-        )
-    })
+    t.wait_for(
+        ::polywan::doc::Code::KillSwitchUnmanagedDefault.as_str(),
+        Duration::from_secs(20),
+        || {
+            let s = f.status()?;
+            Ok(
+                finding(&s, ::polywan::doc::Code::KillSwitchUnmanagedDefault).is_some_and(|x| {
+                    let x = x.to_string();
+                    x.contains("ppp0") && x.contains("IPv6")
+                }),
+            )
+        },
+    )
     .with_context(|| f.status().map(|s| s.to_string()).unwrap_or_default())?;
     ::polywan::doc::testing::expect_code(&f.status()?, ::polywan::doc::Code::KillSwitchUnmanagedDefault);
     // IPv6 managed: the tail goes, nothing leaves through ppp0 either.
@@ -3459,7 +3489,7 @@ fn ks_core_artifacts_are_repaired_during_a_conflict() -> Result<()> {
     t.wait_for("kill_switch_compromised cleared", Duration::from_secs(15), || {
         Ok(!f.status()?["status"]["reasons"]
             .to_string()
-            .contains("kill_switch_compromised"))
+            .contains(::polywan::doc::Code::KillSwitchCompromised.as_str()))
     })?;
     // The trial, 5 s after the last removal, restores the held rules.
     t.wait_for("the trial repair", Duration::from_secs(20), || {
@@ -3498,10 +3528,14 @@ fn as98_a_conntrack_zone_on_a_downlink_with_offload_off() -> Result<()> {
             .find(|x| x["code"] == Code::ConntrackZoneUnsupported.as_str() && x["object"]["name"] == "lan")
             .cloned()
     };
-    f.wait_status(&t, "conntrack_zone_unsupported", Duration::from_secs(25), |s| {
-        finding(s).is_some()
-    })?;
+    f.wait_status(
+        &t,
+        ::polywan::doc::Code::ConntrackZoneUnsupported.as_str(),
+        Duration::from_secs(25),
+        |s| finding(s).is_some(),
+    )?;
     let s = f.status()?;
+    ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::ConntrackZoneUnsupported);
     let x = finding(&s).unwrap();
     assert!(
         x["summary"]
@@ -3525,10 +3559,11 @@ fn as98_a_conntrack_zone_on_a_downlink_with_offload_off() -> Result<()> {
     let text = polywan::output_text(&out);
     assert!(
         out.status.success()
-            && text.contains("conntrack_zone_unsupported")
+            && text.contains(::polywan::doc::Code::ConntrackZoneUnsupported.as_str())
             && text.contains("lan's traffic gets conntrack zone 1"),
         "{text}"
     );
+    ::polywan::doc::testing::expect_code_in_log(&text, ::polywan::doc::Code::ConntrackZoneUnsupported);
     t.router().sh("nft delete table inet t")?;
     f.wait_status(&t, "conntrack_zone_unsupported cleared", Duration::from_secs(25), |s| {
         finding(s).is_none()

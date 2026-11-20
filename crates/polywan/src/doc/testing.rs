@@ -34,11 +34,14 @@ pub fn expect_code(doc: &Value, code: Code) {
 /// Asserts that the daemon's log names `code`.
 #[track_caller]
 pub fn expect_code_in_log(log: &str, code: Code) {
-    assert!(
-        log.contains(code.as_str()),
-        "expected code {} in the log",
-        code.as_str()
-    );
+    if !log.contains(code.as_str()) {
+        let lines: Vec<&str> = log.lines().collect();
+        panic!(
+            "expected code {} in the log, whose last lines are:\n{}",
+            code.as_str(),
+            lines[lines.len().saturating_sub(40)..].join("\n")
+        );
+    }
 }
 
 #[cfg(test)]

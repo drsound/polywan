@@ -801,7 +801,10 @@ fn email_settings_follow_the_sendmail_interface() {
         "{MINIMAL}{EMAIL}events = [\"path_state_changed\", \"apply_failed\", \"path_state_changed\"]\n"
     ))
     .unwrap();
-    assert_eq!(c.notify.email.unwrap().events, ["path_state_changed", "apply_failed"]);
+    assert_eq!(
+        c.notify.email.unwrap().events,
+        ["path_state_changed", crate::doc::Code::ApplyFailed.as_str()]
+    );
     let d = errors(&format!("{MINIMAL}{EMAIL}events = []\n"));
     assert!(has(&d, "notify.email.events", "must not be empty"));
     let d = errors(&format!("{MINIMAL}{EMAIL}events = [\"notify_test\"]\n"));

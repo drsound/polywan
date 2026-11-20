@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(t.old, Some(first.new));
         assert_eq!(
             t.new,
-            json!({"state": "suspended", "reasons": [{"code": "offload_resync"}]})
+            json!({"state": "suspended", "reasons": [{"code": Code::OffloadResync.as_str()}]})
         );
         assert_eq!(t.summary, "offload suspended: offload_resync");
         assert_eq!(o.refresh(FlowOffload::Auto, None, false), None);

@@ -346,9 +346,13 @@ fn as88_foreign_file_and_cleanup() -> Result<()> {
     );
     f.start(&t)?;
     f.wait_installed(&t)?;
-    f.wait_status(&t, "foreign_bpf_pin", Duration::from_secs(10), |s| {
-        has_finding(s, "foreign_bpf_pin")
-    })?;
+    f.wait_status(
+        &t,
+        ::polywan::doc::Code::ForeignBpfPin.as_str(),
+        Duration::from_secs(10),
+        |s| has_finding(s, ::polywan::doc::Code::ForeignBpfPin.as_str()),
+    )?;
+    ::polywan::doc::testing::expect_code(&f.status()?, ::polywan::doc::Code::ForeignBpfPin);
     assert!(foreign.exists(), "the foreign file was removed");
     wait_attached(&t, f, &key, &cg)?;
     f.stop()?;
@@ -464,16 +468,20 @@ fn as88_a_slice_move_makes_a_runtime_conflict() -> Result<()> {
     t.systemctl("stop", &svc)?;
     let moved = t.start_service("svc", Some(&slice))?;
     assert!(moved.starts_with(&slice_cg), "{moved} is not below {slice_cg}");
-    f.wait_status(&t, "group_conflict", Duration::from_secs(10), |s| {
-        has_finding(s, "group_conflict")
-    })
+    f.wait_status(
+        &t,
+        ::polywan::doc::Code::GroupConflict.as_str(),
+        Duration::from_secs(10),
+        |s| has_finding(s, ::polywan::doc::Code::GroupConflict.as_str()),
+    )
     .with_context(|| log_tail(f))?;
     let s = f.status()?;
+    ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::GroupConflict);
     let conflict = s["findings"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|x| x["code"] == "group_conflict")
+        .find(|x| x["code"] == ::polywan::doc::Code::GroupConflict.as_str())
         .cloned()
         .unwrap_or_default()
         .to_string();
@@ -522,17 +530,21 @@ fn as88_a_slice_holding_polywan_is_never_attached() -> Result<()> {
         own.trim().starts_with(&format!("0::{slice_cg}/")),
         "the daemon runs in {own}, not below {slice_cg}"
     );
-    f.wait_status(&t, "config_invalid", Duration::from_secs(10), |s| {
-        has_finding(s, "config_invalid")
-    })
+    f.wait_status(
+        &t,
+        ::polywan::doc::Code::ConfigInvalid.as_str(),
+        Duration::from_secs(10),
+        |s| has_finding(s, ::polywan::doc::Code::ConfigInvalid.as_str()),
+    )
     .with_context(|| log_tail(f))?;
     let s = f.status()?;
+    ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::ConfigInvalid);
     assert_eq!(s["status"]["state"], "degraded", "{}", s["findings"]["entries"]);
     let finding = s["findings"]["entries"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|x| x["code"] == "config_invalid")
+        .find(|x| x["code"] == ::polywan::doc::Code::ConfigInvalid.as_str())
         .cloned()
         .unwrap_or_default();
     assert_eq!(finding["object"]["kind"], "group", "{finding}");
@@ -814,7 +826,7 @@ fn as89_effective_handshakes_are_checked() -> Result<()> {
         "{}",
         s["groups"]
     );
-    assert!(has_finding(&s, "handshake_mismatch"), "{}", s["findings"]["entries"]);
+    ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::HandshakeMismatch);
     assert_eq!(s["status"]["state"], "degraded", "{}", s["findings"]["entries"]);
     // Online check-config reports them too, against the candidate.
     let out = f.cli_config(&["check-config", "--json"])?;
@@ -824,7 +836,7 @@ fn as89_effective_handshakes_are_checked() -> Result<()> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|x| x["code"] == "handshake_mismatch")
+        .filter(|x| x["code"] == ::polywan::doc::Code::HandshakeMismatch.as_str())
         .filter_map(|x| x["object"]["name"].as_str())
         // A service's name carries its manager (FR-API-7).
         .filter_map(|n| n.strip_prefix("system/"))
@@ -834,6 +846,7 @@ fn as89_effective_handshakes_are_checked() -> Result<()> {
         "{check}"
     );
     assert!(!warned.contains(&good.as_str()), "{check}");
+    ::polywan::doc::testing::expect_code(&check, ::polywan::doc::Code::HandshakeMismatch);
 
     // A reload changing a handshake's arguments: answered partial.
     f.write_config(&policies("block"))?;
@@ -846,7 +859,7 @@ fn as89_effective_handshakes_are_checked() -> Result<()> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|x| x["code"] == "handshake_mismatch")
+        .filter(|x| x["code"] == ::polywan::doc::Code::HandshakeMismatch.as_str())
         .filter_map(|x| x["object"]["name"].as_str())
         // A service's name carries its manager (FR-API-7).
         .filter_map(|n| n.strip_prefix("system/"))
@@ -854,6 +867,7 @@ fn as89_effective_handshakes_are_checked() -> Result<()> {
     // Only the service the reload changed: plain's mismatch, which it did
     // not cause, stays in the status.
     assert_eq!(named, vec![minus.as_str()], "{answer}");
+    ::polywan::doc::testing::expect_code(&answer, ::polywan::doc::Code::HandshakeMismatch);
     let s = f.status()?;
     assert_eq!(
         service_handshake(&s, &minus).as_deref(),
@@ -945,16 +959,14 @@ fn as89_the_generator_writes_the_handshakes() -> Result<()> {
         serde_json::from_slice(&out.stdout).with_context(|| String::from_utf8_lossy(&out.stderr).into_owned())?;
     assert_eq!(check["result"], "rejected", "{check}");
     assert!(
-        check["findings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|x| x["code"] == "service_ordering_cycle"
-                && x["detail"].as_str().unwrap_or_default().contains("systemd-resolve")
-                || x["code"] == "service_ordering_cycle"
-                    && x["summary"].as_str().unwrap_or_default().contains("systemd-resolve")),
+        check["findings"].as_array().into_iter().flatten().any(|x| x["code"]
+            == ::polywan::doc::Code::ServiceOrderingCycle.as_str()
+            && x["detail"].as_str().unwrap_or_default().contains("systemd-resolve")
+            || x["code"] == ::polywan::doc::Code::ServiceOrderingCycle.as_str()
+                && x["summary"].as_str().unwrap_or_default().contains("systemd-resolve")),
         "{check}"
     );
+    ::polywan::doc::testing::expect_code(&check, ::polywan::doc::Code::ServiceOrderingCycle);
     assert_eq!(
         drop_ins.keys().cloned().collect::<Vec<_>>(),
         vec![open.clone(), svc.clone()],
@@ -1686,7 +1698,11 @@ fn as91_applications_are_attached_by_their_id() -> Result<()> {
         &t,
         "the quick program's scope gone, nothing left",
         Duration::from_secs(10),
-        |s| !cg.exists() && !attached(s, key).contains(&quick) && !has_finding(s, "group_attachment_failed"),
+        |s| {
+            !cg.exists()
+                && !attached(s, key).contains(&quick)
+                && !has_finding(s, ::polywan::doc::Code::GroupAttachmentFailed.as_str())
+        },
     )
     .with_context(|| log_tail(f))?;
     let (s2, escaped) = user_scope(user, r"app-test-foo\x2dbar-1234.scope", &["sleep", "infinity"])?;
@@ -1868,9 +1884,10 @@ fn as91_a_managers_watch_quota_is_shown_and_walked() -> Result<()> {
         made.0.push(d);
     }
     f.wait_status(&t, "the manager's quota shown", Duration::from_secs(10), |s| {
-        has_finding(s, "scope_watch_limit")
+        has_finding(s, ::polywan::doc::Code::ScopeWatchLimit.as_str())
     })
     .with_context(|| log_tail(f))?;
+    ::polywan::doc::testing::expect_code(&f.status()?, ::polywan::doc::Code::ScopeWatchLimit);
     // The last slices sort last: not watched; an application started there.
     let scope_dir = apps.join("pwt-q69.slice/app-org.test.App-q.scope");
     fs::create_dir(&scope_dir)?;
@@ -1945,9 +1962,11 @@ fn as91_an_application_and_a_launcher_never_share_a_scope() -> Result<()> {
     let config = policies(&[app_policy("other", "other.App", "b")]);
     f.reload_with(&format!("{config}{}", f.api_table("p15u", None)))?;
     f.wait_status(&t, "the application's conflict shown", Duration::from_secs(10), |s| {
-        has_finding(s, "group_conflict") && !attached(s, "application:other.App").contains(&other)
+        has_finding(s, ::polywan::doc::Code::GroupConflict.as_str())
+            && !attached(s, "application:other.App").contains(&other)
     })
     .with_context(|| log_tail(f))?;
+    ::polywan::doc::testing::expect_code(&f.status()?, ::polywan::doc::Code::GroupConflict);
     anyhow::ensure!(
         attached(&f.status()?, "launcher:web").contains(&other),
         "the launcher's stays"
@@ -2082,10 +2101,15 @@ fn as91_moved_scopes_are_followed() -> Result<()> {
         &t,
         "the lost chains listed as unmatched",
         Duration::from_secs(10),
-        |s| unmatched(s, "/app-w-") && unmatched(s, "/app-u-") && has_finding(s, "unmatched_scope"),
+        |s| {
+            unmatched(s, "/app-w-")
+                && unmatched(s, "/app-u-")
+                && has_finding(s, ::polywan::doc::Code::UnmatchedScope.as_str())
+        },
     )
     .with_context(|| log_tail(f))?;
     let s = f.status()?;
+    ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::UnmatchedScope);
     anyhow::ensure!(
         s["groups"]["launches_not_followed"]["entries"]
             .as_array()
@@ -2181,10 +2205,11 @@ fn as91_a_launch_whose_record_cannot_be_written_is_acknowledged() -> Result<()> 
                             n["launch"] == scope.as_str() && n["reason"] == "unrecorded" && n["group"] == "launcher:web"
                         })
                     })
-                    && has_finding(s, "launch_not_followable")
+                    && has_finding(s, ::polywan::doc::Code::LaunchNotFollowable.as_str())
             },
         )
         .with_context(|| log_tail(f))?;
+        ::polywan::doc::testing::expect_code(&f.status()?, ::polywan::doc::Code::LaunchNotFollowable);
         drop(sleeper);
         Ok(())
     })();

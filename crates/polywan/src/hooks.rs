@@ -329,7 +329,10 @@ mod tests {
         let mut coded = event();
         coded.code = Some(crate::doc::Code::ApplyFailed);
         let env = environment(&coded);
-        assert!(env.iter().any(|(k, v)| k == "POLYWAN_CODE" && v == "apply_failed"));
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "POLYWAN_CODE" && v == crate::doc::Code::ApplyFailed.as_str())
+        );
     }
 
     /// FR-HOOK-3: the status follows each resolution: set while the user

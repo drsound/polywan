@@ -661,9 +661,9 @@ mod tests {
             state: State::Ignored,
         })
         .unwrap();
-        assert_eq!(serde_json::to_value(&m).unwrap()["code"], "handshake_mismatch");
+        crate::doc::testing::expect_code(&serde_json::to_value(&m).unwrap(), Code::HandshakeMismatch);
         let r = failed_step(&Failed::ManagerReload("x".into())).unwrap();
-        assert_eq!(serde_json::to_value(&r).unwrap()["code"], "apply_failed");
+        crate::doc::testing::expect_code(&serde_json::to_value(&r).unwrap(), Code::ApplyFailed);
     }
 
     #[test]
@@ -799,7 +799,10 @@ mod tests {
         assert!(f.iter().all(|x| x.severity() != Severity::Degraded), "none degrades");
 
         let st = serde_json::to_value(status(&s)).unwrap();
-        assert_eq!(st["launches_not_followed"]["entries"][0]["reason"], "group_conflict");
+        assert_eq!(
+            st["launches_not_followed"]["entries"][0]["reason"],
+            Code::GroupConflict.as_str()
+        );
         assert_eq!(st["launches_not_followed"]["entries"][0]["pid"], 42);
         assert_eq!(st["launches_not_followable"]["entries"][1]["reason"], "record_missing");
         assert_eq!(st["unmatched_scopes"]["entries"][0]["pid"], 7);

@@ -344,7 +344,7 @@ fn reset_is_refused_without_the_label_rules() -> Result<()> {
     f.wait_status(&t, "the loaded table matches", Duration::from_secs(15), |s| {
         !s["status"]["reasons"].as_array().is_some_and(|r| {
             r.iter()
-                .any(|x| x == "external_ruleset_missing" || x == "external_ruleset_mismatch")
+                .any(|x| x == Code::ExternalRulesetMissing.as_str() || x == Code::ExternalRulesetMismatch.as_str())
         })
     })?;
     let dry = reset(&f, &["--dry-run"])?;
@@ -522,7 +522,7 @@ fn as76_labels_survive_replacements_and_forget_clears_its_bit() -> Result<()> {
 
     // The foreign rule writing a bit of PolyWAN's, found by the startup's
     // inspection.
-    f.wait_status(&t, "foreign_label_writer", Duration::from_secs(10), |s| {
+    f.wait_status(&t, Code::ForeignLabelWriter.as_str(), Duration::from_secs(10), |s| {
         finding(s, Code::ForeignLabelWriter).is_some()
     })?;
     ::polywan::doc::testing::expect_code(&f.status()?, Code::ForeignLabelWriter);

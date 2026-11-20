@@ -800,9 +800,10 @@ fn as33_flowtable_inspection_and_external_mode() -> Result<()> {
     assert!(
         f.status()?["status"]["reasons"]
             .to_string()
-            .contains("foreign_flowtable"),
+            .contains(::polywan::doc::Code::ForeignFlowtable.as_str()),
         "the reason is foreign_flowtable (FR-CT-2)"
     );
+    ::polywan::doc::testing::expect_code(&f.status()?, ::polywan::doc::Code::ForeignFlowtable);
     std::fs::write(&flag, "")?;
     r.sh("nft delete table inet ftm")?;
     f.wait_log(&t, "flowtable inspection failed", 2, Duration::from_secs(25))?;
@@ -837,7 +838,7 @@ fn as33_flowtable_inspection_and_external_mode() -> Result<()> {
     // flowtable matches).
     f.start(&t)?;
     f.wait_log(&t, "status_degraded", 1, Duration::from_secs(15))?;
-    assert!(f.log().contains("external_ruleset_missing"), "{}", f.log());
+    ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::ExternalRulesetMissing);
     r.sh(&flowtable("ftm", "wana"))?;
     f.reload()?;
     f.wait_log(&t, "reload_failed", 1, Duration::from_secs(5))?;
@@ -1123,7 +1124,13 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
             })?;
         }
     }
-    f.wait_log(&t, "ownership_conflict", 1, Duration::from_secs(3))?;
+    f.wait_log(
+        &t,
+        ::polywan::doc::Code::OwnershipConflict.as_str(),
+        1,
+        Duration::from_secs(3),
+    )?;
+    ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::OwnershipConflict);
     let seen = std::time::SystemTime::now();
     // The guard watched for 1.5 s. A repair in the window is immediate (a
     // defect, or a repair planned before the fourth removal was seen)
@@ -1260,7 +1267,13 @@ fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
             t.wait_for("the final guard back", Duration::from_secs(2), &guard)?;
         }
     }
-    f.wait_log(&t, "ownership_conflict", 1, Duration::from_secs(3))?;
+    f.wait_log(
+        &t,
+        ::polywan::doc::Code::OwnershipConflict.as_str(),
+        1,
+        Duration::from_secs(3),
+    )?;
+    ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::OwnershipConflict);
     let removed = Instant::now();
     std::thread::sleep(Duration::from_secs(3));
     assert!(!guard()?, "no immediate repair during the conflict");
@@ -1329,7 +1342,13 @@ fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
         f.wait_log(&t, again, n, Duration::from_secs(2))?;
         assert_eq!(f.log().matches(again).count(), n);
     }
-    f.wait_log(&t, "ownership_conflict", 1, Duration::from_secs(3))?;
+    f.wait_log(
+        &t,
+        ::polywan::doc::Code::OwnershipConflict.as_str(),
+        1,
+        Duration::from_secs(3),
+    )?;
+    ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::OwnershipConflict);
     assert!(
         f.log()
             .lines()
@@ -2570,7 +2589,15 @@ fn as23_external_firewall_mode(fam: Family) -> Result<()> {
         1,
         Duration::from_secs(2),
     )
-    .or_else(|_| f.wait_log(&t, "external_ruleset_missing", 1, Duration::from_secs(2)))?;
+    .or_else(|_| {
+        f.wait_log(
+            &t,
+            ::polywan::doc::Code::ExternalRulesetMissing.as_str(),
+            1,
+            Duration::from_secs(2),
+        )
+    })?;
+    ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::ExternalRulesetMissing);
     assert!(
         !t.router()
             .output("nft", ["list", "table", "inet", "polywan"])?
@@ -2729,7 +2756,11 @@ fn as47_startup_with_existing_artifacts(fam: Family) -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     std::thread::sleep(Duration::from_secs(1));
-    assert!(!f.log().contains("external_ruleset_missing"), "{}", f.log());
+    assert!(
+        !f.log().contains(::polywan::doc::Code::ExternalRulesetMissing.as_str()),
+        "{}",
+        f.log()
+    );
     Ok(())
 }
 
@@ -2764,7 +2795,13 @@ fn as47_warm_restart_adding_an_uplink(fam: Family) -> Result<()> {
     ))?;
     std::fs::write(&flag, "")?;
     f.start(&t)?;
-    f.wait_log(&t, "apply_failed", 1, Duration::from_secs(15))?;
+    f.wait_log(
+        &t,
+        ::polywan::doc::Code::ApplyFailed.as_str(),
+        1,
+        Duration::from_secs(15),
+    )?;
+    ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::ApplyFailed);
     for _ in 0..3 {
         assert_eq!(
             balancing_members(&t, fam)?,
@@ -3363,7 +3400,13 @@ fn as27_startup_with_an_interface_setting_failing() -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     wait_members(&t, Family::V4, &["ppp0", "wana"], Duration::from_secs(15))?;
-    f.wait_log(&t, "apply_failed", 1, Duration::from_secs(5))?;
+    f.wait_log(
+        &t,
+        ::polywan::doc::Code::ApplyFailed.as_str(),
+        1,
+        Duration::from_secs(5),
+    )?;
+    ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::ApplyFailed);
     // Probes of a path that is ready send several packets a second; a DHCP
     // renewal (2-minute leases) may fall in the window.
     let probed = |what: &str| -> Result<u64> {
@@ -3394,7 +3437,13 @@ fn as27_startup_with_a_global_setting_failing() -> Result<()> {
     let faults = Faults::new(&mut f);
     faults.arm_matching("sysctls (global)")?;
     f.start(&t)?;
-    f.wait_log(&t, "apply_failed", 2, Duration::from_secs(10))?;
+    f.wait_log(
+        &t,
+        ::polywan::doc::Code::ApplyFailed.as_str(),
+        2,
+        Duration::from_secs(10),
+    )?;
+    ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::ApplyFailed);
     assert!(
         polywan_rules(&t, Family::V4)?.is_empty(),
         "no rule before the global settings"

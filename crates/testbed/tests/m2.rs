@@ -125,7 +125,13 @@ fn as19_reload_adds_ipv6_to_running_ipv4_uplinks() -> Result<()> {
     f.write_config(&config(&Family::ALL))?;
     f.reload()?;
     f.wait_reloaded(&t, 1)?;
-    f.wait_log(&t, "apply_failed", 1, Duration::from_secs(10))?;
+    f.wait_log(
+        &t,
+        ::polywan::doc::Code::ApplyFailed.as_str(),
+        1,
+        Duration::from_secs(10),
+    )?;
+    ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::ApplyFailed);
     // Paths added by reload start down and need `rise` passed rounds: once
     // both are up, they stay out of the balancing route while their
     // assignments are missing.
@@ -503,7 +509,11 @@ fn as35_ipv6_over_ppp_joins_and_leaves_a_multipath_route() -> Result<()> {
     t.upstream_up(Uplink::B)?;
     wait_members(&t, Family::V6, &["ppp0", "wana", "wanb"], Duration::from_secs(15))?;
     only_c()?;
-    assert!(!f.log().contains("apply_failed"), "{}", f.log());
+    assert!(
+        !f.log().contains(::polywan::doc::Code::ApplyFailed.as_str()),
+        "{}",
+        f.log()
+    );
     // Reconnection: a new ppp0.
     let before = t.ifindex("ppp0").expect("ppp0");
     t.pppoe_reset()?;
