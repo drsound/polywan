@@ -123,6 +123,7 @@ touch "$OUT"
 DPID=""
 BG4="" BG6="" BGI=""
 stopped=()
+governors=()
 timesync_stop() {
   local s
   for s in systemd-timesyncd chrony chronyd ntpsec ntp; do
@@ -135,6 +136,8 @@ cleanup() {
   local s; for s in "${stopped[@]}"; do systemctl start "$s"; done
   cp "$dir/daemon.log" "$L/daemon-$(date +%s).log" 2>/dev/null
   s8_down >/dev/null 2>&1
+  # S8b's tuning sets the performance governor: the one found comes back.
+  local g; for g in "${governors[@]}"; do echo "${g#*=}" >"${g%%=*}"; done
 }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
@@ -152,6 +155,9 @@ install -m 644 "$spikes/lib/peer.py" "$S8_DIR/s8push.py" "$RUN/"
 topo_up
 nsc python3 "$RUN/peer.py" serve >/dev/null 2>&1 &
 nsi python3 "$RUN/s8push.py" serve >/dev/null 2>&1 &
+for g in /sys/devices/system/cpu/cpu[0-3]/cpufreq/scaling_governor; do
+  [ -r "$g" ] && governors+=("$g=$(cat "$g")")
+done
 tune
 servers_up
 ip netns exec "$P-i" taskset -c "$CPU_SERVER" "$S8B_BIN/s8bhold" serve "[::]:9200" >/dev/null 2>&1 &

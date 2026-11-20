@@ -140,7 +140,8 @@ pub struct ForgetAnswer {
     pub cleared: Option<u64>,
     /// For a released group, whether the kernel's socket tables still show
     /// sockets carrying its value (FR-API-3, FR-MARK-4); absent for the
-    /// other kinds, and when the tables could not be read.
+    /// other kinds, and when the tables could not be read, or found none
+    /// while a protocol's table could not be listed (unknown).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sockets_left: Option<bool>,
 }

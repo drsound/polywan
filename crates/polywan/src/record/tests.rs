@@ -173,6 +173,7 @@ fn context(allow_local: bool) -> Context {
         }],
         control: Some(("tailscale0".into(), "198.51.100.252".parse().unwrap(), [8080, 80, 443])),
         absent: BTreeSet::new(),
+        udp_unreadable: false,
     }
 }
 
@@ -292,6 +293,25 @@ fn texts_follow_fr_ks_9_and_fr_ks_12() {
     );
     dns.stage = Stage::Forward;
     assert!(dns_text(&dns).starts_with("The kill switch blocked DNS queries from the downlinks to 8.8.8.8:53/udp: "));
+    // Without udp_diag, a marked UDP packet of the router says why no
+    // program is named; unmarked, TCP or forwarded ones do not.
+    let mut blind = context(false);
+    let marked_udp = key("192.0.2.7", "udp", Some(1194), 0x1);
+    assert_eq!(unnamed_note(&marked_udp, &blind), "");
+    blind.udp_unreadable = true;
+    assert!(unnamed_note(&marked_udp, &blind).starts_with(" PolyWAN cannot name the program that sent them: "));
+    assert_eq!(unnamed_note(&key("192.0.2.7", "udp", Some(1194), 0), &blind), "");
+    assert_eq!(unnamed_note(&key("192.0.2.7", "tcp", Some(443), 0x1), &blind), "");
+    dns.mark = 0x1;
+    assert_eq!(unnamed_note(&dns, &blind), "", "forwarded");
+    // A forwarded packet never takes a router socket's program.
+    let mut fwd = key("198.51.100.4", "tcp", Some(443), 0x1234);
+    assert_eq!(
+        classify(&fwd, &blind),
+        Attribution::ForeignMark("squid (squid.service)".into())
+    );
+    fwd.stage = Stage::Forward;
+    assert_eq!(classify(&fwd, &blind), Attribution::Undeclared);
     let k = key("192.168.1.20", "tcp", Some(631), 0);
     let (s, d) = local_texts(&Attribution::LocalBlocked, &k, u, l, Some("wg0")).unwrap();
     assert_eq!(s, "wifi: local network blocked by the kill switch");

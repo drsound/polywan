@@ -59,7 +59,7 @@ pub struct OffloadPlan {
     /// taking a listed name makes the objects differ, so that they are
     /// re-created and hook it (FR-DISC-1, FR-OFL-2: Linux 6.1 and 6.12
     /// keep a flowtable on the device it hooked, which a rename takes
-    /// away; 7.0 and 7.1 follow the name; measured).
+    /// away; 6.18, 7.0 and 7.1 follow the name; measured).
     pub incarnations: BTreeMap<String, u32>,
     /// The eligible configured interfaces by current name. An end's slot is
     /// its position in this order: the names of the per-slot chains and

@@ -453,7 +453,21 @@ fn as92_every_feature_in_the_status_document() -> Result<()> {
         assert!(*state == "full" || *state == "reduced", "{feature}: {state}\n{s:#}");
     }
     assert_eq!(s["daemon"]["mode"], "router");
-    assert_eq!(s["groups"]["availability"]["state"], "available", "{:#}", s["groups"]);
+    // Where the loader cannot create links (Raspberry Pi OS), the daemon
+    // reports groups unavailable with that reason and runs the rest.
+    match group_links_unavailable() {
+        None => assert_eq!(s["groups"]["availability"]["state"], "available", "{:#}", s["groups"]),
+        Some(_) => {
+            let a = &s["groups"]["availability"];
+            assert_eq!(a["state"], "unavailable", "{:#}", s["groups"]);
+            let reason = a["reason"].as_str().unwrap_or_default();
+            assert!(
+                reason.starts_with(::polywan::groups::avail::Missing::Loader.remedy()),
+                "{:#}",
+                s["groups"]
+            );
+        }
+    }
     assert_eq!(s["offload"]["state"], "active", "{:#}", s["offload"]);
     assert_eq!(s["udp_recovery"]["state"], "active", "{:#}", s["udp_recovery"]);
     assert!(s["notifications"]["email"].is_object(), "{:#}", s["notifications"]);

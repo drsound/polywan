@@ -1311,10 +1311,57 @@ pub fn local_of<'a>(s: &'a serde_json::Value, name: &str, fam: Family) -> &'a se
         .map_or(&serde_json::Value::Null, |l| &l["families"][fam.to_string().as_str()])
 }
 
+/// Why groups cannot attach on this platform with this release, if they
+/// cannot: the eBPF loader misreads the kernel's version (Raspberry Pi OS,
+/// FR-GRP-1's `Loader`; aya's epoch parsing), which the daemon reports as
+/// groups unavailable with that reason.
+/// Only that misread on ARM: any other failure, and any failure on the
+/// x86_64 targets, leaves the tests to run and fail.
+pub fn group_links_unavailable() -> Option<String> {
+    use ::polywan::groups::program::{Error, loader_creates_links};
+    let e = loader_creates_links().err()?;
+    // Debian's epoch (`1:6.18.50`) read as the major version (`1.6.18`);
+    // no kernel PolyWAN supports is below 3.
+    let epoch_as_major = |v: &str| {
+        v.split('.')
+            .next()
+            .and_then(|m| m.parse::<u32>().ok())
+            .is_some_and(|m| m < 3)
+    };
+    let misread = matches!(&e, Error::LoaderCannotLink { version: Some(v) } if epoch_as_major(v));
+    (misread && cfg!(any(target_arch = "aarch64", target_arch = "arm"))).then(|| e.to_string())
+}
+
+/// A line for the operator that libtest does not capture (a passing
+/// test's `eprintln!` is shown only on failure): a skip, a cause left out,
+/// a tolerated outcome.
+pub fn notice(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
+/// For a test that needs groups to attach: true, with a line saying the
+/// test is skipped and why, where [`group_links_unavailable`] says so; the
+/// daemon's report of that state is checked by AS-92 and the kernel tests.
+pub fn skip_without_group_links() -> bool {
+    let Some(why) = group_links_unavailable() else {
+        return false;
+    };
+    let test = std::thread::current().name().unwrap_or("this test").to_owned();
+    notice(&format!(
+        "{test}: groups are unavailable on this platform ({why}): skipped"
+    ));
+    true
+}
+
 /// Whether the running kernel is one of those that see a new interval set
-/// empty while they commit a ruleset (Linux 7.0 to 7.2).
+/// empty while they commit a ruleset: measured on 6.18.50, 7.0 and 7.1,
+/// not on 6.1 and 6.12 (6.13 to 6.17 unmeasured; upstream's fix
+/// 1e3b9e1c77fe is in no release yet), so 6.18 and later. It also excuses
+/// a reset on a release that carries the fix: bound it once a fixed
+/// release (or a stable backport) enters the test matrix.
 pub fn set_commit_bug() -> bool {
     let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    let mut v = release.trim().split(['.', '-']).map(|n| n.parse::<u32>().ok());
-    matches!((v.next().flatten(), v.next().flatten()), (Some(7), Some(0..=2)))
+    let mut v = release.trim().split(['.', '-', '+']).map(|n| n.parse::<u32>().ok());
+    matches!((v.next().flatten(), v.next().flatten()), (Some(major), Some(minor)) if (major, minor) >= (6, 18))
 }

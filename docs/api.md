@@ -152,7 +152,7 @@ PolyWAN numbers what it routes by: uplinks and overlays share the path ids 1 to 
 What still carries the number after a forget:
 
 - connections of a removed uplink or overlay keep its id in their conntrack mark. Until they end, PolyWAN rejects their packets rather than routing them elsewhere; after `forget`, they would follow the id's next owner. Let them expire, or delete them first; with the default `fwmark_mask`, for the id 3: `conntrack -D --mark 0x03000000/0xff000000`;
-- sockets of a removed group keep its value until they close, and after `forget` would follow the number's next group; `forget group` says when the kernel still shows such sockets.
+- sockets of a removed group keep its value until they close, and after `forget` would follow the number's next group; `forget group` says when the kernel still shows such sockets, and when it cannot tell.
 
 `forget uplink` also clears the uplink's label bit on every connection before releasing its id. Until that clear has completed, the answer is `incomplete` with the reason, the command exits with status 1, the id stays reserved, and `polywan status` shows `forget_incomplete`; the clear is retried at each full reconciliation and by running the command again, also after a crash or a restart.
 
@@ -160,7 +160,7 @@ The clear sees the connections in the kernel's table. A connection whose first p
 
 `polywan status --details` lists every number with its key, whether it is in use or reserved, the counts of used, reserved and free numbers of each kind, and the pending clears. Your own nftables or traffic-control rules that match PolyWAN's marks need the encoded values: the number shifted into the bits of `fwmark_mask` (with the default mask, id 3 is `0x03000000/0xff000000`).
 
-While the daemon runs, the command goes through the control socket (`POST /v1/forget` with `{"kind": KIND, "name": NAME}`; `--json` prints the answer: `result` `released` or `incomplete`, `kind`, `name`, `number`, for an uplink `cleared`, the connections whose label bit was cleared, for a group `sockets_left`, whether the kernel still shows sockets carrying its number (absent when the socket tables could not be read; the command warns when it is true), and, when incomplete, `reason`). When the socket is absent or refuses connections, it works offline: as root, with the configuration (`--config`) and the instance lock. A permission error or a broken answer from a running daemon is reported, never retried offline.
+While the daemon runs, the command goes through the control socket (`POST /v1/forget` with `{"kind": KIND, "name": NAME}`; `--json` prints the answer: `result` `released` or `incomplete`, `kind`, `name`, `number`, for an uplink `cleared`, the connections whose label bit was cleared, for a group `sockets_left`, whether the kernel still shows sockets carrying its number (absent when the socket tables could not be read, or could be read only in part, without UDP sockets on a kernel built without `udp_diag`, and showed none; the command warns when it is true and says when it is unknown), and, when incomplete, `reason`). When the socket is absent or refuses connections, it works offline: as root, with the configuration (`--config`) and the instance lock. A permission error or a broken answer from a running daemon is reported, never retried offline.
 
 ### attach --unit
 

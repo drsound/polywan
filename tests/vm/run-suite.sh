@@ -259,10 +259,12 @@ done
 case $mode in
   host)
     cd /tmp
+    # As in the guest: a failing binary does not stop the others.
+    failed=0
     for t in $kernel_tests; do
-      $sudo unshare -n "$bindir/$t" --ignored --test-threads=1
+      $sudo unshare -n "$bindir/$t" --ignored --test-threads=1 || failed=1
     done
-    $sudo env POLYWAN_TESTBED_BIN="$bindir/polywan-testbed" "$bindir/netns" --ignored "$@"
+    $sudo env POLYWAN_TESTBED_BIN="$bindir/polywan-testbed" "$bindir/netns" --ignored "$@" || failed=1
     if [ "${POLYWAN_PARALLEL_MASKS:-0}" = 1 ]; then
       # The scenarios wait more than they compute: with enough cores, the
       # masks can run at the same time, each in its own process.
@@ -271,7 +273,6 @@ case $mode in
         m1 "$mask" $bulk "$@" > "$out/$mask" 2>&1 &
         echo $! > "$out/$mask.pid"
       done
-      failed=0
       for mask in $masks; do
         wait "$(cat "$out/$mask.pid")" || failed=1
         echo "== M1 to M4 scenarios with fwmark_mask $mask"
@@ -279,7 +280,6 @@ case $mode in
       done
       rm -rf "$out"
     else
-      failed=0
       for mask in $masks; do
         echo "== M1 to M4 scenarios with fwmark_mask $mask"
         m1 "$mask" $bulk "$@" || failed=1

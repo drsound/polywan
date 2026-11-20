@@ -953,6 +953,8 @@ struct Daemon {
     /// The marked router sockets of the last socket read, with their
     /// holders (FR-KS-9's evidence, PK9-D18).
     marked: Vec<crate::record::Marked>,
+    /// The last socket read could not list UDP sockets (no `udp_diag`).
+    udp_unreadable: bool,
     /// FR-KS-10's bootstrap windows.
     windows: crate::bootstrap::Windows,
     /// FR-PORTAL-1's portal-login window.
@@ -2144,6 +2146,7 @@ pub async fn run(opts: Options) -> Result<()> {
         ks: crate::record::Tracker::default(),
         ks_status: status::KillSwitchStatus::default(),
         marked: Vec::new(),
+        udp_unreadable: false,
         windows: crate::bootstrap::Windows::default(),
         portal: crate::portal::Portal::default(),
         counters_flight: None,
@@ -2671,8 +2674,9 @@ async fn end_windows(cfg: &Resolved, layout: Layout, system: &System, client: &C
 /// hooked under `dev`'s name (FR-DISC-1, AS-82): the flowtable applied
 /// lists the name with the index of a device that still exists, which Linux
 /// 6.1 and 6.12 keep hooked when it is renamed away (measured). An index
-/// no longer present hooks nothing, and Linux 7.0 and later follow the
-/// name: there the hold lasts one change of the objects, at a rare event.
+/// no longer present hooks nothing, and Linux 6.18 and 7.x follow the
+/// name (measured; the release between 6.12 and 6.18 where it changed is
+/// not established): there the hold lasts one change of the objects, at a rare event.
 /// A recreated device whose predecessor is gone (a PPP reconnect) never
 /// waits (Fable PK12T-F3). The hold lasts until the objects' change for the
 /// new device commits or they are removed (FR-OFL-9): the old device's
@@ -4310,6 +4314,7 @@ impl Daemon {
             allow_local: self.cfg.routing.overlay_kill_switch_allow_local_network,
             transports: self.overlays.own_marks(self.cfg.routing.fwmark_mask.mask()),
             sockets: self.marked.clone(),
+            udp_unreadable: self.udp_unreadable,
             control: self.tailscale.state.as_ref().and_then(|s| {
                 let (a, ports) = s.control_address()?;
                 Some((self.overlays.tailscale()?.interface.clone(), a, ports))
@@ -9017,6 +9022,9 @@ impl Daemon {
     fn dispatch_sockets(&mut self) {
         if !self.sockets_wanted() {
             self.sockets_due = false;
+            // No stale evidence for when the reads resume.
+            self.marked.clear();
+            self.udp_unreadable = false;
             if refresh(&mut self.socket_findings, &[]).is_some() {
                 self.status_dirty = true;
             }
@@ -9123,6 +9131,7 @@ impl Daemon {
             Ok(_) if !self.sockets_wanted() => {}
             Ok(r) => {
                 self.marked = crate::sockets::marked(self.cfg.routing.fwmark_mask.mask(), &r.sockets, &r.owners);
+                self.udp_unreadable = r.udp_unreadable;
                 let found = crate::sockets::detections(&self.cfg, &self.nft_inputs.transports, &r.sockets, &r.owners);
                 if refresh(&mut self.socket_findings, &found).is_some() {
                     self.status_dirty = true;

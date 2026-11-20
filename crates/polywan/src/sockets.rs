@@ -170,6 +170,9 @@ pub fn owners(inodes: &BTreeSet<u32>) -> BTreeMap<u32, Vec<Owner>> {
 pub struct SocketsRead {
     pub sockets: Vec<Socket>,
     pub owners: BTreeMap<u32, Vec<Owner>>,
+    /// Whether the kernel could not list UDP sockets (no `udp_diag`): a
+    /// marked UDP program then cannot be named.
+    pub udp_unreadable: bool,
 }
 
 /// The sockets reported, in order: a mark with bits outside `field`, not a
@@ -190,14 +193,20 @@ fn reported<'a>(field: u32, transports: &BTreeSet<(u32, u32)>, sockets: &'a [Soc
 /// Reads the sockets whose mark has bits outside `field` and the owners of
 /// those [`detections`] would report.
 pub async fn read(field: u32, transports: BTreeSet<(u32, u32)>) -> Result<SocketsRead, String> {
-    let sockets = crate::netlink::sockdiag::marked(!field)
+    let read = crate::netlink::sockdiag::marked(!field)
         .await
         .map_err(|e| e.to_string())?;
+    let udp_unreadable = read.unreadable.contains(&crate::netlink::sockdiag::Protocol::Udp);
+    let sockets = read.sockets;
     let inodes: BTreeSet<u32> = reported(field, &transports, &sockets).iter().map(|s| s.inode).collect();
     let owners = tokio::task::spawn_blocking(move || owners(&inodes))
         .await
         .map_err(|e| e.to_string())?;
-    Ok(SocketsRead { sockets, owners })
+    Ok(SocketsRead {
+        sockets,
+        owners,
+        udp_unreadable,
+    })
 }
 
 /// The `foreign_mark_socket` findings of the sockets [`reported`], each
@@ -259,11 +268,13 @@ pub fn marked(field: u32, sockets: &[Socket], owners: &BTreeMap<u32, Vec<Owner>>
 
 /// Whether the kernel's socket tables show a socket whose PolyWAN field
 /// holds `value` (a forgotten group's, FR-MARK-4); `None`, logged, when
-/// they cannot be read.
+/// they cannot be read, and when none was found while a protocol's table
+/// could not be listed (UDP on Raspberry Pi OS): unknown, not "none".
 pub async fn carrying(mask: crate::model::FwMask, value: crate::model::FieldValue) -> Option<bool> {
     let field = mask.mask();
     match crate::netlink::sockdiag::marked(field).await {
-        Ok(sockets) => Some(sockets.iter().any(|s| mask.field(s.mark) == value)),
+        Ok(read) if read.sockets.iter().any(|s| mask.field(s.mark) == value) => Some(true),
+        Ok(read) => read.unreadable.is_empty().then_some(false),
         Err(e) => {
             tracing::warn!("reading the socket tables for a forgotten group's value: {e}");
             None

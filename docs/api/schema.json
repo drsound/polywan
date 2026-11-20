@@ -2959,7 +2959,7 @@
           "$ref": "#/$defs/ForgetResult"
         },
         "sockets_left": {
-          "description": "For a released group, whether the kernel's socket tables still show\nsockets carrying its value (FR-API-3, FR-MARK-4); absent for the\nother kinds, and when the tables could not be read.",
+          "description": "For a released group, whether the kernel's socket tables still show\nsockets carrying its value (FR-API-3, FR-MARK-4); absent for the\nother kinds, and when the tables could not be read, or found none\nwhile a protocol's table could not be listed (unknown).",
           "type": [
             "boolean",
             "null"

@@ -423,6 +423,9 @@ pub struct Context {
     pub control: Option<(String, IpAddr, [u16; 3])>,
     /// The declared overlays whose interface is absent (the VPN down).
     pub absent: BTreeSet<String>,
+    /// The kernel cannot list UDP sockets (no `udp_diag`, Raspberry Pi
+    /// OS): the program behind a marked UDP rejection cannot be named.
+    pub udp_unreadable: bool,
 }
 
 impl Context {
@@ -491,9 +494,10 @@ pub fn classify(key: &Key, cx: &Context) -> Attribution {
             return Attribution::Overlay(i.clone());
         }
         // Only a socket whose own tuple and mark match names a program
-        // (PK9-D18).
+        // (PK9-D18), and only for the router's own packets.
         let program = cx.sockets.iter().find(|s| {
-            s.mark == key.mark
+            key.stage == Stage::Output
+                && s.mark == key.mark
                 && s.protocol == key.protocol
                 && s.remote.ip() == key.address
                 && Some(s.remote.port()) == key.port
@@ -512,6 +516,18 @@ fn unexplained(key: &Key) -> Attribution {
         Attribution::Dns
     } else {
         Attribution::Undeclared
+    }
+}
+
+/// What an undeclared or DNS report adds when its packets came from a
+/// router socket with a mark (only then could a socket name the program)
+/// over UDP on a kernel that cannot list UDP sockets: why no program is
+/// named.
+pub fn unnamed_note(key: &Key, cx: &Context) -> &'static str {
+    if cx.udp_unreadable && key.stage == Stage::Output && key.mark != 0 && key.protocol == "udp" {
+        " PolyWAN cannot name the program that sent them: this kernel cannot list UDP sockets (it has no udp_diag module), so a program that marks its own UDP sockets is reported this way."
+    } else {
+        ""
     }
 }
 
@@ -721,11 +737,12 @@ impl Tracker {
                             continue;
                         }
                         self.reported_at.push_back(now);
-                        let text = if *a == Attribution::Dns {
+                        let mut text = if *a == Attribution::Dns {
                             dns_text(k)
                         } else {
                             undeclared_text(k)
                         };
+                        text.push_str(unnamed_note(k, cx));
                         events.push(
                             NewEvent::new(
                                 EventBody::KillSwitchBlocked {

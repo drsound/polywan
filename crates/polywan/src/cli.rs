@@ -877,6 +877,16 @@ pub async fn forget(
     }
     // FR-MARK-4: sockets still carrying a forgotten group's value keep it
     // until they close.
+    if !json
+        && answer["result"] == "released"
+        && kind == crate::config::BindingKind::Group
+        && answer["sockets_left"].is_null()
+    {
+        crate::say!(
+            "if programs of group {name:?} are still running, restart them before another group takes number {}: PolyWAN could not check whether their sockets still carry it (the socket tables could not be read in full; PolyWAN's log says why), and a socket keeps the number until it closes",
+            answer["number"]
+        );
+    }
     if answer["sockets_left"] == true {
         eprintln!(
             "polywan forget: warning: sockets still carry group {name:?}'s number {}: they keep it until they close, and a group that takes the number next would claim their traffic; restart the programs that hold them",

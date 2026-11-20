@@ -2775,15 +2775,18 @@ fn tally(seen: &[(Seen, Entry)]) -> String {
 /// the cases would then prove nothing about it. Measured with 32 flows,
 /// idle: within 5–31 rounds on min (6.1), 1–53 on cur (7.1); under the
 /// gate's load faster; after nftables changes alone it never came (the
-/// defect needs a route change, 2026-11-01).
-fn reach_flagless(t: &Topology, f: &Polywan, dsts: &[IpAddr]) -> Result<Vec<(Seen, Entry)>> {
+/// defect needs a route change, 2026-11-01). On a Raspberry Pi 4 (6.18)
+/// it never came in 200 rounds (H1, 2026-11-20): on ARM the case ends
+/// with `None`, reported as skipped (not verified there), while the
+/// x86_64 targets keep failing so that a lost reproduction is seen.
+fn reach_flagless(t: &Topology, f: &Polywan, dsts: &[IpAddr]) -> Result<Option<Vec<(Seen, Entry)>>> {
     let completed = || f.log().matches("offload retirement completed").count();
     let mut seen = observe(t, dsts)?;
     for round in 0..200 {
         let flagless = seen.iter().filter(|(s, _)| *s == Seen::Flagless).count();
         if flagless > 0 {
             eprintln!("flagless after {round} rounds: {flagless} of {}", dsts.len());
-            return Ok(seen);
+            return Ok(Some(seen));
         }
         let before = completed();
         let change = if round % 2 == 0 { "add" } else { "del" };
@@ -2793,6 +2796,18 @@ fn reach_flagless(t: &Topology, f: &Polywan, dsts: &[IpAddr]) -> Result<Vec<(See
         std::thread::sleep(Duration::from_millis(500));
         seen = observe(t, dsts)?;
         eprintln!("round {round}: {}", tally(&seen));
+    }
+    // The observation after the last change counts too.
+    let flagless = seen.iter().filter(|(s, _)| *s == Seen::Flagless).count();
+    if flagless > 0 {
+        eprintln!("flagless after 200 rounds: {flagless} of {}", dsts.len());
+        return Ok(Some(seen));
+    }
+    if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
+        notice(
+            "no flow accelerated without its flag in 200 rounds: condition not reached, not verified on this machine: skipped",
+        );
+        return Ok(None);
     }
     anyhow::bail!("no flow accelerated without its flag in 200 rounds: the condition under test never came")
 }
@@ -2890,7 +2905,9 @@ fn as72_the_kill_switch_catches_connections_accelerated_without_their_flag() -> 
     let dsts: Vec<IpAddr> = (1..=FLAGLESS_FLOWS).map(|n| plan::server(fam, n)).collect();
     flow_counters(&t, &dsts)?;
     let _flows = t.start_flows(Node::Client, dsts.clone(), Duration::from_millis(50))?;
-    let seen = reach_flagless(&t, &f, &dsts)?;
+    let Some(seen) = reach_flagless(&t, &f, &dsts)? else {
+        return Ok(());
+    };
     eprintln!("before the kill switch: {}", tally(&seen));
     // Diagnostics (two runs under the gate's load showed one reset leaving
     // after the retirement): the RSTs to the servers traced, and the LAN.
@@ -2983,7 +3000,9 @@ fn as72_a_path_withdrawal_catches_connections_accelerated_without_their_flag() -
     let dsts: Vec<IpAddr> = (1..=FLAGLESS_FLOWS).map(|n| plan::server(fam, n)).collect();
     flow_counters(&t, &dsts)?;
     let _flows = t.start_flows(Node::Client, dsts.clone(), Duration::from_millis(50))?;
-    let seen = reach_flagless(&t, &f, &dsts)?;
+    let Some(seen) = reach_flagless(&t, &f, &dsts)? else {
+        return Ok(());
+    };
     let line = |e: &Entry| -> Result<Uplink> {
         let to = e.reply.as_ref().context("reply tuple")?.dst;
         for u in [Uplink::A, Uplink::B] {
@@ -4841,7 +4860,24 @@ fn as74_each_cause_suspends_and_resumes() -> Result<()> {
         )
     };
     let f = start(&t, &config("auto"))?;
-    let causes = causes();
+    // iptables-legacy needs the ip_tables module, which some kernels do
+    // not build (Raspberry Pi OS): that cause is left out there, said so;
+    // a module that loads (or is built in) keeps it, whatever else fails.
+    let legacy = std::process::Command::new("modprobe")
+        .args(["-q", "ip_tables"])
+        .status()
+        .context("modprobe ip_tables")?
+        .success();
+    let causes: Vec<Cause> = causes()
+        .into_iter()
+        .filter(|c| {
+            let keep = legacy || !c.add.starts_with("iptables-legacy");
+            if !keep {
+                notice(&format!("{} left out: modprobe ip_tables failed", c.name));
+            }
+            keep
+        })
+        .collect();
     for c in &causes {
         suspends_and_resumes(&t, &f, c, false, true)?;
     }
@@ -5145,7 +5181,7 @@ fn a4_ready(f: &Polywan) -> Result<bool> {
 /// are re-created for it (the table's handle kept: no whole replacement,
 /// no counter reset), the flowtable then lists the new wana and not the
 /// renamed-away device (Linux 6.1 and 6.12 keep a flowtable on the device
-/// it hooked; 7.0 and later follow the name), a's path becomes ready, and
+/// it hooked; 6.18 and 7.x follow the name), a's path becomes ready, and
 /// nothing is reported as a third party's change. Then, with every
 /// application failing (`firewall.nft_path`), the real device takes the
 /// name back: a's path stays not ready while the objects still hook the
@@ -5225,7 +5261,10 @@ fn as82_a_listed_name_taken_over_moves_the_offload_objects() -> Result<()> {
     // On a kernel that keeps a flowtable on the device it hooked, an
     // inspection meanwhile saw the veth under its new name and judged it
     // the kernel's doing (Codex PK12T-C7); later kernels list the name.
-    let keeps_devices = ::polywan::offload::kernel::Release::running().is_some_and(|k| k.version < (7, 0, 0));
+    // Read from the listing, not the version: 6.1 and 6.12 keep the
+    // device, 6.18 and 7.x follow the name (measured; the release between
+    // is not established).
+    let keeps_devices = listed_flowtable(&t, false)?.contains("wnew");
     if keeps_devices {
         assert!(
             failing.contains("the flowtable lists the devices it hooked under their current names"),

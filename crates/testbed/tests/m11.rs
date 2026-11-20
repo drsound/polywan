@@ -202,6 +202,9 @@ fn log_tail(f: &Polywan) -> String {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as88_unit_groups_mark_across_the_daemons_absence() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let slice = t.slice_name("g");
     let svc_cg = t.start_service("svc", None)?;
@@ -261,6 +264,9 @@ fn as88_unit_groups_mark_across_the_daemons_absence() -> Result<()> {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as88_a_recreated_control_group_is_attached_anew() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let cg = t.start_service("svc", None)?;
     let svc = t.service_name("svc");
@@ -302,6 +308,9 @@ fn as88_a_recreated_control_group_is_attached_anew() -> Result<()> {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as88_foreign_file_and_cleanup() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let cg = t.start_service("svc", None)?;
     let svc = t.service_name("svc");
@@ -363,6 +372,9 @@ fn remove_manifest(state: &Path) -> Result<()> {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as88_forget_group_online_and_offline() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let (cg1, cg2) = (t.start_service("one", None)?, t.start_service("two", None)?);
     let (one, two) = (t.service_name("one"), t.service_name("two"));
@@ -419,6 +431,9 @@ fn as88_forget_group_online_and_offline() -> Result<()> {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as88_a_slice_move_makes_a_runtime_conflict() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let slice = t.slice_name("g");
     t.start_service("anchor", Some(&slice))?;
@@ -471,6 +486,9 @@ fn as88_a_slice_move_makes_a_runtime_conflict() -> Result<()> {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as88_a_slice_holding_polywan_is_never_attached() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let slice = t.slice_name("own");
     t.start_service("anchor", Some(&slice))?;
@@ -610,6 +628,9 @@ fn journal(unit: &str) -> String {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as89_the_handshake_attaches_before_the_main_process() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let (svc, fc, other, free) = (
         t.service_name("svc"),
@@ -708,6 +729,9 @@ fn service_handshake(s: &serde_json::Value, unit: &str) -> Option<String> {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as89_effective_handshakes_are_checked() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let (good, plain, minus) = (t.service_name("good"), t.service_name("plain"), t.service_name("minus"));
     let policies = |minus_fallback: &str| {
@@ -861,6 +885,9 @@ fn kernel_log(token: &str) -> String {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as89_the_generator_writes_the_handshakes() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let (svc, open) = (t.service_name("svc"), t.service_name("open"));
     let slice = t.slice_name("g");
@@ -1112,6 +1139,9 @@ fn stderr(out: &std::process::Output) -> String {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as90_root_launches_are_marked_adopted_and_collected() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let f = &mut start_launchers(&t, &config(&[launcher_policy("web", "web", "b", "block")]), "root")?;
     let key = "launcher:web";
@@ -1186,6 +1216,9 @@ fn as90_root_launches_are_marked_adopted_and_collected() -> Result<()> {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as90_refusals_come_before_the_program_runs() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let f = &mut start_launchers(&t, &config(&[launcher_policy("web", "web", "b", "block")]), "root")?;
     let marker = t.exec_dir()?.join("ran");
@@ -1337,6 +1370,9 @@ fn in_system_scope(t: &Topology, c: &std::process::Command) -> Result<std::proce
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as90_attach_pid_within_the_callers_own_manager() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let user = test_user()?;
     let (uid, gid) = user;
@@ -1447,6 +1483,9 @@ fn as90_attach_pid_within_the_callers_own_manager() -> Result<()> {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as90_a_users_launch_over_its_message_bus() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let user = test_user()?;
     let _manager = UserManager::start(user.0)?;
@@ -1579,6 +1618,9 @@ fn user_service(user: (u32, u32), unit: &str, slice: &str) -> Result<String> {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as91_applications_are_attached_by_their_id() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let user = test_user()?;
     let uid = user.0;
@@ -1724,6 +1766,9 @@ impl Drop for Dirs {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as91_an_overflow_is_recovered_by_a_walk() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let user = test_user()?;
     let uid = user.0;
@@ -1771,6 +1816,9 @@ fn as91_an_overflow_is_recovered_by_a_walk() -> Result<()> {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as91_a_managers_watch_quota_is_shown_and_walked() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let user = test_user()?;
     let uid = user.0;
@@ -1834,6 +1882,9 @@ fn as91_a_managers_watch_quota_is_shown_and_walked() -> Result<()> {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as91_an_application_and_a_launcher_never_share_a_scope() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let user = test_user()?;
     let _manager = UserManager::start(user.0)?;
@@ -1887,6 +1938,9 @@ const UNMATCHED_WITHIN: Duration = Duration::from_secs(10);
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as91_moved_scopes_are_followed() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let user = test_user()?;
     let uid = user.0;
@@ -2051,6 +2105,9 @@ fn as91_moved_scopes_are_followed() -> Result<()> {
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as91_a_launch_whose_record_cannot_be_written_is_acknowledged() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
     let t = build();
     let user = test_user()?;
     let _manager = UserManager::start(user.0)?;

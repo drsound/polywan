@@ -1143,7 +1143,7 @@ fn private_host(fam: Family) -> (&'static str, &'static str) {
 /// "keep"` (the default), each exchanging before the operation: the filter
 /// and its exception stay while the daemon is stopped, and the same
 /// connection exchanges throughout, within the continuity bound. On Linux
-/// 7.0 to 7.2 a start can reset it (a kernel defect, m5's
+/// 6.18 and later a start can reset it (a kernel defect, m5's
 /// `set_commit_bug`), which is reported per operation, not failed; the
 /// kernel's release is printed.
 #[test]
@@ -1202,7 +1202,9 @@ fn as97_a_local_session_survives_the_restart_and_the_upgrade() -> Result<()> {
         for (fam, session) in sessions {
             let r = session.stop()?;
             if set_commit_bug() && r.errno == Some(104) {
-                eprintln!("{op}: the {fam} session was reset at a start (Linux 7.0 to 7.2): {r:?}");
+                notice(&format!(
+                    "{op}: the {fam} session was reset at a start (Linux 6.18 and later): {r:?}"
+                ));
                 continue;
             }
             assert!(

@@ -4,7 +4,9 @@
 //! families whose mark has a bit outside PolyWAN's field, filtered in the
 //! kernel (`INET_DIAG_BC_MARK_COND`, which needs `CAP_NET_ADMIN`, as does
 //! the mark itself, `INET_DIAG_MARK`). A protocol whose diagnostics module
-//! is missing (`tcp_diag`, `udp_diag`) is skipped: it raises nothing.
+//! is missing (`tcp_diag`, `udp_diag`; Raspberry Pi OS builds no
+//! `udp_diag`) is skipped: the read says so, and the first skip of each
+//! protocol is logged once.
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -141,27 +143,54 @@ fn request(seq: u32, family: u8, protocol: u8, outside: u32) -> Vec<u8> {
     m
 }
 
+/// A read of the socket tables: the sockets found, and the protocols whose
+/// table the kernel cannot list (no diagnostics module), whose sockets the
+/// read could not see.
+#[derive(Debug, Default)]
+pub struct Marked {
+    pub sockets: Vec<Socket>,
+    pub unreadable: Vec<Protocol>,
+}
+
 /// The TCP and UDP sockets of both families whose mark has a bit of
 /// `outside`, within [`DEADLINE`].
-pub async fn marked(outside: u32) -> Result<Vec<Socket>, ReadError> {
+pub async fn marked(outside: u32) -> Result<Marked, ReadError> {
     tokio::time::timeout(DEADLINE, read_all(outside))
         .await
         .unwrap_or(Err(ReadError::TimedOut))
 }
 
-async fn read_all(outside: u32) -> Result<Vec<Socket>, ReadError> {
+/// Whether the first skip of TCP, of UDP was logged.
+static LOGGED: [std::sync::atomic::AtomicBool; 2] = [
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+];
+
+async fn read_all(outside: u32) -> Result<Marked, ReadError> {
     let mut socket = TokioSocket::new(NETLINK_SOCK_DIAG)?;
     socket.socket_mut().bind_auto()?;
-    let mut out = Vec::new();
+    let mut out = Marked::default();
     let mut bytes = 0usize;
     let mut seq = 0u32;
     for family in [AF_INET, AF_INET6] {
         for protocol in [Protocol::Tcp, Protocol::Udp] {
             seq += 1;
             match dump(&mut socket, seq, family, protocol, outside, &mut bytes).await {
-                Ok(v) => out.extend(v),
+                Ok(v) => out.sockets.extend(v),
                 // No diagnostics module for the protocol.
-                Err(ReadError::Kernel(ENOENT)) => {}
+                Err(ReadError::Kernel(ENOENT)) => {
+                    if !out.unreadable.contains(&protocol) {
+                        out.unreadable.push(protocol);
+                    }
+                    let logged = &LOGGED[usize::from(protocol == Protocol::Udp)];
+                    if !logged.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        let p = protocol.as_str();
+                        let up = p.to_uppercase();
+                        tracing::info!(
+                            "nothing to do for routing: this kernel cannot list {up} sockets (it has no {p}_diag module), so a program that marks its {up} sockets is not reported, a destination of it that the kill switch blocks and nothing else explains is reported as a possible undeclared VPN or as blocked DNS, and polywan forget group cannot tell whether {up} sockets still carry a released number"
+                        );
+                    }
+                }
                 Err(e) => return Err(e),
             }
         }

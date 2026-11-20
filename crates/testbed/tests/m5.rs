@@ -3017,7 +3017,9 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
         r.ip(&c)?;
     }
     // A program of the router marking its socket outside the field (the
-    // lowest bit outside it).
+    // lowest bit outside it): a TCP listener, which every kernel lists
+    // (UDP needs udp_diag, which Raspberry Pi OS lacks; kernel_netlink
+    // covers reading UDP sockets).
     let outside = !field & (!field).wrapping_neg();
     let log = t.dir().join("marked-socket.log");
     let mut marked = r.spawn(
@@ -3025,7 +3027,7 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
         [
             "-c",
             &format!(
-                "import socket, time\ns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\ns.setsockopt(socket.SOL_SOCKET, 36, {outside:#x})\ns.bind(('0.0.0.0', 4999))\nprint('bound', flush=True)\ntime.sleep(300)\n"
+                "import socket, time\ns = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\ns.setsockopt(socket.SOL_SOCKET, 36, {outside:#x})\ns.bind(('0.0.0.0', 4999))\ns.listen()\nprint('bound', flush=True)\ntime.sleep(300)\n"
             ),
         ],
         &log,
@@ -3048,7 +3050,7 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
         assert!(check.contains("inet foreign tsmod"), "{check}");
         assert!(!check.contains("inet foreign tsown"), "Tailscale's own shape: {check}");
         expect_code_in_log(&check, Code::ForeignMarkSocket);
-        assert!(check.contains("udp 0.0.0.0:4999"), "{check}");
+        assert!(check.contains("tcp 0.0.0.0:4999"), "{check}");
     }
     f.start(&t)?;
     f.wait_installed(&t)?;
@@ -3087,7 +3089,7 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
         f.wait_status(&t, "the marked socket", Duration::from_secs(5), |s| {
             s["findings"]["entries"].as_array().into_iter().flatten().any(|x| {
                 x["code"] == Code::ForeignMarkSocket.as_str()
-                    && x["object"]["name"] == "udp 0.0.0.0:4999"
+                    && x["object"]["name"] == "tcp 0.0.0.0:4999"
                     && x["summary"].as_str().is_some_and(|m| m.contains("python3"))
             })
         })?;
@@ -4115,12 +4117,14 @@ fn as97_a_local_session_survives_restarts_with_keep() -> Result<()> {
     }
     std::thread::sleep(Duration::from_secs(1));
     let r = session.stop()?;
-    // Linux 7.0 to 7.2 see a new interval set empty while they commit the
+    // Linux 6.18 and later see a new interval set empty while they commit the
     // table that each start creates again, so a packet leaving at that
     // instant can be rejected (fixed upstream by 1e3b9e1c77fe; a limit in
     // docs/troubleshooting.md): the session survives only usually.
     if set_commit_bug() && r.errno == Some(104) {
-        eprintln!("the session was reset at a start (Linux 7.0 to 7.2): {r:?}");
+        notice(&format!(
+            "the session was reset at a start (Linux 6.18 and later): {r:?}"
+        ));
         return Ok(());
     }
     assert!(r.continuous(Duration::from_secs(2)), "the session: {r:?}");

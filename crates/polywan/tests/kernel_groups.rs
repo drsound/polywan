@@ -19,9 +19,44 @@ use polywan::groups::{avail, program};
 use polywan::model::{FieldValue, FwMask, Number};
 
 mod common;
-use common::{private_netns, sh};
+use common::{notice, private_netns, sh};
 
 const HELPER: &str = "POLYWAN_KERNEL_GROUPS_HELPER";
+
+/// Why the eBPF loader cannot create links on this kernel, when it is the
+/// known misread (Raspberry Pi OS: it reads the kernel's version as older
+/// than 5.7), so that groups are unavailable (FR-GRP-1's `Loader`, checked
+/// by the availability test below). Only that misread on ARM: any other
+/// failure, and any failure on the x86_64 targets, leaves the tests to run
+/// and fail.
+fn known_misread() -> Option<String> {
+    let e = program::loader_creates_links().err()?;
+    let misread = matches!(&e, program::Error::LoaderCannotLink { version: Some(v) } if epoch_as_major(v));
+    (misread && cfg!(any(target_arch = "aarch64", target_arch = "arm"))).then(|| e.to_string())
+}
+
+/// The misread's signature: Debian's epoch (`1:6.18.50`) read as the
+/// major version (`1.6.18`); no kernel PolyWAN supports is below 3.
+fn epoch_as_major(version: &str) -> bool {
+    version
+        .split('.')
+        .next()
+        .and_then(|m| m.parse::<u32>().ok())
+        .is_some_and(|m| m < 3)
+}
+
+/// True, with a line saying the test is skipped and why, where
+/// [`known_misread`] says so.
+fn skip_without_links() -> bool {
+    let Some(why) = known_misread() else {
+        return false;
+    };
+    let test = std::thread::current().name().unwrap_or("this test").to_owned();
+    notice(&format!(
+        "{test}: groups are unavailable on this platform ({why}): skipped"
+    ));
+    true
+}
 
 fn group(n: u8) -> FieldValue {
     FieldValue::group(Number::new(n).unwrap())
@@ -141,6 +176,9 @@ fn mark_helper() {
 #[test]
 #[ignore = "needs root, cgroup v2 and bpffs"]
 fn fr_grp_1_the_program_marks_sockets_created_in_its_control_group() {
+    if skip_without_links() {
+        return;
+    }
     private_netns();
     let cg = Cg::new("mark");
     let sub = cg.below("sub");
@@ -173,12 +211,17 @@ fn fr_grp_1_tags_are_stable_on_one_kernel() {
     assert_ne!(a.tag(), c.tag());
     assert_ne!(a.tag(), d.tag());
     assert_ne!(a.tag(), program::load_inert().unwrap().tag());
-    program::loader_creates_links().expect("the loader reads this kernel as 5.7 or later");
+    if !skip_without_links() {
+        program::loader_creates_links().expect("the loader reads this kernel as 5.7 or later");
+    }
 }
 
 #[test]
 #[ignore = "needs root, cgroup v2 and bpffs"]
 fn fr_grp_1_a_pinned_link_survives_and_is_adopted_by_its_facts() {
+    if skip_without_links() {
+        return;
+    }
     private_netns();
     let dir = PinDir::new("adopt");
     let cg = Cg::new("adopt");
@@ -246,6 +289,9 @@ fn holds_a_link() -> bool {
 #[test]
 #[ignore = "needs root, cgroup v2 and bpffs"]
 fn fr_grp_1_a_recreated_control_group_is_another_one() {
+    if skip_without_links() {
+        return;
+    }
     private_netns();
     let dir = PinDir::new("recreated");
     let cg = Cg::new("recreated");
@@ -297,6 +343,9 @@ fn wait_facts(path: &Path, ready: impl Fn(&pins::Facts) -> bool) -> pins::Facts 
 #[test]
 #[ignore = "needs root, cgroup v2 and bpffs"]
 fn fr_grp_1_abandoned_test_pins_go_and_the_others_stay() {
+    if skip_without_links() {
+        return;
+    }
     private_netns();
     let dir = PinDir::new("tests");
     let cg = Cg::new("tests");
@@ -333,7 +382,21 @@ fn fr_grp_1_the_availability_test_passes_and_leaves_no_pin() {
     private_netns();
     let report = avail::report(false, Some((0xff00_0000, 0xa1)));
     assert!(report.bpf_allowed);
-    assert_eq!(report.groups, Some(avail::Groups::Available));
+    // Where the loader cannot create links (Raspberry Pi OS), the test
+    // reports groups unavailable with that reason and leaves no pin either.
+    match known_misread() {
+        None => assert_eq!(report.groups, Some(avail::Groups::Available)),
+        Some(_) => assert!(
+            matches!(
+                report.groups,
+                Some(avail::Groups::Unavailable {
+                    missing: avail::Missing::Loader,
+                    ..
+                })
+            ),
+            "{report:?}"
+        ),
+    }
     let inv = pins::inventory().unwrap();
     assert!(
         !inv.pins

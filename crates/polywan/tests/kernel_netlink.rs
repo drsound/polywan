@@ -16,7 +16,7 @@ use polywan::plan::{self, Input, PathInput, ReadyPath};
 use polywan::select;
 
 mod common;
-use common::{private_netns, sh, unshared_sleeper};
+use common::{notice, private_netns, sh, unshared_sleeper};
 
 /// The validated and resolved configuration (ids in configuration order).
 fn resolved(text: &str) -> config::Resolved {
@@ -1059,12 +1059,20 @@ async fn marked_sockets_are_read_through_the_kernels_filter() {
     let unmarked = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let tcp6 = std::net::TcpListener::bind("[::1]:0").unwrap();
     mark(&tcp6, 0x0102_0000);
-    let found = polywan::netlink::sockdiag::marked(0x00ff_ffff).await.unwrap();
+    let read = polywan::netlink::sockdiag::marked(0x00ff_ffff).await.unwrap();
+    let found = &read.sockets;
     let by_inode = |fd: i32| found.iter().find(|s| s.inode == inode(fd));
-    let s = by_inode(outside.as_raw_fd()).expect("the socket marked outside the field");
-    assert_eq!(s.mark, 0x1);
-    assert_eq!(s.local, outside.local_addr().unwrap());
-    assert_eq!(s.protocol, polywan::netlink::sockdiag::Protocol::Udp);
+    // Without udp_diag (Raspberry Pi OS) the UDP part is skipped, and the
+    // read must say that it could not list UDP sockets.
+    if read.unreadable.contains(&polywan::netlink::sockdiag::Protocol::Udp) {
+        notice("no udp_diag on this kernel: the UDP part skipped");
+        assert!(by_inode(outside.as_raw_fd()).is_none());
+    } else {
+        let s = by_inode(outside.as_raw_fd()).expect("the socket marked outside the field");
+        assert_eq!(s.mark, 0x1);
+        assert_eq!(s.local, outside.local_addr().unwrap());
+        assert_eq!(s.protocol, polywan::netlink::sockdiag::Protocol::Udp);
+    }
     let t = by_inode(tcp6.as_raw_fd()).expect("the IPv6 listener with a bit outside");
     assert_eq!(t.mark, 0x0102_0000);
     assert_eq!(t.local, tcp6.local_addr().unwrap());

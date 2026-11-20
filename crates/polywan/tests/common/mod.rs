@@ -16,6 +16,13 @@ pub fn private_netns() {
     );
 }
 
+/// A line for the operator that libtest does not capture (a passing
+/// test's `eprintln!` is shown only on failure): a skip, a part left out.
+pub fn notice(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
 /// Runs a shell command and asserts that it succeeds.
 pub fn sh(cmd: &str) {
     let ok = Command::new("sh").args(["-c", cmd]).status().expect("sh").success();
