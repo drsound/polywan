@@ -416,12 +416,14 @@
         "identity_conflict",
         "identity_hint_inherited_address",
         "identity_hint_replaced_device",
+        "interface_is_port",
         "gateway_hidden_by_vpn",
         "ra_observation_unavailable",
         "gateway_nexthop_group",
         "ipv6_gateway_missing",
         "accept_ra_disabled",
         "sysctl_differs",
+        "sysctl_changes_planned",
         "downlink_prefix_missing",
         "probe_target_local",
         "notrack_rules",
@@ -2297,6 +2299,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "interface_is_port": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "ipv6_gateway_missing": {
               "format": "uint64",
               "minimum": 0,
@@ -2598,6 +2605,11 @@
               "type": "integer"
             },
             "strategy_unused": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "sysctl_changes_planned": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -3419,6 +3431,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "interface_is_port": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "ipv6_gateway_missing": {
               "format": "uint64",
               "minimum": 0,
@@ -3724,6 +3741,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "sysctl_changes_planned": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "sysctl_differs": {
               "format": "uint64",
               "minimum": 0,
@@ -3878,6 +3900,13 @@
           },
           "type": "array"
         },
+        "identify_instead": {
+          "description": "For a port, the devices to identify instead: the first up its chain\nof masters that is not a port, then the VLAN devices over it that\nhave an address of broader scope than link-local; empty for a port of\nOpen vSwitch, whose bridge the kernel does not name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "index": {
           "format": "uint32",
           "minimum": 0,
@@ -3895,7 +3924,7 @@
           "type": "string"
         },
         "line": {
-          "description": "The line that identifies it in the configuration; absent when no\nline can (a name the configuration does not accept, no permanent\naddress of its own).",
+          "description": "The line that identifies it in the configuration; absent when no\nline can (a name the configuration does not accept, no permanent\naddress of its own) or should (a port).",
           "type": [
             "string",
             "null"
@@ -3905,6 +3934,13 @@
           "type": "string"
         },
         "permanent_address": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port_of": {
+          "description": "A port's immediate master: the bridge, bond, team or Open vSwitch\ndatapath it belongs to (§9).",
           "type": [
             "string",
             "null"

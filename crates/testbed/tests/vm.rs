@@ -4015,10 +4015,12 @@ fn vm_armv7_control_group_ids_exceed_32_bits() {
     );
 }
 
-/// The active findings of `code` in a status document, by object name.
+/// The active findings of `code` in a status document, or the findings of
+/// a `check-config --json` answer, by object name.
 fn findings_of(s: &serde_json::Value, code: &str) -> Vec<String> {
     s["findings"]["entries"]
         .as_array()
+        .or_else(|| s["findings"].as_array())
         .into_iter()
         .flatten()
         .filter(|f| f["code"] == code)
@@ -4775,9 +4777,14 @@ fn vm_identity_hints_and_one_device_named_twice() {
     //   with a named `wanz`, c matches wana until a rename to wanz makes
     //   the same conflict at runtime, and a rename back ends it.
     // - A bond that takes wana in inherits its address as its current one:
-    //   with a identified by wana's permanent address, the bond is named as
-    //   a hint (`identity_hint_inherited_address`), never matched (a keeps
-    //   wana, the bond's port), and the hint clears when the bond goes.
+    //   with a identified by wana's permanent address, a keeps wana, the
+    //   bond's port, reported by `interface_is_port` naming the bond (in the
+    //   status and online `check-config`), no hint; the bond is never
+    //   matched, and the finding clears when the bond goes.
+    // - A device given the configured permanent address of an absent
+    //   adapter as its current address (a bridge): named as a hint
+    //   (`identity_hint_inherited_address`), never matched, cleared when it
+    //   goes.
     each_where(
         "vm_identity_hints_and_one_device_named_twice",
         |c| c.mode == Mode::Router && c.lines == Manager::Ifupdown,
@@ -4879,6 +4886,7 @@ fn vm_identity_hints_and_one_device_named_twice() {
             status_where(m, "a matches wana", Duration::from_secs(30), |s| {
                 uplink_entry(s, "a")["device"]["name"] == "wana"
             })?;
+            const PORT: ::polywan::doc::Code = ::polywan::doc::Code::InterfaceIsPort;
             // On debian13-server a new bond kept an address of its own after
             // the enslaving (measured; systemd-udev's MACAddressPolicy is the
             // likely cause, not verified): the adapter's address is set on
@@ -4892,16 +4900,62 @@ fn vm_identity_hints_and_one_device_named_twice() {
                 current.trim() == mac,
                 "bond0's current address {current:?}, wana's {mac}"
             );
-            let s = status_where(m, "bond0 hinted", Duration::from_secs(10), |s| {
+            let s = status_where(m, "a's device reported as bond0's port", Duration::from_secs(10), |s| {
+                findings_full(s, PORT.as_str()).iter().any(|(o, summary, detail)| {
+                    o == "a"
+                        && summary.contains("names wana, which is a port of bond0")
+                        && detail.starts_with("Identify bond0 instead")
+                })
+            })?;
+            ::polywan::doc::testing::expect_code(&s, PORT);
+            ensure!(
+                findings_full(&s, "identity_hint_inherited_address").is_empty(),
+                "a matched port is no hint: {s}"
+            );
+            let a = uplink_entry(&s, "a");
+            ensure!(a["device"]["name"] == "wana", "the bond is never matched: {a}");
+            // A warning leaves check-config successful.
+            let out = m.sh("polywan check-config --json")?;
+            let answer: serde_json::Value =
+                serde_json::from_str(out.trim()).with_context(|| format!("check-config: {out}"))?;
+            ::polywan::doc::testing::expect_code(&answer, PORT);
+            ensure!(
+                findings_of(&answer, PORT.as_str()).contains(&"a".to_owned()),
+                "online check-config reports it: {answer}"
+            );
+            m.sh("ip link set wana nomaster && ip link del bond0")?;
+            status_where(m, "the port finding cleared", Duration::from_secs(10), |s| {
+                findings_full(s, PORT.as_str()).is_empty()
+            })?;
+            // An absent adapter's address on a bridge.
+            let spare = Nic::spare(0).mac_lower();
+            let config = testbed::polywan::config(
+                &[UplinkSpec::new(Uplink::A), UplinkSpec::new(Uplink::B)],
+                &Family::ALL,
+                &HealthSpec::fast(),
+                "",
+                "",
+            )
+            .replace("interface = \"wana\"", &format!("permanent_mac = \"{spare}\""));
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            status_where(m, "a without a device", Duration::from_secs(30), |s| {
+                uplink_entry(s, "a")["unmatched"] == "no_device"
+            })?;
+            m.sh(&format!(
+                "ip link add br9 address {spare} type bridge && ip link set br9 up"
+            ))?;
+            let s = status_where(m, "br9 hinted", Duration::from_secs(10), |s| {
                 findings_full(s, "identity_hint_inherited_address")
                     .iter()
                     .any(|(o, summary, detail)| {
-                        o == "bond0" && summary.contains(&mac) && detail.contains("interface = \"bond0\"")
+                        o == "br9" && summary.contains(&spare) && detail.contains("interface = \"br9\"")
                     })
             })?;
-            let a = uplink_entry(&s, "a");
-            ensure!(a["device"]["name"] == "wana", "the bond is never matched: {a}");
-            m.sh("ip link set wana nomaster && ip link del bond0")?;
+            ensure!(
+                uplink_entry(&s, "a")["unmatched"] == "no_device",
+                "the bridge is never matched: {s}"
+            );
+            m.sh("ip link del br9")?;
             status_where(m, "the hint cleared", Duration::from_secs(10), |s| {
                 findings_full(s, "identity_hint_inherited_address").is_empty()
             })?;

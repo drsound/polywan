@@ -1014,6 +1014,11 @@ impl ObservedAddress {
         self.scope == 0
     }
 
+    /// Of global or site scope: neither link-local nor host.
+    pub fn routable(&self) -> bool {
+        self.scope < 253
+    }
+
     pub fn tentative(&self) -> bool {
         self.flags.contains(AddressFlags::Tentative)
     }

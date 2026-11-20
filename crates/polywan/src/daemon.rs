@@ -1774,7 +1774,7 @@ pub async fn run(opts: Options) -> Result<()> {
     let checked = config::load(&opts.config).map_err(|e| ConfigRefused(e.to_string()))?;
     // FR-CFG-8: the warnings of the file, in the startup log.
     for w in &checked.warnings {
-        warn!("{} {w}", w.code.as_str());
+        log_finding(w);
     }
     // FR-CFG-5: nothing configured runs before its ownership is verified;
     // FR-HOOK-3: no subprocess may inherit a descriptor of ours.
@@ -1962,7 +1962,7 @@ pub async fn run(opts: Options) -> Result<()> {
     // last names read for the hints only.
     let none = BTreeMap::new();
     let last_names = manifest.as_ref().map_or(&none, |m| &m.last_names);
-    let identification = crate::identify::identify(&cfg, &system.links, last_names);
+    let identification = crate::identify::identify_in(&cfg, &system, last_names);
     // FR-CT-2 compares the devices below the configured interfaces too,
     // a PPPoE line's as identified now (night decision 26).
     let below = {
@@ -2025,11 +2025,7 @@ pub async fn run(opts: Options) -> Result<()> {
             return Err(ConfigRefused(refused.join("; ")).into());
         }
         for d in c.online.iter().filter(|d| !d.is_error()) {
-            if d.severity == crate::doc::CheckSeverity::Info {
-                info!("{} {d}", d.code.as_str());
-            } else {
-                warn!("{} {d}", d.code.as_str());
-            }
+            log_finding(d);
         }
         Some(c)
     };
@@ -2910,8 +2906,9 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
         .await
         .map_err(|e| anyhow::anyhow!("dump: {e}"))?
         .system;
-    // FR-DISC-1: both identity conflicts, reported without refusing.
-    let identification = crate::identify::identify(cfg, &system.links, &BTreeMap::new());
+    // FR-DISC-1: both identity conflicts, reported without refusing, and
+    // the ports named as lines (FR-CFG-12).
+    let identification = crate::identify::identify_in(cfg, &system, &BTreeMap::new());
     f.extend(checks::identification(cfg, &identification));
     // FR-DISC-3's cold-start diagnostic, without the running daemon's
     // retained gateways (its status reports those).
@@ -3078,24 +3075,30 @@ async fn system_findings(
     f.extend(checks::targets(&checks::local_addresses(system), cfg, identification));
     f.extend(checks::accept_ra(cfg, identification, sysctl::read));
     // §4.6: in the startup log and in `check-config` (FR-API-8).
+    // With manage_sysctls = true the settings PolyWAN will change are one
+    // information, without it each one is a warning.
     match sysctl::differences(&sysctl::desired(cfg, identification), sysctl::read) {
+        Ok(differences) if cfg.routing.manage_sysctls => {
+            if let Some((summary, detail)) = sysctl::planned_texts(&differences) {
+                f.info(
+                    Code::SysctlChangesPlanned,
+                    Object::setting("routing.manage_sysctls"),
+                    summary,
+                    detail,
+                );
+            }
+        }
         Ok(differences) => {
             for d in differences {
                 let (key, value) = (d.setting.display(), d.setting.value);
-                let (summary, detail) = if cfg.routing.manage_sysctls {
-                    (
-                        format!("{key} is {} and will be set to {value}", d.current),
-                        "Nothing to do: PolyWAN sets it as it starts; cleanup restores the earlier value.".to_owned(),
-                    )
-                } else {
-                    (
-                        format!("{key} is {} and should be {value}", d.current),
-                        format!(
-                            "Set it with sysctl -w {key}={value}, and in a file of /etc/sysctl.d to keep it after a reboot, or set manage_sysctls = true to let PolyWAN set it. Why: with manage_sysctls = false PolyWAN leaves the sysctls to you, and its routing relies on this value."
-                        ),
-                    )
-                };
-                f.warning(Code::SysctlDiffers, Object::setting(&key), summary, detail);
+                f.warning(
+                    Code::SysctlDiffers,
+                    Object::setting(&key),
+                    format!("{key} is {} and should be {value}", d.current),
+                    format!(
+                        "Set it with sysctl -w {key}={value}, and in a file of /etc/sysctl.d to keep it after a reboot, or set manage_sysctls = true to let PolyWAN set it. Why: with manage_sysctls = false PolyWAN leaves the sysctls to you, and its routing relies on this value."
+                    ),
+                );
             }
         }
         Err(e) => warn!("reading the sysctls PolyWAN compares: {e}"),
@@ -3417,9 +3420,19 @@ fn reasons(findings: &[Finding]) -> Vec<Code> {
 /// before the status says so (FR-CFG-18).
 const FILE_CHANGED_AFTER: Duration = Duration::from_secs(60);
 
+/// A finding that refuses nothing, in the log at its severity's level:
+/// information at info, the rest at warn.
+fn log_finding(d: &Diagnostic) {
+    if d.severity == crate::doc::CheckSeverity::Info {
+        info!("{} {d}", d.code.as_str());
+    } else {
+        warn!("{} {d}", d.code.as_str());
+    }
+}
+
 fn report(f: &checks::Findings) -> Result<()> {
     for w in f.items.iter().filter(|d| !d.is_error()) {
-        warn!("{} {w}", w.code.as_str());
+        log_finding(w);
     }
     for n in &f.notes {
         warn!("{n}");
@@ -4834,8 +4847,23 @@ impl Daemon {
         }
         // The identification first: what follows reads it (FR-DISC-1,
         // Fable PK12-F2). The previous one still attributes a deleted
-        // device (`uplink_on` reads the paths' last discovered index).
-        let previous = matches!(change, Change::Link(_)).then(|| self.identify());
+        // device (`uplink_on` reads the paths' last discovered index). An
+        // address changes no match, only, on a VLAN device, the devices a
+        // port's block should name instead (FR-CFG-12).
+        let previous = match change {
+            Change::Link(_) => Some(self.identify()),
+            Change::Address(i)
+                if !self.identification.ports.is_empty()
+                    && self
+                        .system
+                        .links
+                        .get(&i)
+                        .is_some_and(crate::identify::may_be_named_instead) =>
+            {
+                Some(self.identify())
+            }
+            _ => None,
+        };
         // Routes of main through an uplink are kept or not by the uplinks'
         // indexes: a change of them re-reads main (PK9-F21).
         if matches!(change, Change::Link(_)) && self.scope.resolve(&self.system.links) {
@@ -8371,7 +8399,7 @@ impl Daemon {
     /// Identifies the configuration's devices in the view again (FR-DISC-1);
     /// the previous identification when it changed.
     fn identify(&mut self) -> Option<crate::identify::Identification> {
-        let new = crate::identify::identify(&self.cfg, &self.system.links, &self.manifest.last_names);
+        let new = crate::identify::identify_in(&self.cfg, &self.system, &self.manifest.last_names);
         if new == self.identification {
             return None;
         }
@@ -12496,7 +12524,7 @@ impl Daemon {
             return self.reload_failed(digest, errors);
         }
         for w in &v.warnings {
-            warn!("{} {w}", w.code.as_str());
+            log_finding(w);
         }
         let checked = ReloadMeta {
             digest,

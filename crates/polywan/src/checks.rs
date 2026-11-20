@@ -1397,6 +1397,26 @@ pub fn identification(config: &Resolved, identification: &Identification) -> Fin
             }
         }
     }
+    for (b, port) in &identification.ports {
+        let (object, what) = block(b);
+        let Some(device) = identification.device(*b) else {
+            continue;
+        };
+        let advice = crate::groups::report::capitalised(&port.advice(&device.name));
+        let line = match port.target().filter(|t| crate::config::check_interface_name(t).is_ok()) {
+            Some(t) => format!("interface = \"{t}\""),
+            None => "the line polywan interfaces gives for that device".to_owned(),
+        };
+        f.warning(
+            Code::InterfaceIsPort,
+            object,
+            format!("{what} names {}, which is a port of {}", device.name, port.master),
+            format!(
+                "{advice}: write {line} for {what} in the PolyWAN configuration, replacing its interface or permanent_mac line. Why: a port's traffic goes through the device it belongs to, which carries the line's addresses and routes, so PolyWAN's routes and rules on {} would not be the line's (FR-CFG-12)",
+                device.name
+            ),
+        );
+    }
     f
 }
 

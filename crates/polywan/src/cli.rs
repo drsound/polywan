@@ -152,20 +152,35 @@ pub(crate) fn sandbox_documentation() -> String {
 
 /// The human output of `check-config` (§9): grouped by code, each finding
 /// as its summary (after its line, if any), then its detail below it, and
-/// where each code is explained.
+/// where each code is explained; `sysctl_changes_planned` on one line
+/// (§4.6), its detail in `--json`.
 fn print_grouped(diagnostics: &[Diagnostic]) {
     let mut codes: Vec<_> = diagnostics.iter().map(|d| (d.severity, d.code)).collect();
     codes.sort();
     codes.dedup();
     for (severity, code) in codes {
-        crate::say!("{} {}:", severity.as_str(), code.as_str());
+        let one_line = one_line(code);
+        if !one_line {
+            crate::say!("{} {}:", severity.as_str(), code.as_str());
+        }
         for d in diagnostics.iter().filter(|d| d.code == code && d.severity == severity) {
-            crate::say!("  {}\n    {}", summary_line(d), d.detail());
+            if one_line {
+                crate::say!("{} {}: {}", severity.as_str(), code.as_str(), d.summary());
+            } else {
+                crate::say!("  {}\n    {}", summary_line(d), d.detail());
+            }
         }
     }
     if !diagnostics.is_empty() {
         crate::say!("Each code is explained at {}", codes_documentation());
     }
+}
+
+/// Whether the human `check-config` shows a code's findings on one line
+/// each, severity, code and summary (`sysctl_changes_planned`, §4.6),
+/// their detail in `--json` only.
+pub(crate) fn one_line(code: crate::doc::Code) -> bool {
+    code == crate::doc::Code::SysctlChangesPlanned
 }
 
 /// A diagnostic's summary after its line, if any.

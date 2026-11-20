@@ -2,6 +2,7 @@
 //! (`net/ipv4/conf/wan0.100/rp_filter`), never dotted names, because
 //! interface names can contain dots.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -225,6 +226,102 @@ pub fn differences(settings: &[Setting], read: impl Fn(&str) -> io::Result<Strin
     Ok(v)
 }
 
+/// `sysctl_changes_planned`'s summary and detail (§4.6): the settings
+/// PolyWAN will change, none without a difference. A per-interface setting
+/// is grouped across the interfaces whose current value is the same, and
+/// the settings of one set of interfaces follow that set, named once (a
+/// router with many lines changes the same few settings on each). The
+/// detail stays within a finding's bound (4096 bytes, FR-API-7): a host
+/// whose lines' settings differ in many unrelated ways can exceed it, and
+/// the settings left out are then counted ("and N more settings").
+pub fn planned_texts(differences: &[Difference]) -> Option<(String, String)> {
+    if differences.is_empty() {
+        return None;
+    }
+    // (the setting with INTERFACE, current, new) → (interface, own name).
+    type Members<'a> = Vec<(&'a str, String)>;
+    let mut by_setting: BTreeMap<(String, &str, &str), Members<'_>> = BTreeMap::new();
+    // Each entry of the detail with the number of settings it covers.
+    let mut entries: Vec<(String, usize)> = Vec::new();
+    for d in differences {
+        let s = &d.setting;
+        match (&s.interface, s.family, s.key.rsplit('/').next()) {
+            (Some(i), Some(family), Some(leaf)) => by_setting
+                .entry((
+                    dotted(per_interface(family, "INTERFACE", leaf, s.value).key),
+                    d.current.as_str(),
+                    s.value,
+                ))
+                .or_default()
+                .push((i.as_str(), s.display())),
+            _ => entries.push((format!("{} from {} to {}", s.display(), d.current, s.value), 1)),
+        }
+    }
+    // The interface sets → their settings; should the sets not fit (each
+    // line missing a different setting), the interfaces named once and
+    // each setting on all of them, or all but the few it leaves out.
+    let mut by_set: BTreeMap<Vec<&str>, Vec<String>> = BTreeMap::new();
+    for ((key, current, value), mut members) in by_setting {
+        members.sort_unstable();
+        if let [(_, own)] = members.as_slice() {
+            entries.push((format!("{own} from {current} to {value}"), 1));
+        } else {
+            by_set
+                .entry(members.iter().map(|(i, _)| *i).collect())
+                .or_default()
+                .push(format!("{key} from {current} to {value}"));
+        }
+    }
+    let named: Vec<(String, usize)> = by_set
+        .iter()
+        .map(|(set, settings)| {
+            let n = set.len() * settings.len();
+            (format!("for {}: {}", set.join(", "), settings.join(", ")), n)
+        })
+        .collect();
+    let length = |v: &[(String, usize)]| v.iter().map(|(e, _)| e.len() + 2).sum::<usize>();
+    if 256 + length(&entries) + length(&named) <= crate::doc::finding::DETAIL_BYTES - 64 {
+        entries.extend(named);
+    } else {
+        let all: std::collections::BTreeSet<&str> = by_set.keys().flatten().copied().collect();
+        entries.push((
+            format!("interfaces {}", all.iter().copied().collect::<Vec<_>>().join(", ")),
+            0,
+        ));
+        for (set, settings) in &by_set {
+            let left: Vec<&str> = all.iter().copied().filter(|i| !set.contains(i)).collect();
+            let place = match left.len() {
+                0 => "on all of them".to_owned(),
+                l if l < set.len() => format!("on all of them but {}", left.join(", ")),
+                _ => format!("on {}", set.join(", ")),
+            };
+            for s in settings {
+                entries.push((format!("{s} {place}"), set.len()));
+            }
+        }
+    }
+    let n = differences.len();
+    let summary = format!(
+        "PolyWAN will change {} to the values its routing needs as it starts",
+        crate::mail::body::plural(n as u64, "sysctl", "sysctls")
+    );
+    let mut detail = "Nothing to do: PolyWAN sets them as it starts, and cleanup restores the earlier values it recorded (forwarding stays on). The settings:".to_owned();
+    let bound = crate::doc::finding::DETAIL_BYTES - 64;
+    let mut shown = 0;
+    for (k, (entry, covers)) in entries.iter().enumerate() {
+        if detail.len() + entry.len() + 2 > bound {
+            let left = n - shown;
+            detail += &format!(" and {left} more setting{}", if left == 1 { "" } else { "s" });
+            break;
+        }
+        detail += if k == 0 { " " } else { "; " };
+        detail += entry;
+        shown += covers;
+    }
+    detail.push('.');
+    Some((summary, detail))
+}
+
 /// The forwarding switches, which PolyWAN turns on but never records nor
 /// restores (FR-SYS-1).
 pub const FORWARDING: [&str; 2] = ["net/ipv4/ip_forward", "net/ipv6/conf/all/forwarding"];
@@ -433,6 +530,119 @@ mod tests {
 
     use super::*;
     use crate::identify::Identification;
+
+    /// §4.6, AS-92: the settings PolyWAN will change as one information,
+    /// a per-interface setting grouped across interfaces with the same
+    /// current value, its number in the summary; none without a
+    /// difference; the detail within a finding's bound.
+    #[test]
+    fn planned_changes_are_one_summary_grouped_by_setting() {
+        assert_eq!(planned_texts(&[]), None);
+        let d = |s: Setting, current: &str| Difference {
+            setting: s,
+            current: current.to_owned(),
+        };
+        let diffs = [
+            d(global("net/ipv4/ip_forward", "1", Family::V4), "0"),
+            d(per_interface(Family::V4, "wana", "rp_filter", "2"), "1"),
+            d(per_interface(Family::V4, "wan0.100", "rp_filter", "2"), "1"),
+            d(per_interface(Family::V6, "wana", "accept_ra", "2"), "1"),
+            d(per_interface(Family::V6, "wan0.100", "accept_ra", "2"), "1"),
+            d(per_interface(Family::V4, "wanc", "rp_filter", "2"), "0"),
+            // An interface named like a directory of the key.
+            d(per_interface(Family::V4, "conf", "arp_ignore", "1"), "0"),
+        ];
+        let (summary, detail) = planned_texts(&diffs).unwrap();
+        assert_eq!(
+            summary,
+            "PolyWAN will change 7 sysctls to the values its routing needs as it starts"
+        );
+        assert!(
+            detail.starts_with("Nothing to do: PolyWAN sets them as it starts"),
+            "{detail}"
+        );
+        assert!(detail.contains("net.ipv4.ip_forward from 0 to 1"), "{detail}");
+        assert!(
+            detail.contains("for wan0.100, wana: net.ipv4.conf.INTERFACE.rp_filter from 1 to 2, net.ipv6.conf.INTERFACE.accept_ra from 1 to 2"),
+            "one set of interfaces named once: {detail}"
+        );
+        assert!(detail.contains("net.ipv4.conf.wanc.rp_filter from 0 to 2"), "{detail}");
+        assert!(detail.contains("net.ipv4.conf.conf.arp_ignore from 0 to 1"), "{detail}");
+        let (one, _) = planned_texts(&diffs[..1]).unwrap();
+        assert!(one.contains("change 1 sysctl to"), "{one}");
+        // The largest configuration: 63 lines with 15-character names and
+        // the per-interface settings of both families, every name and
+        // setting within the bound.
+        let names: Vec<String> = (0..63).map(|k| format!("wan-provider{k:03}")).collect();
+        let largest: Vec<Difference> = names
+            .iter()
+            .flat_map(|n| {
+                [
+                    d(per_interface(Family::V4, n, "rp_filter", "2"), "1"),
+                    d(per_interface(Family::V4, n, "arp_ignore", "1"), "0"),
+                    d(per_interface(Family::V4, n, "arp_announce", "2"), "0"),
+                    d(per_interface(Family::V6, n, "accept_ra", "2"), "1"),
+                ]
+            })
+            .collect();
+        let (_, detail) = planned_texts(&largest).unwrap();
+        assert!(detail.len() <= crate::doc::finding::DETAIL_BYTES, "{}", detail.len());
+        assert!(
+            names.iter().all(|n| detail.contains(n.as_str())) && !detail.contains(" more"),
+            "{detail}"
+        );
+        // Each of five settings already right on a different line: five
+        // sets of 62 names do not fit; the names once, each setting on all
+        // of them but the one it leaves out.
+        let leaves: [(Family, &str, &'static str); 5] = [
+            (Family::V4, "rp_filter", "2"),
+            (Family::V4, "arp_ignore", "1"),
+            (Family::V4, "arp_announce", "2"),
+            (Family::V6, "accept_ra", "2"),
+            (Family::V6, "forwarding", "1"),
+        ];
+        let skewed: Vec<Difference> = leaves
+            .iter()
+            .enumerate()
+            .flat_map(|(j, (family, leaf, value))| {
+                names
+                    .iter()
+                    .enumerate()
+                    .filter(move |(k, _)| *k != j)
+                    .map(move |(_, n)| d(per_interface(*family, n, leaf, value), "0"))
+            })
+            .collect();
+        let (summary, detail) = planned_texts(&skewed).unwrap();
+        assert!(summary.contains("310 sysctls"), "{summary}");
+        assert!(detail.len() <= crate::doc::finding::DETAIL_BYTES, "{}", detail.len());
+        assert!(!detail.contains(" more"), "{detail}");
+        assert!(
+            detail.contains("; net.ipv4.conf.INTERFACE.rp_filter from 0 to 2 on all of them but wan-provider000"),
+            "which interfaces, still: {detail}"
+        );
+        assert!(names.iter().all(|n| detail.contains(n.as_str())), "{detail}");
+        // Hundreds of distinct values: the rest counted in settings.
+        let many: Vec<Difference> = (0..400)
+            .map(|k| {
+                d(
+                    per_interface(Family::V6, &format!("wan{k}"), "accept_ra", "2"),
+                    &k.to_string(),
+                )
+            })
+            .collect();
+        let (summary, detail) = planned_texts(&many).unwrap();
+        assert!(summary.contains("400 sysctls"), "{summary}");
+        assert!(detail.len() <= crate::doc::finding::DETAIL_BYTES, "{}", detail.len());
+        let left: usize = detail
+            .rsplit(" and ")
+            .next()
+            .and_then(|t| t.split(' ').next())
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(0);
+        let listed = detail.matches(".accept_ra from ").count();
+        assert_eq!(listed + left, 400, "{detail}");
+        assert!(detail.ends_with(" more settings."), "{detail}");
+    }
 
     #[test]
     fn keys_stay_below_proc_sys_net() {

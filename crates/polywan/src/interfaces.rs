@@ -15,7 +15,9 @@
 //! device shares), `interface = "…"` otherwise; the role is what the
 //! configuration, when readable, gives the device through the same
 //! matcher. Names are shown printable (an interface name may hold control
-//! characters).
+//! characters). A port (a device whose master is not a VRF, §9) has no
+//! line: it is listed with its master and the device to name instead, as
+//! `interface_is_port` names it (FR-CFG-12, [`identify::port_of`]).
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -63,9 +65,23 @@ pub struct Interface {
     pub role: Option<String>,
     /// The line that identifies it in the configuration; absent when no
     /// line can (a name the configuration does not accept, no permanent
-    /// address of its own).
+    /// address of its own) or should (a port).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+    /// A port's immediate master: the bridge, bond, team or Open vSwitch
+    /// datapath it belongs to (§9).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port_of: Option<String>,
+    /// For a port, the devices to identify instead: the first up its chain
+    /// of masters that is not a port, then the VLAN devices over it that
+    /// have an address of broader scope than link-local; empty for a port of
+    /// Open vSwitch, whose bridge the kernel does not name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub identify_instead: Vec<String>,
+    /// The port, for the human listing's advice.
+    #[serde(skip)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub port: Option<identify::Port>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -130,10 +146,12 @@ pub fn list(seen: &Observed<'_>, wifi: impl Fn(&str) -> bool, config: Option<&Co
             }
         }
     }
+    let addressed = identify::addressed(seen.addresses.iter().copied());
     seen.links
         .values()
         .filter(|l| l.name != "lo")
         .map(|l| {
+            let port = identify::port_of(l, seen.links, &addressed);
             let kind = kind_of(l, &wifi);
             let tunnel = tunnel_address(&l.stack.address);
             let current = (!l.stack.address.is_empty())
@@ -182,7 +200,12 @@ pub fn list(seen: &Observed<'_>, wifi: impl Fn(&str) -> bool, config: Option<&Co
                     .collect(),
                 default_routes,
                 role: roles.get(&l.index).cloned(),
-                line: line_for(l, seen.links),
+                line: if port.is_some() { None } else { line_for(l, seen.links) },
+                identify_instead: port
+                    .as_ref()
+                    .map_or_else(Vec::new, |p| p.names().into_iter().map(shown).collect()),
+                port_of: port.as_ref().map(|p| shown(&p.master)),
+                port,
             }
         })
         .collect()
@@ -271,9 +294,16 @@ pub fn text(l: &Listing) -> String {
         if let Some(r) = &i.role {
             out += &format!("  in the configuration: {r}\n");
         }
-        match &i.line {
-            Some(line) => out += &format!("  to identify it: {line}\n"),
-            None => {
+        match (&i.line, &i.port) {
+            (_, Some(port)) => {
+                out += &format!(
+                    "  a port of {}: {} (a port's traffic goes through the device it belongs to)\n",
+                    shown(&port.master),
+                    shown(&port.advice(&i.name))
+                );
+            }
+            (Some(line), _) => out += &format!("  to identify it: {line}\n"),
+            _ => {
                 out += "  to identify it: no line can (rename the device: the configuration accepts names of 1 to 15 characters among A-Z a-z 0-9 _ - . : +)\n"
             }
         }
@@ -551,6 +581,88 @@ mod tests {
         );
         assert!(t.contains("IPv4 default route via 192.0.2.1, metric 100"), "{t}");
         assert!(!t.contains("randomi"), "{t}");
+    }
+
+    /// AS-99, §9: a bridge's port is listed with its role, the bridge to
+    /// name and no line; a port of a bond under a bridge names the bridge
+    /// and the VLAN over it carrying an address; the text says so instead
+    /// of the rename advice.
+    #[test]
+    fn as99_a_port_is_listed_with_the_device_to_name() {
+        let a = [0x52, 0x54, 0, 0, 0, 1];
+        let b = [0x52, 0x54, 0, 0, 0, 2];
+        let mut links = BTreeMap::new();
+        let mut eno1 = link(2, "eno1", None, &a, Some(&a));
+        eno1.stack.master = Some(4);
+        let mut eno2 = link(3, "eno2", None, &b, Some(&b));
+        eno2.stack.master = Some(5);
+        let mut bond = link(5, "bond0", Some("bond"), &b, None);
+        bond.stack.master = Some(6);
+        let mut vlan = link(7, "br1.100", Some("vlan"), &b, None);
+        vlan.stack.link = Some(6);
+        vlan.stack.vlan = Some(crate::netlink::msg::Vlan {
+            id: 100,
+            protocol: crate::netlink::msg::ETH_P_8021Q,
+        });
+        for l in [
+            eno1,
+            eno2,
+            link(4, "vmbr0", Some("bridge"), &a, None),
+            bond,
+            link(6, "br1", Some("bridge"), &b, None),
+            vlan,
+        ] {
+            links.insert(l.index, l);
+        }
+        let on_vlan = ObservedAddress {
+            index: 7,
+            family: Family::V4,
+            address: "192.0.2.2".parse().unwrap(),
+            prefix_len: 24,
+            peer: None,
+            scope: 0,
+            flags: netlink_packet_route::address::AddressFlags::empty(),
+        };
+        let config = crate::config::parse(
+            "[[uplink]]\nname = \"a\"\npermanent_mac = \"52:54:00:00:00:01\"\npriority = 1\n[uplink.ipv4]\n",
+        )
+        .unwrap();
+        let seen = Observed {
+            links: &links,
+            addresses: vec![&on_vlan],
+            routes: Vec::new(),
+        };
+        let l = list(&seen, |_| false, Some(&config));
+        let by = |n: &str| l.iter().find(|i| i.name == n).unwrap();
+        let eno1 = by("eno1");
+        assert_eq!(
+            (eno1.line.as_deref(), eno1.port_of.as_deref(), eno1.role.as_deref()),
+            (None, Some("vmbr0"), Some("uplink a")),
+            "no line, the master, the role kept"
+        );
+        assert_eq!(eno1.identify_instead, ["vmbr0"]);
+        let eno2 = by("eno2");
+        assert_eq!(eno2.port_of.as_deref(), Some("bond0"));
+        assert_eq!(eno2.identify_instead, ["br1", "br1.100"]);
+        assert_eq!(by("bond0").port_of.as_deref(), Some("br1"));
+        assert_eq!(by("vmbr0").port_of, None);
+        assert_eq!(by("vmbr0").line.as_deref(), Some("interface = \"vmbr0\""));
+        let json = serde_json::to_value(eno1).unwrap();
+        assert_eq!(json["port_of"], "vmbr0");
+        assert!(json.get("line").is_none() && json.get("port").is_none(), "{json}");
+        let t = text(&Listing {
+            interfaces: l.clone(),
+            config: ConfigRead::Read,
+        });
+        assert!(
+            t.contains("eno1  Ethernet  up\n") && t.contains("  a port of vmbr0: identify vmbr0 instead (a port's traffic goes through the device it belongs to)\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("  a port of bond0: identify br1, or the VLAN device over it that carries the line's addresses (br1.100), instead"),
+            "{t}"
+        );
+        assert!(!t.contains("rename the device"), "{t}");
     }
 
     /// An IP tunnel's link-layer address is its local address (4 bytes

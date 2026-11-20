@@ -105,11 +105,13 @@ fn only_the_permanent_address_is_compared() {
     vlan.stack.link = Some(3);
     let i = identify(&c, &links(vec![link(3, "enp1s0", Some(A), A), vlan]), &none());
     assert!(i.hints.is_empty(), "{:?}", i.hints);
+    // A bond that took it in: the matched port is reported as a port
+    // (FR-CFG-12), not as a hint.
     let mut port = link(3, "enp1s0", Some(A), A);
     port.stack.master = Some(5);
     let i = identify(&c, &links(vec![port, link(5, "bond0", None, A)]), &none());
     assert_eq!(i.uplink(fibre), Some("enp1s0"));
-    assert!(matches!(&i.hints[..], [Hint::InheritedAddress { device, .. }] if device.name == "bond0"));
+    assert!(i.hints.is_empty(), "{:?}", i.hints);
     // A permanent address of another length is never equal.
     let mut long = link(7, "ib0", None, B);
     long.permanent_address = Some([2, 0, 0, 0, 0, 0xa, 0].to_vec());
@@ -267,4 +269,195 @@ fn the_status_and_the_findings_name_what_is_matched_and_why_not() {
         Some(Some("02:00:00:00:00:0a".to_owned()))
     );
     assert!(crate::checks::identification(&c, &ok).items.is_empty());
+}
+
+fn kind(mut l: ObservedLink, kind: &str) -> ObservedLink {
+    l.kind = Some(kind.to_owned());
+    l
+}
+
+fn under(mut l: ObservedLink, master: u32) -> ObservedLink {
+    l.stack.master = Some(master);
+    l
+}
+
+fn vlan_on(mut l: ObservedLink, lower: u32) -> ObservedLink {
+    l.kind = Some("vlan".to_owned());
+    l.stack.link = Some(lower);
+    l.stack.vlan = Some(crate::netlink::msg::Vlan {
+        id: 100,
+        protocol: crate::netlink::msg::ETH_P_8021Q,
+    });
+    l
+}
+
+fn address(index: u32, a: &str, scope: u8) -> ObservedAddress {
+    let address: std::net::IpAddr = a.parse().unwrap();
+    ObservedAddress {
+        index,
+        family: if address.is_ipv4() {
+            crate::model::Family::V4
+        } else {
+            crate::model::Family::V6
+        },
+        address,
+        prefix_len: 24,
+        peer: None,
+        scope,
+        flags: netlink_packet_route::address::AddressFlags::empty(),
+    }
+}
+
+/// §9 `interfaces`, FR-CFG-12: a port is a device whose master is not a
+/// VRF; the device to name is the top of the chain of masters, with the
+/// VLAN devices over it that carry IP addresses (not a link-local one),
+/// or for Open vSwitch the internal interfaces that carry addresses.
+#[test]
+fn a_port_names_the_device_to_identify_instead() {
+    let none_addressed = BTreeSet::new();
+    let c = |ls: Vec<ObservedLink>| links(ls);
+    // A bridge port.
+    let l = c(vec![
+        under(link(3, "eno1", Some(A), A), 5),
+        kind(link(5, "vmbr0", None, A), "bridge"),
+    ]);
+    let p = port_of(&l[&3], &l, &none_addressed).unwrap();
+    assert_eq!(p.master, "vmbr0");
+    assert_eq!(p.advice("eno1"), "identify vmbr0 instead");
+    assert_eq!(port_of(&l[&5], &l, &none_addressed), None, "the bridge is no port");
+    // A bond under a bridge: the bridge, not the bond; port_of the bond.
+    let l = c(vec![
+        under(link(3, "eno1", Some(A), A), 4),
+        under(kind(link(4, "bond0", None, A), "bond"), 5),
+        kind(link(5, "vmbr0", None, A), "bridge"),
+        vlan_on(link(6, "vmbr0.100", None, A), 5),
+        vlan_on(link(7, "vmbr0.200", None, A), 5),
+        vlan_on(link(8, "vmbr0.300", None, A), 5),
+        vlan_on(link(9, "eno1.5", None, A), 3),
+    ]);
+    let set = addressed(&[
+        address(6, "192.0.2.2", 0),
+        address(7, "2001:db8::2", 0),
+        address(8, "fe80::1", 253),
+        address(9, "198.51.100.2", 0),
+    ]);
+    let p = port_of(&l[&3], &l, &set).unwrap();
+    assert_eq!(p.master, "bond0");
+    assert_eq!(
+        p.instead,
+        Instead::Device {
+            top: "vmbr0".into(),
+            vlans: vec!["vmbr0.100".into(), "vmbr0.200".into()],
+        },
+        "VLANs over the top carrying addresses, a link-local one is none"
+    );
+    assert_eq!(
+        p.advice("eno1"),
+        "identify vmbr0, or the VLAN device over it that carries the line's addresses (vmbr0.100 or vmbr0.200), instead"
+    );
+    // A VRF master ends the walk: a device in a VRF is no port, a bridge
+    // in a VRF is the top.
+    let l = c(vec![
+        under(link(3, "eno1", Some(A), A), 5),
+        under(kind(link(5, "br0", None, A), "bridge"), 6),
+        kind(link(6, "red", None, A), "vrf"),
+        under(link(7, "eno2", Some(B), B), 6),
+    ]);
+    assert_eq!(port_of(&l[&7], &l, &none_addressed), None);
+    let p = port_of(&l[&3], &l, &none_addressed).unwrap();
+    assert_eq!(p.advice("eno1"), "identify br0 instead");
+    // Open vSwitch: the datapath is no bridge to name; the internal
+    // interfaces are not ports.
+    let l = c(vec![
+        under(link(3, "eno1", Some(A), A), 4),
+        kind(link(4, "ovs-system", None, A), "openvswitch"),
+        kind(link(5, "br-ex", None, A), "openvswitch"),
+        kind(link(6, "br-int", None, B), "openvswitch"),
+        under(link(7, "eth'1", Some(B), B), 4),
+    ]);
+    let set = addressed(&[address(5, "192.0.2.2", 0)]);
+    let p = port_of(&l[&3], &l, &set).unwrap();
+    assert_eq!(p.master, "ovs-system");
+    assert_eq!(
+        p.instead,
+        Instead::OpenVswitch,
+        "no bridge named: the kernel does not say which"
+    );
+    assert!(p.names().is_empty() && p.target().is_none());
+    assert!(
+        p.advice("eno1")
+            .contains("(ovs-vsctl iface-to-br eno1 names the bridge)"),
+        "{}",
+        p.advice("eno1")
+    );
+    let odd = port_of(&l[&7], &l, &set).unwrap();
+    assert!(
+        odd.advice("eth'1").contains("iface-to-br 'eth'\\''1' names"),
+        "{}",
+        odd.advice("eth'1")
+    );
+    assert_eq!(port_of(&l[&5], &l, &set), None, "an internal interface");
+    // A master outside the view: undescribed.
+    let l = c(vec![under(link(3, "eno1", Some(A), A), 40)]);
+    assert_eq!(port_of(&l[&3], &l, &none_addressed), None);
+}
+
+/// FR-CFG-12, FR-DISC-1: a block whose matched device is a port is
+/// reported (`interface_is_port`, a warning) naming the device to identify
+/// instead, while it is one; the inherited-address hint only without a
+/// device.
+#[test]
+fn a_block_matching_a_port_is_reported_while_it_is_one() {
+    let c = cfg("[[downlink]]\ninterface = \"lan0\"\n");
+    let (fibre, _) = ids(&c);
+    let mut s = crate::system::System {
+        links: links(vec![
+            under(link(3, "enp1s0", Some(A), A), 5),
+            kind(link(5, "br0", None, A), "bridge"),
+            under(link(6, "lan0", Some(B), B), 7),
+            kind(link(7, "bond1", None, B), "bond"),
+        ]),
+        ..Default::default()
+    };
+    let i = identify_in(&c, &s, &none());
+    assert_eq!(i.uplink(fibre), Some("enp1s0"), "matching is unchanged");
+    assert!(i.hints.is_empty(), "{:?}", i.hints);
+    assert_eq!(
+        i.ports.keys().copied().collect::<Vec<_>>(),
+        [Block::Uplink(fibre), Block::Downlink(0)]
+    );
+    let f = crate::checks::identification(&c, &i);
+    let ports: Vec<_> = f
+        .items
+        .iter()
+        .filter(|d| d.code == crate::doc::Code::InterfaceIsPort)
+        .collect();
+    assert_eq!(ports.len(), 2, "{f:?}");
+    assert_eq!(ports[0].severity, crate::doc::CheckSeverity::Warning);
+    assert_eq!(ports[0].object.name.as_str(), "fibre");
+    assert_eq!(ports[0].summary(), "uplink fibre names enp1s0, which is a port of br0");
+    assert!(
+        ports[0]
+            .detail()
+            .starts_with("Identify br0 instead: write interface = \"br0\" for uplink fibre in the PolyWAN configuration, replacing its interface or permanent_mac line."),
+        "{}",
+        ports[0].detail()
+    );
+    assert_eq!(ports[1].summary(), "downlink lan0 names lan0, which is a port of bond1");
+    // The status's finding is allowed by the registry (S).
+    let since = "2026-11-20T00:00:00Z";
+    assert!(ports.iter().all(|d| d.status_finding(since).is_some()));
+    // No longer a port: no finding; the device to name follows changes.
+    s.links.get_mut(&6).unwrap().stack.master = None;
+    s.links.get_mut(&3).unwrap().stack.master = Some(7);
+    let j = identify_in(&c, &s, &none());
+    assert_eq!(j.ports.len(), 1);
+    assert_eq!(j.ports[&Block::Uplink(fibre)].master, "bond1");
+    assert_ne!(i, j, "a change the daemon sees");
+    // Without a device, the hint: a bridge carrying the absent adapter's
+    // address.
+    s.links = links(vec![kind(link(5, "br0", None, A), "bridge")]);
+    let k = identify_in(&c, &s, &none());
+    assert!(k.ports.is_empty());
+    assert!(matches!(&k.hints[..], [Hint::InheritedAddress { device, .. }] if device.name == "br0"));
 }

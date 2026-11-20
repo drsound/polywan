@@ -723,9 +723,14 @@ fn render_all(o: &Options, c: &Collected, r: &mut Redactor) -> (String, bool) {
                 codes.sort();
                 codes.dedup();
                 for (severity, code) in codes {
-                    s.line(&format!("{} {}:", severity.as_str(), code.as_str()));
+                    let one_line = crate::cli::one_line(code);
+                    if !one_line {
+                        s.line(&format!("{} {}:", severity.as_str(), code.as_str()));
+                    }
                     for d in diagnostics.iter().filter(|d| d.code == code && d.severity == severity) {
-                        if code.meta().configuration {
+                        if one_line {
+                            s.line(&format!("{} {}: {}", severity.as_str(), code.as_str(), d.summary()));
+                        } else if code.meta().configuration {
                             s.line(&format!("  {}", diagnostic_line(d)));
                         } else {
                             s.line(&format!("  {}", crate::cli::summary_line(d)));

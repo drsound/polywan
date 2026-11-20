@@ -6,11 +6,11 @@
 //! device and the installed assignment are three different things (design
 //! note 12, PK12-D1): only this one says which device a block has now.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{Identity, MacAddr, Resolved};
 use crate::model::UplinkId;
-use crate::netlink::msg::ObservedLink;
+use crate::netlink::msg::{ObservedAddress, ObservedLink};
 
 /// A block that names a device: an uplink, or a downlink by its index in
 /// the configuration.
@@ -82,11 +82,155 @@ pub enum Hint {
     /// address while its own permanent address is zero or different (a
     /// bond, bridge or VLAN that inherits an adapter's address, or an
     /// address the administrator set): identify it with `interface`. Only
-    /// while the block has no device, or its device is a port of that one.
+    /// while the block has no device: a matched device that is a port is
+    /// reported as a [`Port`] (FR-CFG-12).
     InheritedAddress { block: Block, device: Device },
     /// The block has no device while a device has the name its device
     /// last had, with another permanent address (a replaced adapter).
     Replaced { block: Block, device: Device },
+}
+
+/// A port (§9 `interfaces`, FR-CFG-12): a device whose master is not a
+/// VRF (a bridge, a bond, a team, Open vSwitch's datapath, a virtual
+/// function's paired device), whose traffic goes through the device it
+/// belongs to; with the device to name instead.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Port {
+    /// The immediate master's name (`port_of`).
+    pub master: String,
+    pub instead: Instead,
+}
+
+/// The device to name instead of a port.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Instead {
+    /// The first device up the chain of masters that is not itself a port
+    /// (the bridge over a bond, not the bond), and the VLAN devices over
+    /// it that have an address of broader scope than link-local (§9), one
+    /// of which may carry the line's.
+    Device { top: String, vlans: Vec<String> },
+    /// A port of Open vSwitch, whose master (the datapath) is not the
+    /// bridge: the internal interface of its bridge that carries the line's
+    /// addresses, often the bridge's own. The kernel does not say which
+    /// bridge a port belongs to (`ovs-vsctl iface-to-br` does), so none is
+    /// named.
+    OpenVswitch,
+}
+
+/// The kernel's kind of Open vSwitch's devices, the datapath and the
+/// internal interfaces alike.
+const OPENVSWITCH: &str = "openvswitch";
+
+/// The indexes of the devices that have an address of broader scope than
+/// link-local (§9 `interfaces`): global or site, not link-local or host,
+/// which a device may have without carrying a line.
+pub fn addressed<'a>(addresses: impl IntoIterator<Item = &'a ObservedAddress>) -> BTreeSet<u32> {
+    addresses
+        .into_iter()
+        .filter(|a| a.routable())
+        .map(|a| a.index)
+        .collect()
+}
+
+/// Whether an address of `l` can change what a port's block should name
+/// instead ([`port_of`]): a VLAN device's.
+pub fn may_be_named_instead(l: &ObservedLink) -> bool {
+    l.stack.vlan.is_some()
+}
+
+/// Whether `l` is a port, and the device to name instead (§9
+/// `interfaces`, FR-CFG-12); `addressed` from [`addressed`]. An Open
+/// vSwitch internal interface is not a port: it is where the addresses go.
+/// A master not in the view leaves the device undescribed (not a port).
+pub fn port_of(l: &ObservedLink, links: &BTreeMap<u32, ObservedLink>, addressed: &BTreeSet<u32>) -> Option<Port> {
+    let vrf = |m: &ObservedLink| m.kind.as_deref() == Some("vrf");
+    let ovs = |m: &ObservedLink| m.kind.as_deref() == Some(OPENVSWITCH);
+    if ovs(l) {
+        return None;
+    }
+    let master = links.get(&l.stack.master?).filter(|m| !vrf(m))?;
+    // Up the chain while the device is itself a port; bounded, so that a
+    // view caught mid-change can never loop.
+    let mut top = master;
+    for _ in 0..8 {
+        match top.stack.master.and_then(|m| links.get(&m)) {
+            Some(m) if !vrf(m) && !ovs(top) => top = m,
+            _ => break,
+        }
+    }
+    let instead = if ovs(top) {
+        Instead::OpenVswitch
+    } else {
+        let mut vlans: Vec<String> = links
+            .values()
+            .filter(|d| {
+                d.stack.vlan.is_some()
+                    && d.stack.link == Some(top.index)
+                    && !d.stack.link_elsewhere
+                    && addressed.contains(&d.index)
+            })
+            .map(|d| d.name.clone())
+            .collect();
+        vlans.sort();
+        Instead::Device {
+            top: top.name.clone(),
+            vlans,
+        }
+    };
+    Some(Port {
+        master: master.name.clone(),
+        instead,
+    })
+}
+
+impl Port {
+    /// The devices to identify instead, the top of the masters first; none
+    /// for Open vSwitch.
+    pub fn names(&self) -> Vec<&str> {
+        match &self.instead {
+            Instead::Device { top, vlans } => std::iter::once(top).chain(vlans).map(String::as_str).collect(),
+            Instead::OpenVswitch => Vec::new(),
+        }
+    }
+
+    /// The one device to identify instead, when there is no choice.
+    pub fn target(&self) -> Option<&str> {
+        match &self.instead {
+            Instead::Device { top, vlans } if vlans.is_empty() => Some(top),
+            _ => None,
+        }
+    }
+
+    /// The remedy in words, for `interfaces` and `interface_is_port`:
+    /// "identify … instead". `port` is the port's name.
+    pub fn advice(&self, port: &str) -> String {
+        match &self.instead {
+            Instead::Device { top, vlans } if vlans.is_empty() => format!("identify {top} instead"),
+            Instead::Device { top, vlans } => {
+                let list = match vlans.as_slice() {
+                    [rest @ .., last] if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+                    _ => vlans.join(""),
+                };
+                format!(
+                    "identify {top}, or the VLAN device over it that carries the line's addresses ({list}), instead"
+                )
+            }
+            Instead::OpenVswitch => format!(
+                "identify the Open vSwitch internal interface of its bridge that carries the line's addresses instead, often the bridge's own (ovs-vsctl iface-to-br {} names the bridge)",
+                shell_word(port)
+            ),
+        }
+    }
+}
+
+/// `name` as one shell word: bare when the configuration accepts it as an
+/// interface name (no character a shell treats specially), else quoted.
+fn shell_word(name: &str) -> String {
+    if crate::config::check_interface_name(name).is_ok() {
+        name.to_owned()
+    } else {
+        format!("'{}'", name.replace('\'', "'\\''"))
+    }
 }
 
 /// Whether a link has exactly the configured permanent address: six bytes,
@@ -194,6 +338,10 @@ pub struct Identification {
     pub entries: BTreeMap<Block, Entry>,
     pub conflicts: Vec<Conflict>,
     pub hints: Vec<Hint>,
+    /// The blocks whose matched device is a port: filled by [`identify_in`]
+    /// for what reports findings (startup, the status, online
+    /// `check-config`); empty from [`identify`], whose callers only match.
+    pub ports: BTreeMap<Block, Port>,
 }
 
 /// Identifies `cfg`'s uplinks and downlinks in `links` (FR-DISC-1).
@@ -211,17 +359,12 @@ pub fn identify(
         let Identity::PermanentMac(mac) = identity else {
             continue;
         };
-        // Only while the block has no device, or its device is a port of
-        // the one that inherited its address (a bond or bridge took the
-        // adapter in): never for a VLAN on an adapter that works (the
-        // owner's choice, 2026-11-05).
-        let matched_device = match matched.get(block) {
-            Some(Match::Device(d)) => links.get(&d.index),
-            _ => None,
-        };
+        // Only while the block has no device: never for a VLAN on an
+        // adapter that works (the owner's choice, 2026-11-05); a matched
+        // device that is a port is a [`Port`] (FR-CFG-12).
+        let deviceless = !matches!(matched.get(block), Some(Match::Device(_)));
         for l in links.values() {
-            let relevant = matched_device.is_none_or(|m| m.stack.master == Some(l.index));
-            if relevant && l.stack.address.as_slice() == &mac.0[..] && !has_permanent(l, mac) {
+            if deviceless && l.stack.address.as_slice() == &mac.0[..] && !has_permanent(l, mac) {
                 hints.push(Hint::InheritedAddress {
                     block: *block,
                     device: Device::of(l),
@@ -251,7 +394,37 @@ pub fn identify(
         entries,
         conflicts,
         hints,
+        ports: BTreeMap::new(),
     }
+}
+
+/// [`identify`] with the ports among the matched devices (FR-CFG-12),
+/// which read the system's addresses: what the status, startup and online
+/// `check-config` report.
+pub fn identify_in(
+    cfg: &Resolved,
+    system: &crate::system::System,
+    last_names: &BTreeMap<String, String>,
+) -> Identification {
+    let mut i = identify(cfg, &system.links, last_names);
+    let enslaved: Vec<(Block, &ObservedLink)> = i
+        .entries
+        .iter()
+        .filter_map(|(b, e)| match &e.matched {
+            Match::Device(d) => Some((*b, system.links.get(&d.index)?)),
+            Match::Absent | Match::Conflict => None,
+        })
+        .filter(|(_, l)| l.stack.master.is_some())
+        .collect();
+    // The addresses only when a matched device has a master (rare).
+    if !enslaved.is_empty() {
+        let addressed = addressed(system.addresses.values());
+        i.ports = enslaved
+            .into_iter()
+            .filter_map(|(b, l)| Some((b, port_of(l, &system.links, &addressed)?)))
+            .collect();
+    }
+    i
 }
 
 impl Identification {

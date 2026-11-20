@@ -367,7 +367,7 @@ Two devices have the permanent address that a block of the configuration names, 
 
 *Severity:* info. *Reported in:* the status.
 
-A bond, bridge or VLAN carries the address that a block identifies with `permanent_mac`, but only as its current address, inherited from an adapter it took in. PolyWAN matches permanent addresses only, so the device is not used for that block; nothing else changes.
+A block identified by `permanent_mac` has no device, and a bond, bridge or VLAN carries that address, but only as its current address (inherited from the adapter, or set by an administrator). PolyWAN matches permanent addresses only, so the device is not used for that block; nothing else changes. When the adapter is present and a bond or bridge took it in, [`interface_is_port`](#interface_is_port) is reported instead.
 
 **Remedy:** To use that device, write `interface = "NAME"` in the block instead of `permanent_mac`.
 
@@ -378,6 +378,14 @@ A bond, bridge or VLAN carries the address that a block identifies with `permane
 A block identified by `permanent_mac` has no device, and another device now carries the name the adapter last had, with another permanent address: typically a replaced adapter. PolyWAN identifies devices by permanent address, never by name, so the block stays unused until a device with its address appears.
 
 **Remedy:** If the new device replaced the old adapter, write its permanent address in `permanent_mac` for that block; the finding gives the address.
+
+#### `interface_is_port`
+
+*Severity:* warning. *Reported in:* the status, check-config.
+
+An uplink or downlink names a device that is a port of another one: it has a master that is not a VRF, such as a bridge (`vmbr0` on Proxmox VE, `br0` with libvirt), a bond, a team, Open vSwitch or a virtual function's paired device. A port's traffic goes through the device it belongs to, which carries the line's addresses and routes, so PolyWAN's routes and rules on the port would not be the line's. PolyWAN still uses the device as configured; the finding stays while the device is a port, and follows changes.
+
+**Remedy:** Identify the device the finding names instead, with `interface = "NAME"`: the bridge or bond at the top (the bridge over a bond, not the bond), or the VLAN device over it that carries the line's addresses. For a port of Open vSwitch, name the internal interface of its bridge that carries the line's addresses, often the bridge's own; `ovs-vsctl iface-to-br PORT` names the bridge. `polywan interfaces` shows the same advice for every port.
 
 #### `gateway_hidden_by_vpn`
 
@@ -423,9 +431,17 @@ A line with `gateway = "auto"` for IPv6 has `accept_ra = 1` on its interface. Wh
 
 *Severity:* warning. *Reported in:* check-config, the startup log.
 
-A system setting that PolyWAN's routing relies on has another value than the one it needs. With `manage_sysctls = true`, PolyWAN sets it as it starts and records the earlier value, which `cleanup` restores while the value is still PolyWAN's, so the message only tells you what changes. With `manage_sysctls = false`, PolyWAN leaves the setting alone and routing may not work as designed.
+With `manage_sysctls = false`, a system setting that PolyWAN's routing relies on has another value than the one it needs. PolyWAN leaves the setting alone, and routing may not work as designed. Each differing setting is its own warning. (With `manage_sysctls = true`, see [`sysctl_changes_planned`](#sysctl_changes_planned).)
 
-**Remedy:** With `manage_sysctls = false`, set the value the message names (`sysctl -w KEY=VALUE`, and in a file of `/etc/sysctl.d` to keep it after a reboot), or set `manage_sysctls = true`. With `manage_sysctls = true`, none needed.
+**Remedy:** Set the value the message names (`sysctl -w KEY=VALUE`, and in a file of `/etc/sysctl.d` to keep it after a reboot), or set `manage_sysctls = true`.
+
+#### `sysctl_changes_planned`
+
+*Severity:* info. *Reported in:* check-config, the startup log.
+
+With `manage_sysctls = true` (the default), some system settings that PolyWAN's routing relies on have other values than the ones it needs: PolyWAN sets them as it starts and records the earlier values, which `cleanup` restores while they are still PolyWAN's (forwarding stays on). One finding gives their number; its detail (in `check-config --json`) lists each setting with its current and new value, a setting of several interfaces on one line; on a host whose lines' settings differ in many unrelated ways the list can exceed a detail's 4096 bytes, and the settings left out are then counted (`sysctl -a` shows them all). The human `check-config` shows it as one line.
+
+**Remedy:** None needed.
 
 #### `downlink_prefix_missing`
 

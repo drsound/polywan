@@ -1039,7 +1039,11 @@ fn check_has(answer: &Value, code: Code, severity: &str) -> Result<Value> {
 /// `check-config` only (C): `uid0_policy` (a local policy for uid 0),
 /// `notrack_rules`, `foreign_nat` (another table's source NAT to a fixed
 /// address where PolyWAN masquerades), warnings that refuse nothing. In
-/// `check-config` and the startup log (C, L): `sysctl_differs`, a warning;
+/// `check-config` and the startup log (C, L): `sysctl_changes_planned` with
+/// `manage_sysctls = true` (one information for every setting PolyWAN will
+/// change, one line in the human `check-config`, the settings in its
+/// detail, one startup log line at information level), `sysctl_differs`
+/// with `manage_sysctls = false` (a warning for each differing setting);
 /// refusals: `platform_unsupported` (a kernel release the test hook
 /// reports, `POLYWAN_TEST_OSRELEASE`) and `networkd_manages_foreign` (a
 /// systemd-networkd process in the namespace, run as its account), each
@@ -1064,24 +1068,75 @@ fn as92_startup_and_check_config_codes() -> Result<()> {
     expect_code(&check_has(&answer, Code::Uid0Policy, "warning")?, Code::Uid0Policy);
     expect_code(&check_has(&answer, Code::NotrackRules, "warning")?, Code::NotrackRules);
     expect_code(&check_has(&answer, Code::ForeignNat, "warning")?, Code::ForeignNat);
-    expect_code(
-        &check_has(&answer, Code::SysctlDiffers, "warning")?,
-        Code::SysctlDiffers,
-    );
+    // §4.6 with manage_sysctls = true (the default): the settings PolyWAN
+    // will change as one information, none as a warning.
+    let planned = check_has(&answer, Code::SysctlChangesPlanned, "info")?;
+    expect_code(&planned, Code::SysctlChangesPlanned);
+    assert_eq!(planned["object"]["name"], "routing.manage_sysctls", "{planned:#}");
+    let detail = planned["detail"].as_str().unwrap_or_default();
     assert!(
-        answer["findings"].as_array().into_iter().flatten().any(|x| x["code"] == Code::SysctlDiffers.as_str()
-            && x["object"]["name"] == "net.ipv4.conf.wanb.rp_filter"),
-        "{answer:#}"
+        detail.contains("rp_filter from 0 to") && detail.contains("wanb"),
+        "every setting in the detail: {planned:#}"
     );
-    // The startup log: sysctl_differs, and none of the C-only codes.
+    assert!(!has_code(&answer, Code::SysctlDiffers), "{answer:#}");
+    let human = polywan::output_text(&f.cli_config(&["check-config"])?);
+    let lines: Vec<&str> = human
+        .lines()
+        .filter(|l| l.contains("rp_filter") || l.contains(Code::SysctlChangesPlanned.as_str()))
+        .collect();
+    assert!(
+        matches!(lines[..], [l] if l.starts_with(&format!("info {}: PolyWAN will change ", Code::SysctlChangesPlanned.as_str()))),
+        "one line, the detail in --json only: {human}"
+    );
+    // The startup log: one line at information level, and none of the
+    // C-only codes.
     f.start(&t)?;
     f.wait_installed(&t)?;
     let log = f.log();
-    expect_code_in_log(&log, Code::SysctlDiffers);
+    expect_code_in_log(&log, Code::SysctlChangesPlanned);
+    let logged: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains(Code::SysctlChangesPlanned.as_str()))
+        .collect();
+    assert!(matches!(logged[..], [l] if l.contains(" INFO ")), "{log}");
     for c in [Code::NotrackRules, Code::ForeignNat, Code::Uid0Policy] {
         let s = f.status()?;
         assert!(!has_code(&s, c), "{} is check-config's only", c.as_str());
     }
+    f.stop()?;
+
+    // With manage_sysctls = false: a warning for each differing setting,
+    // in check-config and in the startup log.
+    f.write_config(&polywan::config(
+        &ab(),
+        &[Family::V4],
+        &HealthSpec::fast(),
+        "manage_sysctls = false",
+        &user_policy("root", 0, "a"),
+    ))?;
+    r.sysctl(&["net.ipv4.conf.wana.rp_filter=0", "net.ipv4.conf.wanb.rp_filter=0"])?;
+    let (ok, answer) = checked(&f)?;
+    assert!(ok, "warnings refuse nothing: {answer:#}");
+    expect_code(
+        &check_has(&answer, Code::SysctlDiffers, "warning")?,
+        Code::SysctlDiffers,
+    );
+    for name in ["net.ipv4.conf.wana.rp_filter", "net.ipv4.conf.wanb.rp_filter"] {
+        assert!(
+            answer["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|x| x["code"] == Code::SysctlDiffers.as_str()
+                    && x["severity"] == "warning"
+                    && x["object"]["name"] == name),
+            "{name}: {answer:#}"
+        );
+    }
+    assert!(!has_code(&answer, Code::SysctlChangesPlanned), "{answer:#}");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    expect_code_in_log(&f.log(), Code::SysctlDiffers);
     f.stop()?;
 
     // An occupied control socket path.
