@@ -218,24 +218,18 @@ pub fn boot_id() -> io::Result<String> {
     Ok(fs::read_to_string("/proc/sys/kernel/random/boot_id")?.trim().to_owned())
 }
 
-/// `CLOCK_BOOTTIME` in milliseconds, from `/proc/uptime` (which reports it,
-/// suspend included, with centisecond resolution); with the tests' shift
-/// and injected suspend.
+/// `CLOCK_BOOTTIME` in milliseconds (suspend included), with the tests'
+/// shift and injected suspend.
 pub fn boottime_ms() -> io::Result<u64> {
     Ok(uptime_ms()? + crate::test_hooks::boottime_shift_ms() + crate::test_hooks::suspended_ms())
 }
 
 /// [`boottime_ms`] as the kernel reports it, without the tests' shift: the
-/// clock of the processes' start times.
+/// clock of the processes' start times and of `/proc/uptime`.
 pub fn uptime_ms() -> io::Result<u64> {
-    let text = fs::read_to_string("/proc/uptime")?;
-    let secs = text.split_whitespace().next().unwrap_or("");
-    let (int, frac) = secs.split_once('.').unwrap_or((secs, "0"));
-    let int: u64 = int.parse().map_err(|_| io::Error::other("bad /proc/uptime"))?;
-    let frac: u64 = format!("{frac:0<3}")[..3]
-        .parse()
-        .map_err(|_| io::Error::other("bad /proc/uptime"))?;
-    Ok(int * 1000 + frac)
+    let t = nix::time::clock_gettime(nix::time::ClockId::CLOCK_BOOTTIME).map_err(io::Error::from)?;
+    // Through `Duration`, whatever the width of `time_t` (32 bits on armv7).
+    u64::try_from(Duration::from(t).as_millis()).map_err(|_| io::Error::other("CLOCK_BOOTTIME out of range"))
 }
 
 /// How long [`InstanceLock::acquire`] waits for a lock whose holder has

@@ -19,6 +19,37 @@ pub const PRESSURE_READINGS: u32 = 3;
 /// How long without failed updates clears it.
 pub const PRESSURE_CLEAR_MS: u64 = 300_000;
 
+/// The evidence sets of the applied flowtable, built once per pair of its
+/// inputs and families: the status reads them at every publication and
+/// the sampler at every sample, and only a change of the flowtable's inputs
+/// (whose positions name the kernel's sets) or families changes them.
+#[derive(Debug, Default)]
+pub struct SetCache {
+    inputs: Vec<String>,
+    families: Vec<crate::model::Family>,
+    sets: Vec<nft::EvidenceSet>,
+}
+
+impl SetCache {
+    /// Builds the sets again when `ft`'s inputs or families changed.
+    pub fn refresh(&mut self, ft: &nft::Flowtable) {
+        if self.inputs != ft.inputs || self.families != ft.families {
+            self.inputs.clone_from(&ft.inputs);
+            self.families.clone_from(&ft.families);
+            self.sets = nft::evidence_sets(&ft.inputs, &ft.families);
+        }
+    }
+
+    /// The sets of `ft`: the cached ones when they are its, else built.
+    pub fn of(&self, ft: &nft::Flowtable) -> std::borrow::Cow<'_, [nft::EvidenceSet]> {
+        if self.inputs == ft.inputs && self.families == ft.families {
+            std::borrow::Cow::Borrowed(&self.sets)
+        } else {
+            std::borrow::Cow::Owned(nft::evidence_sets(&ft.inputs, &ft.families))
+        }
+    }
+}
+
 /// How often the sample is taken.
 pub const SAMPLE_EVERY: Duration = Duration::from_secs(30);
 

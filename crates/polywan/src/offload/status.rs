@@ -139,21 +139,20 @@ fn evidence(rt: &Runtime, applied: Option<&crate::nft::Flowtable>) -> OffloadEvi
     OffloadEvidence {
         failed_updates: rt.failures.total(),
         sampled: sample.filter(|_| applied.is_some()).map(|s| rfc3339(s.at)),
-        sets: crate::nft::evidence_sets(
-            applied.map(|f| f.inputs.as_slice()).unwrap_or_default(),
-            applied.map(|f| f.families.as_slice()).unwrap_or_default(),
-        )
-        .into_iter()
-        .map(|e| EvidenceSetStatus {
-            elements: sample.and_then(|s| s.elements.get(&e.name).copied()),
-            capacity: crate::nft::evidence_size(),
-            failed_updates: rt.failures.of(&e.name),
-            interface: e.input,
-            family: e.family.key(),
-            protocol: e.protocol.word(),
-            direction: e.direction.word(),
-        })
-        .collect(),
+        sets: applied
+            .map(|f| rt.evidence_sets.of(f))
+            .unwrap_or_default()
+            .iter()
+            .map(|e| EvidenceSetStatus {
+                elements: sample.and_then(|s| s.elements.get(&e.name).copied()),
+                capacity: crate::nft::evidence_size(),
+                failed_updates: rt.failures.of(&e.name),
+                interface: e.input.clone(),
+                family: e.family.key(),
+                protocol: e.protocol.word(),
+                direction: e.direction.word(),
+            })
+            .collect(),
     }
 }
 

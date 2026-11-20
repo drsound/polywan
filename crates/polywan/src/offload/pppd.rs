@@ -583,8 +583,8 @@ fn wall_ms(t: SystemTime) -> i64 {
     }
 }
 
-/// The wall clock minus the boot clock now (milliseconds), the boot clock
-/// read from `/proc/uptime` like the processes' start times.
+/// The wall clock minus the boot clock now (milliseconds); the boot clock
+/// (CLOCK_BOOTTIME) is the one of the processes' start times.
 pub fn clock_offset() -> Option<i64> {
     let uptime = crate::state::uptime_ms().ok()?;
     Some(wall_ms(SystemTime::now()) - i64::try_from(uptime).ok()?)

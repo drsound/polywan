@@ -402,6 +402,9 @@ pub struct Runtime {
     pub sample_began: Option<tokio::time::Instant>,
     pub sample_flight: Option<(u64, u64)>,
     pub sets_changes: u64,
+    /// The applied flowtable's evidence sets, built once per inputs and
+    /// families.
+    pub evidence_sets: evidence::SetCache,
     /// The system's inputs read off the State's thread (IMPL-4, [`read`]):
     /// FR-OFL-3's PPP inputs (owner O6), the pppd finding of each
     /// configured interface that is a PPP device and the devices
@@ -605,6 +608,7 @@ impl Runtime {
             sample_began: None,
             sample_flight: None,
             sets_changes: 0,
+            evidence_sets: evidence::SetCache::default(),
             pppd: BTreeMap::new(),
             pppoe_sessions: BTreeSet::new(),
             ppp_clock: pppd::Clock::default(),

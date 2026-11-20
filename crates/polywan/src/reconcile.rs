@@ -154,6 +154,35 @@ pub fn is_own_route(r: &msg::ObservedRoute, layout: Layout, protocol: u8) -> boo
     r.protocol == protocol && layout.tables().contains(&r.table)
 }
 
+/// Rules grouped by place (family and priority, part of every rule's
+/// identity, FR-REC-6): a membership test looks at one place instead of
+/// scanning every rule.
+struct Places<'a, T>(BTreeMap<(Family, u32), Vec<&'a T>>);
+
+impl<'a, T> Places<'a, T> {
+    fn of(rules: impl IntoIterator<Item = &'a T>, place: impl Fn(&T) -> (Family, u32)) -> Self {
+        let mut m: BTreeMap<(Family, u32), Vec<&'a T>> = BTreeMap::new();
+        for r in rules {
+            m.entry(place(r)).or_default().push(r);
+        }
+        Places(m)
+    }
+
+    fn any(&self, family: Family, priority: u32, f: impl Fn(&T) -> bool) -> bool {
+        self.0.get(&(family, priority)).is_some_and(|v| v.iter().any(|r| f(r)))
+    }
+}
+
+/// The observed rules by place.
+fn observed_places<'a>(observed: &[&'a ObservedRule]) -> Places<'a, ObservedRule> {
+    Places::of(observed.iter().copied(), |o| (o.family, o.priority))
+}
+
+/// The planned rules by place.
+fn rule_places<'a>(rules: impl IntoIterator<Item = &'a Rule>) -> Places<'a, Rule> {
+    Places::of(rules, |r| (r.family, r.priority))
+}
+
 /// PolyWAN's rules as observed: tagged with its protocol, at its priorities.
 pub fn observed_rules(system: &System, layout: Layout, protocol: u8) -> Vec<&ObservedRule> {
     system
@@ -358,11 +387,18 @@ pub fn guarded_families(
             .iter()
             .filter(|r| r.family == family && local_slot(Some(r.kind)).is_some())
             .collect();
-        let missing: Vec<&&Rule> = d.iter().filter(|r| !o.iter().any(|o| o.is(r, protocol))).collect();
+        let (o_at, d_at) = (
+            Places::of(o.iter().map(|o| **o), |o| (o.family, o.priority)),
+            rule_places(d.iter().copied()),
+        );
+        let missing: Vec<&&Rule> = d
+            .iter()
+            .filter(|r| !o_at.any(r.family, r.priority, |o| o.is(r, protocol)))
+            .collect();
         let new: Vec<u8> = missing.iter().filter_map(|r| local_slot(Some(r.kind))).collect();
         let gone: Vec<u8> = o
             .iter()
-            .filter(|o| !d.iter().any(|r| o.is(r, protocol)))
+            .filter(|o| !d_at.any(o.family, o.priority, |r| o.is(r, protocol)))
             .filter_map(|o| local_slot(layout.kind(o.priority)))
             .collect();
         if new.is_empty() && gone.is_empty() {
@@ -454,6 +490,8 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
     // route in its backoff, which holds back what follows it, nor a pass
     // that makes only withdrawals delays them (Codex D38-R3, R9).
     let observed = observed_rules(system, d.layout, d.protocol);
+    let observed_at = observed_places(&observed);
+    let installed = |r: &Rule| observed_at.any(r.family, r.priority, |o| o.is(r, d.protocol));
     let tail_first = |r: &Rule| {
         d.phase != Phase::Installing
             && matches!(
@@ -465,7 +503,7 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
         .desired
         .rules
         .iter()
-        .filter(|r| tail_first(r) && !observed.iter().any(|o| o.is(r, d.protocol)))
+        .filter(|r| tail_first(r) && !installed(r))
         .collect();
     tail.sort_by_key(|r| (install_rank(r.kind), r.family));
     ops.extend(tail.into_iter().cloned().map(Op::AddRule));
@@ -503,7 +541,7 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
         .desired
         .rules
         .iter()
-        .filter(|r| !tail_first(r) && !observed.iter().any(|o| o.is(r, d.protocol)))
+        .filter(|r| !tail_first(r) && !installed(r))
         .filter(|r| gate_open(transport_of(d.layout, r.kind, &r.selector, r.action, &tables)))
         .collect();
     // At a runtime derivation the bypass, local and default escapes precede
@@ -532,9 +570,11 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
         .filter(|r| r.kind == RuleKind::TransitionGuard)
         .map(|r| r.family)
         .collect();
+    let desired_at = rule_places(&d.desired.rules);
     let mut deletes: Vec<&ObservedRule> = observed
-        .into_iter()
-        .filter(|o| !d.desired.rules.iter().any(|r| o.is(r, d.protocol)))
+        .iter()
+        .copied()
+        .filter(|o| !desired_at.any(o.family, o.priority, |r| o.is(r, d.protocol)))
         .collect();
     deletes.sort_by_key(|o| removal_key(d.layout, o));
     // Deletions before the nftables step: a lost overlay's lookups and

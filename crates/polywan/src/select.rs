@@ -79,63 +79,28 @@ pub fn selection(tiers: &[Vec<Candidate>], ready: bool) -> Selected {
     }
 }
 
-/// A path's candidate entry, when it is ready and not drained; `up` is
-/// the uplink whose health is taken as `up` whatever it is (the roles).
+/// A path's candidate entry, when it is ready and not drained.
 fn candidate(
     paths: &BTreeMap<PathKey, PathInput>,
     uplink: UplinkId,
     family: Family,
     priority: u16,
-    up: Option<UplinkId>,
 ) -> Option<Candidate> {
     let p = paths.get(&PathKey { uplink, family })?;
     (p.ready.is_some() && !p.drained).then_some(Candidate {
         uplink,
         priority,
-        healthy: p.healthy || up == Some(uplink),
+        healthy: p.healthy,
     })
-}
-
-fn default_candidates_with(
-    config: &Resolved,
-    paths: &BTreeMap<PathKey, PathInput>,
-    family: Family,
-    up: Option<UplinkId>,
-) -> Vec<Candidate> {
-    config
-        .uplinks
-        .iter()
-        .filter_map(|u| candidate(paths, u.id, family, u.priority?, up))
-        .collect()
 }
 
 /// The default strategy's candidates in `family` (§2): the uplinks with a
 /// priority whose path is ready and not drained.
 pub fn default_candidates(config: &Resolved, paths: &BTreeMap<PathKey, PathInput>, family: Family) -> Vec<Candidate> {
-    default_candidates_with(config, paths, family, None)
-}
-
-fn selections_with(
-    config: &Resolved,
-    paths: &BTreeMap<PathKey, PathInput>,
-    family: Family,
-    up: Option<UplinkId>,
-) -> Vec<(Number, Selected)> {
     config
-        .selections
+        .uplinks
         .iter()
-        .map(|s| {
-            let tiers: Vec<Vec<Candidate>> = s
-                .tiers
-                .iter()
-                .map(|tier| {
-                    tier.iter()
-                        .filter_map(|id| candidate(paths, *id, family, 0, up))
-                        .collect()
-                })
-                .collect();
-            (s.number, selection(&tiers, s.last_resort == Some(LastResort::Ready)))
-        })
+        .filter_map(|u| candidate(paths, u.id, family, u.priority?))
         .collect()
 }
 
@@ -143,7 +108,32 @@ fn selections_with(
 /// that enables the family, is ready and is not drained is a candidate,
 /// with or without a priority (FR-SEL-2, FR-SEL-3).
 pub fn selections(config: &Resolved, paths: &BTreeMap<PathKey, PathInput>, family: Family) -> Vec<(Number, Selected)> {
-    selections_with(config, paths, family, None)
+    config
+        .selections
+        .iter()
+        .map(|s| {
+            (
+                s.number,
+                selection(
+                    &tier_candidates(paths, &s.tiers, family),
+                    s.last_resort == Some(LastResort::Ready),
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The candidates of each tier in `family` (members without a priority
+/// included, FR-SEL-2).
+fn tier_candidates(
+    paths: &BTreeMap<PathKey, PathInput>,
+    tiers: &[Vec<UplinkId>],
+    family: Family,
+) -> Vec<Vec<Candidate>> {
+    tiers
+        .iter()
+        .map(|tier| tier.iter().filter_map(|id| candidate(paths, *id, family, 0)).collect())
+        .collect()
 }
 
 /// The role of every ready path (§2, FR-PROBE-4): in use when, with its
@@ -154,29 +144,47 @@ pub fn selections(config: &Resolved, paths: &BTreeMap<PathKey, PathInput>, famil
 /// it is standby; under `all_down_policy = "keep"` with every candidate
 /// `down`, each one taken as `up` is the only healthy one, so every
 /// candidate is in use, as in a total outage.
+///
+/// Computed per family rather than by one trial per path: a path taken as
+/// `up` is a healthy candidate wherever it is a candidate, so the default
+/// stage uses it when no healthy candidate has a better priority, and a
+/// selection when it is a candidate of a tier at or before the first tier
+/// with a healthy candidate (the active set's previous members and
+/// `last_resort` never decide it).
 pub fn roles(
     config: &Resolved,
     paths: &BTreeMap<PathKey, PathInput>,
-    previous: &BTreeMap<Family, BTreeSet<UplinkId>>,
     portal: Option<UplinkId>,
 ) -> BTreeMap<PathKey, Role> {
-    let empty = BTreeSet::new();
+    let mut in_use: BTreeSet<PathKey> = BTreeSet::new();
+    for family in Family::ALL {
+        let defaults = default_candidates(config, paths, family);
+        let best_healthy = defaults.iter().filter(|c| c.healthy).map(|c| c.priority).min();
+        in_use.extend(
+            defaults
+                .iter()
+                .filter(|c| best_healthy.is_none_or(|best| c.priority <= best))
+                .map(|c| PathKey {
+                    uplink: c.uplink,
+                    family,
+                }),
+        );
+        for s in &config.selections {
+            let tiers = tier_candidates(paths, &s.tiers, family);
+            let first_healthy = tiers.iter().position(|t| t.iter().any(|c| c.healthy));
+            let reached = first_healthy.map_or(tiers.len(), |i| i + 1);
+            in_use.extend(tiers[..reached].iter().flatten().map(|c| PathKey {
+                uplink: c.uplink,
+                family,
+            }));
+        }
+    }
     paths
         .iter()
         .filter(|(_, p)| p.ready.is_some())
         .map(|(key, _)| {
-            let up = Some(key.uplink);
-            let in_use = portal == up
-                || active_set(
-                    &default_candidates_with(config, paths, key.family, up),
-                    config.routing.all_down_policy,
-                    previous.get(&key.family).unwrap_or(&empty),
-                )
-                .contains(&key.uplink)
-                || selections_with(config, paths, key.family, up)
-                    .iter()
-                    .any(|(_, s)| s.members.contains(&key.uplink));
-            (*key, if in_use { Role::InUse } else { Role::Standby })
+            let used = portal == Some(key.uplink) || in_use.contains(key);
+            (*key, if used { Role::InUse } else { Role::Standby })
         })
         .collect()
 }
@@ -195,6 +203,36 @@ mod tests {
 
     fn ids(v: &[u8]) -> BTreeSet<UplinkId> {
         v.iter().map(|i| UplinkId::new(*i).unwrap()).collect()
+    }
+
+    /// The definition of [`roles`], one trial per path: the oracle of
+    /// [`roles_by_family_match_the_trial_per_path`].
+    fn roles_by_trial(
+        config: &Resolved,
+        paths: &BTreeMap<PathKey, PathInput>,
+        previous: &BTreeMap<Family, BTreeSet<UplinkId>>,
+        portal: Option<UplinkId>,
+    ) -> BTreeMap<PathKey, Role> {
+        let empty = BTreeSet::new();
+        paths
+            .iter()
+            .filter(|(_, p)| p.ready.is_some())
+            .map(|(key, _)| {
+                let mut taken_up = paths.clone();
+                taken_up.get_mut(key).expect("a key of paths").healthy = true;
+                let in_use = portal == Some(key.uplink)
+                    || active_set(
+                        &default_candidates(config, &taken_up, key.family),
+                        config.routing.all_down_policy,
+                        previous.get(&key.family).unwrap_or(&empty),
+                    )
+                    .contains(&key.uplink)
+                    || selections(config, &taken_up, key.family)
+                        .iter()
+                        .any(|(_, s)| s.members.contains(&key.uplink));
+                (*key, if in_use { Role::InUse } else { Role::Standby })
+            })
+            .collect()
     }
 
     const ROLES: &str = r#"
@@ -260,11 +298,128 @@ strategy = "a-then-c"
         let cfg = crate::config::resolved(&ROLES.replace("POLICY", policy));
         let paths = inputs(paths);
         let portal = portal.map(|id| UplinkId::new(id).unwrap());
-        roles(&cfg, &paths, &BTreeMap::new(), portal)
+        roles(&cfg, &paths, portal)
             .into_iter()
             .filter(|(_, r)| *r == Role::InUse)
             .map(|(k, _)| k.uplink.get())
             .collect()
+    }
+
+    /// A small deterministic generator (xorshift64*), so that failures replay.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
+        }
+
+        fn chance(&mut self, percent: u64) -> bool {
+            self.below(100) < percent
+        }
+    }
+
+    /// Six uplinks of both families, some without a priority, and up to
+    /// three strategies of random tiers, each named by a policy.
+    fn random_roles_config(r: &mut Rng) -> String {
+        let policy = if r.chance(50) { "ready" } else { "keep" };
+        let mut t = format!("[routing]\nall_down_policy = \"{policy}\"\n[[downlink]]\ninterface = \"lan\"\n");
+        for i in 0..6 {
+            t += &format!("[[uplink]]\nname = \"u{i}\"\ninterface = \"wan{i}\"\n");
+            if r.chance(70) {
+                t += &format!("priority = {}\n", 1 + r.below(3));
+            }
+            t += "[uplink.ipv4]\n[uplink.ipv6]\nnat = \"none\"\n";
+        }
+        for s in 0..r.below(4) {
+            let mut members: Vec<u64> = (0..6).filter(|_| r.chance(50)).collect();
+            if members.is_empty() {
+                members.push(r.below(6));
+            }
+            let mut tiers: Vec<Vec<String>> = vec![Vec::new()];
+            for m in members {
+                if !tiers.last().unwrap().is_empty() && r.chance(40) {
+                    tiers.push(Vec::new());
+                }
+                tiers.last_mut().unwrap().push(format!("\"u{m}\""));
+            }
+            let tiers: Vec<String> = tiers.iter().map(|t| format!("[{}]", t.join(", "))).collect();
+            let last_resort = if r.chance(50) { "ready" } else { "block" };
+            t += &format!(
+                "[[strategy]]\nname = \"s{s}\"\ntiers = [{}]\nlast_resort = \"{last_resort}\"\n",
+                tiers.join(", ")
+            );
+            t += &format!(
+                "[[policy]]\nname = \"p{s}\"\nprotocol = \"udp\"\ndestination_port = {}\nstrategy = \"s{s}\"\n",
+                5060 + s
+            );
+        }
+        t
+    }
+
+    /// The roles computed per family are those of one trial per path (the
+    /// definition), on random configurations, readiness, health, drains,
+    /// previous active sets and portal windows.
+    #[test]
+    fn roles_by_family_match_the_trial_per_path() {
+        let mut r = Rng(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..200 {
+            let text = random_roles_config(&mut r);
+            let cfg = crate::config::resolved(&text);
+            for _ in 0..20 {
+                let mut paths = BTreeMap::new();
+                for id in 1..=6u8 {
+                    for family in Family::ALL {
+                        if !r.chance(80) {
+                            continue;
+                        }
+                        let source: std::net::IpAddr = match family {
+                            Family::V4 => std::net::Ipv4Addr::new(192, 0, 2, id).into(),
+                            Family::V6 => std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, u16::from(id)).into(),
+                        };
+                        let ready = r.chance(85).then_some(crate::plan::ReadyPath {
+                            ifindex: 10 + u32::from(id),
+                            gateway: None,
+                            onlink: false,
+                            source,
+                        });
+                        let input = PathInput {
+                            ready,
+                            local_addresses: BTreeSet::new(),
+                            healthy: r.chance(50),
+                            drained: r.chance(15),
+                        };
+                        paths.insert(
+                            PathKey {
+                                uplink: UplinkId::new(id).unwrap(),
+                                family,
+                            },
+                            input,
+                        );
+                    }
+                }
+                let previous: BTreeMap<Family, BTreeSet<UplinkId>> = Family::ALL
+                    .into_iter()
+                    .map(|f| {
+                        (
+                            f,
+                            (1..=6u8)
+                                .filter(|_| r.chance(30))
+                                .map(|i| UplinkId::new(i).unwrap())
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                let portal = r.chance(20).then(|| UplinkId::new(1 + r.below(6) as u8).unwrap());
+                assert_eq!(
+                    roles(&cfg, &paths, portal),
+                    roles_by_trial(&cfg, &paths, &previous, portal),
+                    "{text}\n{paths:?}\n{previous:?}\n{portal:?}"
+                );
+            }
+        }
     }
 
     /// FR-PROBE-4's consequences of the role (AS-80): the best line in use

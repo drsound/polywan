@@ -4294,9 +4294,13 @@ impl Daemon {
         let Some(ft) = self.nft_applied.as_ref().and_then(|(t, _)| t.flowtable.as_ref()) else {
             return;
         };
-        let sets = nft::evidence_sets(&ft.inputs, &ft.families)
-            .into_iter()
-            .map(|e| e.name)
+        self.offload.evidence_sets.refresh(ft);
+        let sets = self
+            .offload
+            .evidence_sets
+            .of(ft)
+            .iter()
+            .map(|e| e.name.clone())
             .collect();
         let seq = self.next_seq();
         let rt = &mut self.offload;
@@ -7564,8 +7568,11 @@ impl Daemon {
     }
 
     /// Offload's published section and findings.
-    fn offload_published(&self) -> crate::offload::status::Published {
+    fn offload_published(&mut self) -> crate::offload::status::Published {
         let applied = self.nft_applied.as_ref().and_then(|(t, _)| t.flowtable.as_ref());
+        if let Some(ft) = applied {
+            self.offload.evidence_sets.refresh(ft);
+        }
         crate::offload::status::published(&self.offload, &self.cfg, applied, &events::rfc3339(self.started))
     }
 
@@ -9344,7 +9351,7 @@ impl Daemon {
             })
             .collect();
         // FR-PORTAL-2: the window's uplink's ready paths are in use.
-        let roles = select::roles(&self.cfg, &inputs, &self.active, self.portal.uplink());
+        let roles = select::roles(&self.cfg, &inputs, self.portal.uplink());
         let suspected: BTreeSet<Family> = roles
             .iter()
             .filter(|(k, r)| **r == Role::InUse && self.paths.get(k).is_some_and(|p| suspected(&p.machine)))
@@ -9883,7 +9890,32 @@ impl Daemon {
         let Some((_, job)) = self.sysctls_flight.remove(&scope) else {
             return;
         };
-        self.dirty = true;
+        // A completion that leaves the scope's settings as they were applied
+        // (a full reconciliation's re-check, FR-REC-6, or a reload's
+        // re-application of an unchanged scope) changes nothing a pass
+        // reads while other scopes are still pending: only the last one
+        // wakes it (the generation counts as applied once none is pending),
+        // so the re-check costs one pass, not one per interface. Anything else
+        // wakes it: a repair, a failure, a retry or failure to clear, a
+        // job that differs from the one applied, an installation that may
+        // advance, a scope a full lane left undispatched.
+        let unchanged = matches!(&result, Ok(repaired) if repaired.is_empty())
+            && self.sysctls_applied.get(&scope) == Some(&job)
+            && match &scope {
+                SysctlScope::Interface(i) => {
+                    !self.sysctl_retries.contains_key(i) && !self.sysctls_failed.contains_key(i)
+                }
+                SysctlScope::Global => !self.backoffs.contains_key(SYSCTL_ATTEMPT),
+            };
+        let others_in_flight = self
+            .sysctls_pending
+            .iter()
+            .filter(|s| **s != scope)
+            .all(|s| self.sysctls_flight.contains_key(s));
+        let last = !self.sysctls_pending.iter().any(|s| *s != scope);
+        if !(unchanged && others_in_flight && !last && !self.installing) {
+            self.dirty = true;
+        }
         match (result, &scope) {
             (Ok(repaired), _) => {
                 // FR-REC-6: a setting found changed is set again as a repair
