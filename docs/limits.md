@@ -90,7 +90,7 @@ On an IPv6-only network, NetworkManager (1.58 and later) can translate IPv4 over
 
 ## Very large routing tables
 
-PolyWAN keeps in memory every route of the routing tables of other software and reads them again as they change, to follow the lines' gateways and local networks and the overlays' routes. A table with very many routes, such as a full Internet routing table from a BGP daemon in a VRF, therefore costs memory, and CPU while its routes change. It was tested with 100 000 routes in another table replaced 1 000 times a second: a line's failure still took it out of the balancing within the usual time, with the router's CPU busy meanwhile. Nothing is reported.
+PolyWAN keeps in memory every route of the routing tables of other software and reads them again as they change, to follow the lines' gateways and local networks and the overlays' routes. A table with very many routes, such as a full Internet routing table from a BGP daemon in a VRF, therefore costs memory, and some time at each change PolyWAN handles. Measured on an x86 server with 100 000 routes in another table: about 50 MB more memory (some 530 bytes per route), and a line that lost its carrier left the balancing after about a tenth of a second instead of a few milliseconds; while another program changed them in batches of 1 000 replacements of 250 routes, one second apart, the daemon used at most about 2 % of a processor core. Nothing is reported.
 
 ## Not reported, or not detected reliably
 
