@@ -2487,8 +2487,18 @@ pub async fn run(opts: Options) -> Result<()> {
         );
     }
     // FR-REC-8: the startup classification, before any mutation.
-    let table = managed && matches!(listing, Ok(Some(_)));
-    let (phase, startup) = d.classify(table);
+    let table = match (&listing, managed) {
+        (Ok(Some(l)), true) => Some(nftctl::Inventory::of(&l.structure)),
+        _ => None,
+    };
+    let overlays = derived
+        .iter()
+        .map(|o| crate::plan::OverlayInput {
+            id: o.id,
+            derived: o.outcome.derived(),
+        })
+        .collect();
+    let (phase, startup) = d.classify(table.as_ref(), overlays);
     d.phase = phase;
     d.check_nft(listing, None);
     d.refresh_kill_switch();
@@ -3456,42 +3466,63 @@ impl Daemon {
     /// every installation's static rules, or the table, missing), which
     /// selects the diff's phase (design note 7 D12). Logged, and returned
     /// with the words `daemon_started` says.
-    fn classify(&self, table: bool) -> (reconcile::Phase, String) {
+    /// FR-REC-8's classification: `table` what PolyWAN's table holds
+    /// (managed mode, the table present), `overlays` the overlays as
+    /// startup derived them.
+    fn classify(
+        &self,
+        table: Option<&nftctl::Inventory>,
+        overlays: Vec<crate::plan::OverlayInput>,
+    ) -> (reconcile::Phase, String) {
         let observed = reconcile::observed_rules(&self.system, self.layout, self.protocol);
         let routes = self
             .system
             .routes
             .values()
             .any(|r| reconcile::is_own_route(r, self.layout, self.protocol));
-        if observed.is_empty() && !routes && !table {
+        if observed.is_empty() && !routes && table.is_none() {
             info!("startup: no PolyWAN artifact present: cold installation");
             return (reconcile::Phase::Installing, "cold installation".into());
         }
         // The kinds FR-REC-8 lists (guards and landings, selection rules,
-        // local policy pairs, overlay rules, the table), from the desired
-        // rules; an uplink's own rules depend on its addresses and on
-        // whether it is new, and do not make a state partial.
+        // local policy pairs, the derived overlays' rules, the table and
+        // the kill switch's stages), from the desired rules; an uplink's
+        // own rules (an overlay's pinned rule is the overlay's) depend on
+        // its addresses and on whether it is new, and do not make a state
+        // partial.
         let input = Input {
             interfaces: Input::current_interfaces(&self.cfg, &self.identification),
+            overlays,
             ..Input::default()
         };
         let desired = plan::plan(&self.cfg, &input);
         let mut missing: BTreeSet<String> = BTreeSet::new();
         for r in &desired.rules {
-            let per_uplink = matches!(
-                r.kind,
-                RuleKind::ProbeLookup(_)
-                    | RuleKind::PinnedLookup(_)
-                    | RuleKind::SourceLookup(_)
-                    | RuleKind::SourceGuard
-            );
+            let per_uplink = match r.kind {
+                RuleKind::PinnedLookup(id) => self.cfg.uplink(id).is_some(),
+                RuleKind::ProbeLookup(_) | RuleKind::SourceLookup(_) | RuleKind::SourceGuard => true,
+                _ => false,
+            };
             if !per_uplink && !observed.iter().any(|o| o.is(r, self.protocol)) {
                 let kind = format!("{:?}", r.kind);
                 missing.insert(kind.split('(').next().unwrap_or(&kind).to_owned());
             }
         }
-        if self.cfg.firewall.mode == FirewallMode::Managed && !table {
-            missing.insert("the nftables table".into());
+        if self.cfg.firewall.mode == FirewallMode::Managed {
+            match table {
+                None => {
+                    missing.insert("the nftables table".into());
+                }
+                Some(inv)
+                    if self.cfg.routing.overlay_kill_switch
+                        && !crate::nft::KS_DISPATCH
+                            .iter()
+                            .all(|(hook, from, to)| inv.dispatches(hook, from, to)) =>
+                {
+                    missing.insert("the kill switch's stages".into());
+                }
+                Some(_) => {}
+            }
         }
         if missing.is_empty() {
             info!("startup: PolyWAN's artifacts present: adoption");

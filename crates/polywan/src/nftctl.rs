@@ -601,6 +601,56 @@ pub fn lists_flowtable(listing: &Value) -> bool {
         .any(ours)
 }
 
+/// What a JSON listing of PolyWAN's table holds, for FR-REC-8's inventory
+/// of the table's kinds: each chain with its number of rules, and the
+/// jumps (from chain, to chain), and the hook and priority of each base
+/// chain.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Inventory {
+    pub rules: BTreeMap<String, usize>,
+    pub jumps: BTreeSet<(String, String)>,
+    pub hooks: BTreeMap<String, (String, i64)>,
+}
+
+impl Inventory {
+    pub fn of(listing: &Value) -> Inventory {
+        let mut inv = Inventory::default();
+        for o in listing.get("nftables").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(chain) = o.get("chain")
+                && let Some(name) = chain.get("name").and_then(Value::as_str)
+            {
+                inv.rules.entry(name.to_owned()).or_insert(0);
+                if let (Some(hook), Some(prio)) = (
+                    chain.get("hook").and_then(Value::as_str),
+                    chain.get("prio").and_then(Value::as_i64),
+                ) {
+                    inv.hooks.insert(name.to_owned(), (hook.to_owned(), prio));
+                }
+            } else if let Some(rule) = o.get("rule")
+                && let Some(chain) = rule.get("chain").and_then(Value::as_str)
+            {
+                *inv.rules.entry(chain.to_owned()).or_insert(0) += 1;
+                for e in rule.get("expr").and_then(Value::as_array).into_iter().flatten() {
+                    if let Some(to) = e.get("jump").and_then(|j| j.get("target")).and_then(Value::as_str) {
+                        inv.jumps.insert((chain.to_owned(), to.to_owned()));
+                    }
+                }
+            }
+        }
+        inv
+    }
+
+    /// Whether `from`, a base chain of `hook` at the filter priority
+    /// (FR-KS-2), jumps to `to`, a chain with rules.
+    pub fn dispatches(&self, hook: &str, from: &str, to: &str) -> bool {
+        self.hooks
+            .get(from)
+            .is_some_and(|(h, p)| h == hook && *p == i64::from(nft::FILTER_PRIORITY))
+            && self.jumps.contains(&(from.to_owned(), to.to_owned()))
+            && self.rules.get(to).is_some_and(|n| *n > 0)
+    }
+}
+
 /// Whether a listed flowtable object is PolyWAN's.
 fn ours(f: &Value) -> bool {
     f.get("family").and_then(Value::as_str) == Some("inet")
@@ -1675,5 +1725,30 @@ mod tests {
             ["wan0", "lan", "wan1"]
         );
         assert_eq!(d[0].0, "inet f ft");
+    }
+
+    /// FR-REC-8's inventory of the kill switch's dispatch: a base chain of
+    /// the expected hook at the filter priority, its jump, a stage with
+    /// rules; any of them missing or different is not a dispatch.
+    #[test]
+    fn the_inventory_sees_each_stages_dispatch() {
+        let listing = |hook: &str, prio: i64, jump: bool, stage_rules: usize| {
+            let mut v = vec![
+                serde_json::json!({"chain": {"name": "ks_final", "hook": hook, "prio": prio}}),
+                serde_json::json!({"chain": {"name": "ks_post"}}),
+            ];
+            if jump {
+                v.push(serde_json::json!({"rule": {"chain": "ks_final", "expr": [{"jump": {"target": "ks_post"}}]}}));
+            }
+            for _ in 0..stage_rules {
+                v.push(serde_json::json!({"rule": {"chain": "ks_post", "expr": [{"drop": null}]}}));
+            }
+            Inventory::of(&serde_json::json!({ "nftables": v }))
+        };
+        assert!(listing("postrouting", 0, true, 2).dispatches("postrouting", "ks_final", "ks_post"));
+        assert!(!listing("postrouting", -10, true, 2).dispatches("postrouting", "ks_final", "ks_post"));
+        assert!(!listing("forward", 0, true, 2).dispatches("postrouting", "ks_final", "ks_post"));
+        assert!(!listing("postrouting", 0, false, 2).dispatches("postrouting", "ks_final", "ks_post"));
+        assert!(!listing("postrouting", 0, true, 0).dispatches("postrouting", "ks_final", "ks_post"));
     }
 }

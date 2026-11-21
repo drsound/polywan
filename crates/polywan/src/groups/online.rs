@@ -57,6 +57,9 @@ pub struct View {
     pub own_cgroup: Option<String>,
     /// The loaded services' `ExecStartPreEx` and `DropInPaths`, by name.
     pub handshakes: BTreeMap<String, super::manager::Handshake>,
+    /// Whether the manager answered (its Peer.Ping), whatever the reads of
+    /// units found.
+    pub replied: bool,
 }
 
 /// Online `check-config`'s report of handshakes that do not match the
@@ -216,10 +219,20 @@ pub async fn view(keys: &[GroupKey], bound: Duration) -> (View, Option<String>) 
 /// the `unit` groups, on what the manager already shows (FR-CFG-15): a
 /// partial view still refuses what it shows, the generator's known
 /// conflicts are refused by name whatever the manager says; the reason
-/// the view is incomplete, if any, for the log and check-config.
-pub async fn check(keys: &[GroupKey], bound: Duration) -> (Findings, Option<String>) {
+/// the view is incomplete, if any, for the log and check-config; whether
+/// the manager answered nothing at all (a reload's transient failure,
+/// FR-GRP-1).
+pub async fn check(keys: &[GroupKey], bound: Duration) -> (Findings, Option<String>, bool) {
     let (v, why) = view(keys, bound).await;
-    (judge(keys, &v), why)
+    let unanswered = unanswered(why.as_deref(), &v);
+    (judge(keys, &v), why, unanswered)
+}
+
+/// Whether the manager answered nothing: the view incomplete (`why`) and
+/// no answer to its ping, as opposed to an answer followed by a failed
+/// read of a unit.
+fn unanswered(why: Option<&str>, v: &View) -> bool {
+    why.is_some() && !v.replied
 }
 
 /// The running daemon's availability result (FR-GRP-1): `Some((state,
@@ -232,24 +245,25 @@ async fn daemon_availability(socket: &std::path::Path) -> Option<(String, Option
     Some((a["state"].as_str()?.to_owned(), a["reason"].as_str().map(str::to_owned)))
 }
 
-/// Online `check-config`'s `groups_unavailable`: `why` the cause with its
-/// remedy; an error when terminal policies on `terminal_slices` need
-/// groups (PolyWAN would refuse the configuration), a warning otherwise.
-fn unavailable(f: &mut Findings, why: &str, terminal_slices: &[String]) {
+/// Online `check-config`'s `groups_unavailable` for `what` (all groups,
+/// or those selected by unit when the system bus is missing): `why` the
+/// cause with its remedy; an error when terminal policies on `terminals`
+/// need them (PolyWAN would refuse the configuration), a warning otherwise.
+fn unavailable(f: &mut Findings, what: &str, why: &str, terminals: &[String]) {
     let why = super::report::capitalised(why);
-    if terminal_slices.is_empty() {
+    if terminals.is_empty() {
         f.warning(
             Code::GroupsUnavailable,
             Object::daemon(),
-            "groups would be unavailable, so group policies would not apply".to_owned(),
-            format!("{why}. Why: until groups are available, group policies do not apply; everything else works."),
+            format!("{what} would be unavailable, so their policies would not apply"),
+            format!("{why}. Why: until {what} are available, their policies do not apply; everything else works."),
         );
     } else {
-        let slices = terminal_slices.join(", ");
+        let slices = terminals.join(", ");
         f.error(
             Code::GroupsUnavailable,
             Object::daemon(),
-            format!("groups would be unavailable, and terminal policies on {slices} need them"),
+            format!("{what} would be unavailable, and terminal policies on {slices} need them"),
             format!(
                 "{why}. Why: terminal policies on {slices} keep their programs off other lines only through groups, so PolyWAN would refuse this configuration rather than leave them unenforced."
             ),
@@ -271,7 +285,8 @@ pub async fn check_config(cfg: &crate::config::Resolved) -> Findings {
         return f;
     };
     let terminal_slices = super::check::terminal_slices(&specs);
-    let unavailable = |f: &mut Findings, why: String| unavailable(f, &why, &terminal_slices);
+    let unguarded = super::check::unguarded_terminals(&specs);
+    let unavailable = |f: &mut Findings, why: String| unavailable(f, "groups", &why, &unguarded);
     let socket = cfg.api.status_socket.clone().unwrap_or_else(|| cfg.api.socket.clone());
     match daemon_availability(&socket).await {
         Some((state, _)) if state == "available" => {}
@@ -339,12 +354,15 @@ pub async fn check_config(cfg: &crate::config::Resolved) -> Findings {
                 );
             }
         } else {
-            unavailable(
+            // A missing bus leaves the `unit` groups alone unenforced.
+            self::unavailable(
                 &mut f,
-                format!(
+                "groups selected by unit",
+                &format!(
                     "the system message bus's socket {} does not exist (install and enable D-Bus, then restart PolyWAN), and groups selected by unit need it",
                     super::manager::BUS_SOCKET
                 ),
+                &terminal_slices,
             );
             f.warning(
                 Code::GroupsCheckIncomplete,
@@ -453,5 +471,19 @@ mod tests {
             .insert("app.slice".into(), seen("app.slice", &[], Some("/app.slice")));
         let f = judge(&keys, &v);
         assert_eq!(codes(&f), vec![Code::ConfigInvalid]);
+    }
+
+    /// FR-GRP-1: a manager that answered its ping and then failed a read
+    /// of a unit is no unanswering manager; one that did not answer is.
+    #[test]
+    fn fr_grp_1_a_reply_followed_by_a_failed_read_is_an_answer() {
+        let mut v = View::default();
+        assert!(unanswered(Some("the system manager: no answer within 5 s"), &v));
+        v.replied = true;
+        assert!(!unanswered(
+            Some("x.service: Id: org.freedesktop.DBus.Error.Failed"),
+            &v
+        ));
+        assert!(!unanswered(None, &View::default()));
     }
 }

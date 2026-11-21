@@ -989,8 +989,9 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
         }
     }
     // FR-GRP-1: a reload with groups tests them in this sandbox; a
-    // transient failure rejects it, a missing feature only with terminal
-    // policies on a slice.
+    // transient failure (a system manager that answers nothing included)
+    // rejects it, a missing feature only with terminal policies on a slice
+    // or an application.
     let groups = crate::groups::check::check(&new, crate::groups::runtime::Invocation::Reload).await;
     if let Some(r) = groups.reload_refusal() {
         let (summary, m) = match r {
@@ -999,7 +1000,7 @@ async fn validate(seq: u64, path: &std::path::Path, running: ReloadContext) -> R
                 m,
             ),
             crate::groups::check::Refusal::Transient(m) => {
-                ("the groups' availability test failed, so the reload is refused", m)
+                ("groups could not be checked now, so the reload is refused", m)
             }
         };
         let detail = format!("{}.", crate::groups::report::capitalised(&m));

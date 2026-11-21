@@ -52,6 +52,14 @@ fn forwarded_counter(which: &str, k: usize, f: Family) -> String {
 /// The kill switch's final stage, whose presence in the applied table
 /// tells that its stages are installed (FR-KS-2).
 pub const KS_POST: &str = "ks_post";
+/// The kill switch's stages and the base chains, with their hooks, that
+/// jump to them (FR-KS-2): whenever the kill switch is on, each base chain
+/// is hooked, its jump exists and its stage holds rules.
+pub const KS_DISPATCH: [(&str, &str, &str); 3] = [
+    ("forward", "forward_filter", "ks_forward"),
+    ("output", "output_filter", "ks_output"),
+    ("postrouting", "ks_final", KS_POST),
+];
 
 pub fn kill_switch_counter(stage: Stage, id: UplinkId, f: Family) -> String {
     format!("ks_{}_{id}_{f}", stage.word())

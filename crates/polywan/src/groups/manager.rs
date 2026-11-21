@@ -354,13 +354,24 @@ pub async fn online_view(
     let c = zbus::Connection::system()
         .await
         .map_err(|e| format!("the system bus: {e}"))?;
+    let lock = || view.lock().unwrap_or_else(|e| e.into_inner());
+    // Whether the manager answers at all (FR-GRP-1: one that does not is a
+    // transient failure, which rejects a reload): systemd answers the
+    // standard Peer.Ping, whatever later reads of units find.
+    within("the system manager", async {
+        proxy(&c, "/org/freedesktop/systemd1", "org.freedesktop.DBus.Peer")
+            .await?
+            .call::<_, _, ()>("Ping", &())
+            .await
+    })
+    .await?;
+    lock().replied = true;
     let seen = |u: Unit| super::online::Seen {
         id: u.id,
         names: u.names,
         load_state: u.load_state,
         control_group: u.control_group,
     };
-    let lock = || view.lock().unwrap_or_else(|e| e.into_inner());
     // Each answer is kept as it comes, so that a bound reached later keeps
     // what was learnt.
     for n in &names {
