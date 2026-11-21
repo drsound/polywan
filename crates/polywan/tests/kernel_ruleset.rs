@@ -376,10 +376,14 @@ fn terminal_group_and_user_policies_filter_their_own_values() {
     install(&nft::generate(&cfg, &Snapshot::from_config(&cfg)));
     let mask = cfg.routing.fwmark_mask;
     let group = |n| mask.encode(FieldValue::group(polywan::model::Number::new(n).unwrap()));
-    // The group policy's number is 1, the first declared.
+    // The group policy's number is 1, the first declared. nftables 1.0.6
+    // lists a contiguous mask as a prefix (`meta mark 0xa1000000/8`),
+    // later versions as `& mask == value`.
+    let chain = nft_out(&["list", "chain", "inet", "polywan", "local_policies"]);
+    let value = format!("{:#010x}", group(1));
     assert!(
-        nft_out(&["list", "chain", "inet", "polywan", "local_policies"]).contains(&format!("== {:#010x}", group(1))),
-        "group 1 is sync's"
+        chain.contains(&format!("== {value}")) || chain.contains(&format!("mark {value}/")),
+        "group 1 is sync's: {chain}"
     );
     assert_eq!(
         tcp_marked(group(1), "10.74.4.1:80"),
