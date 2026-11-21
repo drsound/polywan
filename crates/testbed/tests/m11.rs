@@ -593,6 +593,182 @@ fn as88_31_group_numbers() -> Result<()> {
     Ok(())
 }
 
+/// AS-62 (FR-POL-6), a terminal group policy: a transient service's group
+/// to B with `fallback = "block"`, over A, B and the point-to-point C, both
+/// families. The unbound connections of a process of user 1001 in its
+/// control group leave through B; bound to A's address, to wana or to
+/// ppp0, and to a destination on A's connected network, they are rejected
+/// (TCP `ECONNREFUSED`, UDP `EPERM`). The same user outside the group is
+/// not concerned (bound to wana, it leaves through A). With the selection
+/// empty (B's probes fail) and B without an IPv6 route or global address,
+/// the group's IPv6 connections take the kernel's retry with a
+/// non-member's address and meet the filter, or are rejected by routing.
+/// Counted on the providers' side: nothing of the group reaches A or C.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as62c_a_terminal_group_policy_keeps_off_other_lines() -> Result<()> {
+    use testbed::agent::Binding;
+    use testbed::traffic::ConnResult;
+    const EPERM: i32 = 1;
+    const ENETUNREACH: i32 = 101;
+    const ECONNREFUSED: i32 = 111;
+    if skip_without_group_links() {
+        return Ok(());
+    }
+    let families = Family::ALL;
+    let t = build();
+    let cg = t.start_service("svc", None)?;
+    let svc = t.service_name("svc");
+    let config = polywan::config(
+        &abc(),
+        &families,
+        &HealthSpec::fast(),
+        "",
+        &unit_policy("svc", &svc, "b"),
+    );
+    let f = &mut start_groups(&t, &config)?;
+    wait_attached(&t, f, &format!("unit:{svc}"), &cg)?;
+    for fam in families {
+        wait_members(&t, fam, &["ppp0", "wana", "wanb"], Duration::from_secs(10))?;
+    }
+    // An address on A's connected network: provider A's own (IPv4: A's
+    // gateway; IPv6: its global address, the gateway being link-local).
+    let on_a = |fam: Family| -> Result<String> {
+        Ok(match fam {
+            Family::V4 => gateway(&t, fam, Uplink::A)?,
+            Family::V6 => "2001:db8:a:ffff::1".to_owned(),
+        })
+    };
+    // The providers' side: anything of the group's destinations (test
+    // servers 170 to 179, and A's address above) that reaches A or C.
+    let mut rules = String::new();
+    for fam in families {
+        rules += &format!(
+            "    {} daddr {{ {}-{}, {} }} meta l4proto {{ tcp, udp }} counter name c\n",
+            ip(fam),
+            plan::server(fam, 170),
+            plan::server(fam, 179),
+            on_a(fam)?
+        );
+    }
+    for p in [Node::IspA, Node::IspC] {
+        t.ns(p).nft(&format!(
+            "table inet t_as62 {{\n  counter c {{}}\n  chain pre {{\n    type filter hook prerouting priority -500; policy accept;\n{rules}  }}\n}}\n"
+        ))?;
+    }
+    let reached = || -> Result<u64> {
+        Ok(t.ns(Node::IspA).counter("inet", "t_as62", "c")? + t.ns(Node::IspC).counter("inet", "t_as62", "c")?)
+    };
+    let local = |cgroup: Option<&str>| Local {
+        uid: 1001,
+        gid: 1001,
+        cgroup: cgroup.map(str::to_owned),
+    };
+    let in_group = local(Some(&cg));
+    let port = |udp: bool| if udp { plan::UDP_PORT } else { plan::TCP_PORT };
+    let to_servers = |fam: Family, udp: bool| servers(fam, 170, 10, port(udp));
+    let conns = |who: &Local, dsts: &[String], udp: bool, b: &Binding| {
+        t.connect_as(Node::Router, who, dsts, 10, udp, Duration::from_secs(2), b)
+    };
+    // A rejection by FR-POL-6's filter, as programs see it.
+    let filtered = |udp: bool, c: &ConnResult| {
+        if udp {
+            c.errno == Some(EPERM)
+        } else {
+            c.outcome == testbed::Outcome::Refused && c.errno == Some(ECONNREFUSED)
+        }
+    };
+    let unbound = Binding::default();
+    let device = |name: &str| Binding {
+        source: None,
+        device: Some(name.to_owned()),
+    };
+
+    for fam in families {
+        // Member egress; the same user outside the group, bound to wana,
+        // through A.
+        for udp in [false, true] {
+            let r = conns(&in_group, &to_servers(fam, udp), udp, &unbound)?;
+            assert!(
+                r.iter().all(|c| c.uplink() == Some(Uplink::B)),
+                "{fam}: the group through B, udp {udp}: {r:?}"
+            );
+            let r = conns(&local(None), &servers(fam, 180, 10, port(udp)), udp, &device("wana"))?;
+            assert!(
+                r.iter().all(|c| c.uplink() == Some(Uplink::A)),
+                "{fam}: user 1001 outside the group bound to wana, udp {udp}: {r:?}"
+            );
+        }
+        assert_eq!(reached()?, 0, "{fam}: the group through B only");
+
+        // Bound to a non-member's address and interfaces.
+        let a_addr: std::net::IpAddr = address(&t, fam, Uplink::A)?.parse()?;
+        for (what, b) in [
+            (
+                "A's address",
+                Binding {
+                    source: Some(a_addr),
+                    device: None,
+                },
+            ),
+            ("wana", device("wana")),
+            ("ppp0", device("ppp0")),
+        ] {
+            for udp in [false, true] {
+                let r = conns(&in_group, &to_servers(fam, udp), udp, &b)?;
+                assert!(
+                    r.iter().all(|c| filtered(udp, c)),
+                    "{fam}: bound to {what}, udp {udp}: {r:?}"
+                );
+            }
+        }
+        // A destination on A's connected network, which the main table
+        // routes through wana (FR-POL-6: the group loses it).
+        for udp in [false, true] {
+            let r = conns(&in_group, &[endpoint(&on_a(fam)?, port(udp))], udp, &unbound)?;
+            assert!(
+                r.iter().all(|c| filtered(udp, c)),
+                "{fam}: A's connected network, udp {udp}: {r:?}"
+            );
+        }
+        assert_eq!(reached()?, 0, "{fam}: nothing bound or on-link reaches A or C");
+    }
+
+    // The selection empty, and B without an IPv6 route or global address:
+    // the kernel's retry selects another interface's address, a
+    // non-member's (A or C: the filter) or the downlink's (no source rule:
+    // routing).
+    let fam = Family::V6;
+    let b_addr = address(&t, fam, Uplink::B)?;
+    // The group's selection (uplink:b, number 1: table T + 64 + 1) empty
+    // by health first, while B keeps its route and address.
+    assert_eq!(table_members(&t, fam, 1065)?, ["wanb"], "the group's selection");
+    t.drop_probe_echoes(Uplink::B, 1)?;
+    t.wait_for("the group's IPv6 selection empty", Duration::from_secs(10), || {
+        Ok(table_members(&t, fam, 1065)?.is_empty())
+    })?;
+    assert!(!address(&t, fam, Uplink::B)?.is_empty(), "B still has its address");
+    let r = t.router();
+    r.sysctl(&["net.ipv6.conf.wanb.accept_ra_defrtr=0"])?;
+    r.ip("-6 route del default dev wanb")?;
+    r.sysctl(&["net.ipv6.conf.wanb.autoconf=0", "net.ipv6.conf.wanb.accept_ra=0"])?;
+    r.ip("-6 addr flush dev wanb scope global")?;
+    let mut seen = Vec::new();
+    for udp in [false, true] {
+        for c in conns(&in_group, &to_servers(fam, udp), udp, &unbound)? {
+            let source = c.local.map(|l| l.ip().to_string()).unwrap_or_default();
+            let routed = c.outcome == testbed::Outcome::Unreachable && c.errno == Some(ENETUNREACH);
+            assert!(routed || filtered(udp, &c), "{fam}: selection empty: {c:?}");
+            assert_ne!(source, b_addr, "B's address is gone: {c:?}");
+            seen.push((udp, filtered(udp, &c)));
+        }
+    }
+    eprintln!("selection empty ({fam}): {seen:?}");
+    assert!(seen.iter().any(|(_, f)| *f), "no retry met the filter: {seen:?}");
+    assert_eq!(reached()?, 0, "{fam}: nothing of the retries reaches A or C");
+    Ok(())
+}
+
 /// The `attachment` the status shows for the registered service `unit`.
 fn service_attachment(s: &serde_json::Value, unit: &str) -> Option<String> {
     s["groups"]["services"]["entries"]

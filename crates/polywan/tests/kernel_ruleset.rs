@@ -234,6 +234,176 @@ fn terminal_local_policy_rejects_outside_its_tiers() {
     assert!(counters("obs")["b"] >= 1);
 }
 
+/// The outcome of a datagram `socket` sends to `destination`: `sent`,
+/// `EPERM` or the error.
+fn sent(socket: &socket2::Socket, destination: &str, payload: &[u8]) -> String {
+    let addr: SocketAddr = destination.parse().unwrap();
+    match socket.send_to(payload, &addr.into()) {
+        Ok(_) => "sent".into(),
+        Err(e) if e.raw_os_error() == Some(1) => "EPERM".into(),
+        Err(e) => format!("{e}"),
+    }
+}
+
+/// A UDP socket of root bound to `local`.
+fn udp_from(local: &str) -> socket2::Socket {
+    let addr: SocketAddr = local.parse().unwrap();
+    let domain = if addr.is_ipv4() {
+        socket2::Domain::IPV4
+    } else {
+        socket2::Domain::IPV6
+    };
+    let s = socket2::Socket::new(domain, socket2::Type::DGRAM, None).unwrap();
+    s.set_reuse_address(true).unwrap();
+    s.bind(&addr.into()).unwrap();
+    s
+}
+
+/// An ICMPv6 message of `kind` (type, then code 0, a zero checksum the
+/// kernel fills in, and 20 zero bytes: room for a neighbour solicitation's
+/// target) from root's raw socket to `destination`.
+fn icmpv6(kind: u8, destination: &str) -> String {
+    let s = socket2::Socket::new(
+        socket2::Domain::IPV6,
+        socket2::Type::RAW,
+        Some(socket2::Protocol::ICMPV6),
+    )
+    .unwrap();
+    let mut message = [0u8; 24];
+    message[0] = kind;
+    sent(&s, &format!("[{destination}]:0"), &message)
+}
+
+/// FR-POL-6, AS-62's kernel half: a terminal policy of root (uid 0, the
+/// test's own user) to a, both families. Unmarked, its TCP through b is
+/// refused and its UDP gets `EPERM`; packets carrying b's probe value,
+/// b's path value or a selection value never meet the filter; traffic the
+/// router needs passes whatever the policy: DHCP client datagrams (UDP 68
+/// to 67, 546 to 547), neighbour solicitations, router solicitations and
+/// multicast listener reports, broadcast and multicast destinations.
+/// Conntrack leaves neighbour solicitations, router solicitations and
+/// multicast listener reports untracked (measured on Linux 7.1; the echo
+/// request is `new`), so the rejection, which needs `ct state new`, would
+/// spare them without the filter's return for them: their passage is
+/// checked, not that return; the DHCP and non-unicast sends are new
+/// connections and depend on their returns.
+#[test]
+#[ignore = "needs root in a private network namespace"]
+fn terminal_local_policy_spares_other_values_and_router_plumbing() {
+    private_netns();
+    dummy("kr8", "10.74.1.2/24");
+    dummy("kr9", "10.74.2.2/24");
+    sh("ip -6 addr add fd74:1::2/64 dev kr8 nodad && ip -6 addr add fd74:2::2/64 dev kr9 nodad");
+    let cfg = resolved(
+        "[[uplink]]\nname = \"a\"\ninterface = \"kr8\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\n\
+         [[uplink]]\nname = \"b\"\ninterface = \"kr9\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\n\
+         [[policy]]\nname = \"root\"\nscope = \"local\"\nuser = 0\nuplink = \"a\"\nfallback = \"block\"\n",
+    );
+    install(&nft::generate(&cfg, &Snapshot::from_config(&cfg)));
+    // Root's packets only: the kernel's own multicast listener reports for
+    // the new addresses have no owner.
+    observe(&[("b", "oifname \"kr9\" meta skuid 0")]);
+    let left = || counters("obs")["b"];
+    let mask = cfg.routing.fwmark_mask;
+    let b = uplink(&cfg, "b");
+
+    // The policy holds for root's unmarked sockets.
+    assert_eq!(tcp_marked(0, "10.74.2.1:80"), "refused", "unmarked");
+    assert_eq!(sent(&udp_from("0.0.0.0:0"), "10.74.2.1:67", b"x"), "EPERM", "UDP to 67");
+    assert_eq!(
+        sent(&udp_from("[::]:0"), "[fd74:2::1]:547", b"x"),
+        "EPERM",
+        "UDP to 547"
+    );
+    assert_eq!(icmpv6(128, "fd74:2::1"), "EPERM", "an echo request");
+    assert_eq!(left(), 0, "nothing of root's left through b");
+
+    // Probe, path and selection values never meet the filter.
+    let selection = FieldValue::selection(polywan::model::Number::new(1).unwrap(), true);
+    for (what, value, port) in [
+        ("b's probe", FieldValue::probe(b), 81),
+        ("b's path", FieldValue::path(b), 82),
+        ("a selection", selection, 83),
+    ] {
+        let before = left();
+        assert_eq!(
+            tcp_marked(mask.encode(value), &format!("10.74.2.1:{port}")),
+            "timeout",
+            "{what}"
+        );
+        assert!(left() > before, "{what} left through b");
+    }
+
+    // The router's plumbing passes.
+    let before = left();
+    assert_eq!(sent(&udp_from("0.0.0.0:68"), "10.74.2.1:67", b"x"), "sent", "DHCP");
+    assert_eq!(sent(&udp_from("[::]:546"), "[fd74:2::1]:547", b"x"), "sent", "DHCPv6");
+    for (what, kind) in [
+        ("a neighbour solicitation", 135),
+        ("a router solicitation", 133),
+        ("a multicast listener report", 143),
+    ] {
+        assert_eq!(icmpv6(kind, "fd74:2::1"), "sent", "{what}");
+    }
+    let broadcast = udp_from("0.0.0.0:0");
+    broadcast.set_broadcast(true).unwrap();
+    assert_eq!(sent(&broadcast, "10.74.2.255:9", b"x"), "sent", "broadcast");
+    let multicast = udp_from("[::]:0");
+    multicast
+        .set_multicast_if_v6(nix::net::if_::if_nametoindex("kr9").unwrap())
+        .unwrap();
+    assert_eq!(sent(&multicast, "[ff02::1]:9", b"x"), "sent", "multicast");
+    assert_eq!(left(), before + 7, "the plumbing left through b");
+}
+
+/// FR-POL-6, AS-62's kernel half: a terminal group policy to a declared
+/// before a terminal policy of root to b. Root's sockets carrying the
+/// group's value meet the group policy's filter (refused through b);
+/// those carrying another group's value, which no policy names, meet the
+/// `user` policy's (refused through a), like unmarked ones.
+#[test]
+#[ignore = "needs root in a private network namespace"]
+fn terminal_group_and_user_policies_filter_their_own_values() {
+    private_netns();
+    dummy("kr10", "10.74.3.2/24");
+    dummy("kr11", "10.74.4.2/24");
+    let cfg = resolved(
+        "[[uplink]]\nname = \"a\"\ninterface = \"kr10\"\npriority = 1\n[uplink.ipv4]\n\
+         [[uplink]]\nname = \"b\"\ninterface = \"kr11\"\npriority = 1\n[uplink.ipv4]\n\
+         [[policy]]\nname = \"sync\"\nscope = \"local\"\nunit = \"sync.service\"\nuplink = \"a\"\nfallback = \"block\"\n\
+         [[policy]]\nname = \"root\"\nscope = \"local\"\nuser = 0\nuplink = \"b\"\nfallback = \"block\"\n",
+    );
+    install(&nft::generate(&cfg, &Snapshot::from_config(&cfg)));
+    let mask = cfg.routing.fwmark_mask;
+    let group = |n| mask.encode(FieldValue::group(polywan::model::Number::new(n).unwrap()));
+    // The group policy's number is 1, the first declared.
+    assert!(
+        nft_out(&["list", "chain", "inet", "polywan", "local_policies"]).contains(&format!("== {:#010x}", group(1))),
+        "group 1 is sync's"
+    );
+    assert_eq!(
+        tcp_marked(group(1), "10.74.4.1:80"),
+        "refused",
+        "sync's value through b"
+    );
+    assert_eq!(
+        tcp_marked(group(1), "10.74.3.1:80"),
+        "timeout",
+        "sync's value through a"
+    );
+    assert_eq!(
+        tcp_marked(group(2), "10.74.3.1:80"),
+        "refused",
+        "another group's value through a"
+    );
+    assert_eq!(
+        tcp_marked(group(2), "10.74.4.1:80"),
+        "timeout",
+        "another group's value through b"
+    );
+    assert_eq!(tcp_marked(0, "10.74.3.1:80"), "refused", "unmarked through a");
+}
+
 const KILL_SWITCH: &str = "[routing]\noverlay_kill_switch = true\n\
     [[uplink]]\nname = \"a\"\ninterface = \"kr3\"\npriority = 1\n[uplink.ipv4]\n\
     [[uplink]]\nname = \"b\"\ninterface = \"kr4\"\npriority = 1\n[uplink.ipv4]\n\

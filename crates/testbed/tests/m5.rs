@@ -202,6 +202,74 @@ fn as64_a_wireguard_overlay_takes_the_default_stage(fam: Family) -> Result<()> {
     Ok(())
 }
 
+per_family!(as62d_a_terminal_policy_reaches_an_overlay);
+
+/// AS-62 (FR-POL-6), egress through an overlay: a terminal policy of user
+/// 1001 to A, and wg0 (wg-quick, table 51820) whose table also routes a
+/// `/28` (IPv4) or `/124` (IPv6) of test servers, which the overlay bypass
+/// sends into the tunnel ahead of the policies (INV-1). User 1001's
+/// connections to that prefix pass the policy's filter (an overlay is not a
+/// rejecting interface) and run in wg0, nothing of them leaving in clear
+/// through an uplink; to other servers they leave through A.
+fn as62d_a_terminal_policy_reaches_an_overlay(fam: Family) -> Result<()> {
+    let t = build();
+    wg_quick(&t, fam, Some(1))?;
+    // Test servers 160 to 175.
+    let covered = match fam {
+        Family::V4 => "198.18.100.160/28",
+        Family::V6 => "2001:db8:ff00::a0/124",
+    };
+    t.router()
+        .ip(&format!("{} route add {covered} dev wg0 table {TABLE}", fam.flag()))?;
+    let policy = "[[policy]]\nname = \"u1\"\nscope = \"local\"\nuser = 1001\nuplink = \"a\"\nfallback = \"block\"\n";
+    let f = t.start_polywan(&overlay_config(&[fam], &["wg0"], "", policy))?;
+    f.wait_installed(&t)?;
+    wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(10))?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    let user = testbed::Local {
+        uid: 1001,
+        gid: 1001,
+        cgroup: None,
+    };
+    let timeout = Duration::from_secs(3);
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let r = t.connect_as(
+        Node::Router,
+        &user,
+        &servers(fam, 160, 6, TCP_PORT),
+        6,
+        false,
+        timeout,
+        &Default::default(),
+    )?;
+    assert!(through_tunnel(&r), "{fam}: user 1001 into wg0: {r:?}");
+    let r = t.connect_as(
+        Node::Router,
+        &user,
+        &servers(fam, 180, 6, TCP_PORT),
+        6,
+        false,
+        timeout,
+        &Default::default(),
+    )?;
+    assert!(
+        r.iter()
+            .all(|c| c.outcome == Outcome::Ok && c.uplink() == Some(Uplink::A)),
+        "{fam}: user 1001 elsewhere through A: {r:?}"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let prefix: testbed::plan::Prefix = covered.parse()?;
+    let clear: Vec<_> = egress
+        .since(&mark)?
+        .into_iter()
+        .filter(|(_, p)| p.to(&prefix))
+        .collect();
+    no_server_traffic(&clear, &format!("{fam}: the tunnelled connections in clear"));
+    Ok(())
+}
+
 /// AS-64's derivation refusals, IPv4 (the family plays no part): each with
 /// FR-ROUTE-7's remedy, its finding only after half a second (PK9-D14),
 /// the rules withdrawn at once; zero mark, mark inside the field, no

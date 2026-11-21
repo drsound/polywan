@@ -2997,6 +2997,180 @@ fn as62a_a_terminal_user_policy_keeps_off_other_lines(fam: Family) -> Result<()>
     Ok(())
 }
 
+/// AS-62 (FR-POL-6), a terminal policy of uid 0: root to A with
+/// `fallback = "block"`, over A, B and the point-to-point C, both families.
+/// Online
+/// `check-config` accepts the configuration, warns that the policy also
+/// classifies the kernel's traffic and lists, on the policy, the
+/// destinations it loses: B's connected networks of both families through
+/// b, C's peer and network through c. Root's unbound connections leave
+/// through A, bound to wanb they are rejected. What the router needs
+/// passes: B's and C's probes (probe values) keep passing; an inbound
+/// connection from provider B to B's address is answered; after B's link
+/// goes down and up, its router solicitations, neighbour solicitations and
+/// multicast listener reports reach provider B and B's IPv6 returns (mostly
+/// multicast, which the filter returns for, and sent by the kernel's own
+/// sockets, which no `user` selector matches: an end-to-end check);
+/// DHCPv4's renewal through B, which `udhcpc` sends by unicast from B's
+/// address (UDP 68 to 67), reaches B's server and renews the lease (the
+/// filter's DHCP exception; the kernel test
+/// `terminal_local_policy_spares_other_values_and_router_plumbing` checks
+/// the exceptions and the probe, path and selection values one by one).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as62b_a_terminal_root_policy_keeps_the_routers_plumbing() -> Result<()> {
+    const ECONNREFUSED: i32 = 111;
+    let families = Family::ALL;
+    let t = build();
+    let policy = "[[policy]]\nname = \"root\"\nscope = \"local\"\nuser = 0\nuplink = \"a\"\nfallback = \"block\"\n";
+    let f = t.start_polywan(&polywan::config(&abc(), &families, &HealthSpec::fast(), "", policy))?;
+    f.wait_installed(&t)?;
+    let members = |what: &str| -> Result<()> {
+        for fam in families {
+            wait_members(&t, fam, &["ppp0", "wana", "wanb"], Duration::from_secs(20))
+                .with_context(|| format!("{what}, {fam}"))?;
+        }
+        Ok(())
+    };
+    members("B's and C's probes")?;
+    // B's and C's paths, each family: when the last probe round ended,
+    // and whether the path is up with that round passed.
+    let passed = || -> Result<Vec<(String, String, bool)>> {
+        let s = f.status()?;
+        Ok(s["paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["uplink"] == "b" || p["uplink"] == "c")
+            .map(|p| {
+                (
+                    format!(
+                        "{}/{}",
+                        p["uplink"].as_str().unwrap_or_default(),
+                        p["family"].as_str().unwrap_or_default()
+                    ),
+                    p["probing"]["last_round"].as_str().unwrap_or_default().to_owned(),
+                    p["state"] == "up" && p["probing"]["last_round_passed"] == true,
+                )
+            })
+            .collect())
+    };
+    let first = passed()?;
+    assert_eq!(first.len(), 4, "B's and C's paths: {first:?}");
+
+    // Online check-config: accepted, the warning, and the destinations
+    // lost, each finding naming the policy, the networks and the line.
+    let out = f.cli_config(&["check-config", "--json"])?;
+    let check: serde_json::Value = serde_json::from_slice(&out.stdout).with_context(|| polywan::output_text(&out))?;
+    assert_eq!(check["result"], "accepted", "{check}");
+    ::polywan::doc::testing::expect_code(&check, ::polywan::doc::Code::Uid0Policy);
+    ::polywan::doc::testing::expect_code(&check, ::polywan::doc::Code::TerminalPolicyLostDestinations);
+    let lost: Vec<&str> = check["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|x| {
+            x["code"] == ::polywan::doc::Code::TerminalPolicyLostDestinations.as_str() && x["object"]["name"] == "root"
+        })
+        .filter_map(|x| x["summary"].as_str())
+        .collect();
+    // One finding per family and line.
+    for (line, net) in [
+        ("b", "100.64.0.0/24"),
+        ("b", "2001:db8:b:ffff::/64"),
+        ("c", "203.0.113.1/32"),
+        ("c", "2001:db8:c:ffff::/64"),
+    ] {
+        assert!(
+            lost.iter()
+                .any(|s| s.ends_with(&format!(" through {line}")) && s.contains(net)),
+            "{net} through {line}: {lost:?}"
+        );
+    }
+
+    // The policy holds for root.
+    let root = testbed::Local {
+        uid: 0,
+        gid: 0,
+        cgroup: None,
+    };
+    let timeout = Duration::from_secs(2);
+    for fam in families {
+        let dsts = servers(fam, 170, 5, TCP_PORT);
+        let r = t.connect_as(Node::Router, &root, &dsts, 5, false, timeout, &Default::default())?;
+        assert!(
+            r.iter().all(|c| c.uplink() == Some(Uplink::A)),
+            "{fam}: root through A: {r:?}"
+        );
+        let wanb = testbed::agent::Binding {
+            source: None,
+            device: Some("wanb".into()),
+        };
+        let r = t.connect_as(Node::Router, &root, &dsts, 5, false, timeout, &wanb)?;
+        assert!(
+            r.iter()
+                .all(|c| c.outcome == Outcome::Refused && c.errno == Some(ECONNREFUSED)),
+            "{fam}: root bound to wanb: {r:?}"
+        );
+    }
+
+    // An inbound connection to B's address, from provider B (B's IPv4
+    // address is behind the provider's address translation), is answered:
+    // the router's service stays reachable through B. (Its replies are not
+    // in the original direction, so this does not show the restoration of
+    // B's path value, which the kernel test's marked packets cover.)
+    let _router_servers = serve_in(&t, Node::Router)?;
+    for fam in families {
+        let b = address(&t, fam, Uplink::B)?;
+        let r = t.connect_to(Node::IspB, &[endpoint(&b, TCP_PORT)], 2, false, timeout)?;
+        assert!(
+            r.iter().all(|c| c.outcome == Outcome::Ok),
+            "{fam}: inbound through B: {r:?}"
+        );
+    }
+
+    // B's link down and up: solicitations and reports reach provider B.
+    t.ns(Node::IspB).nft(
+        "table inet t_as62 {\n  counter rs {}\n  counter ns {}\n  counter mld {}\n  counter dhcp {}\n  chain pre {\n    type filter hook prerouting priority -500; policy accept;\n    icmpv6 type nd-router-solicit counter name rs\n    icmpv6 type nd-neighbor-solicit counter name ns\n    icmpv6 type mld2-listener-report counter name mld\n    ip daddr 100.64.0.1 udp sport 68 udp dport 67 counter name dhcp\n  }\n}\n",
+    )?;
+    let seen = |name| provider_counter(&t, Node::IspB, "inet", "t_as62", name);
+    t.router_link(Uplink::B, false)?;
+    std::thread::sleep(Duration::from_millis(500));
+    t.router_link(Uplink::B, true)?;
+    t.wait_for("B's solicitations and reports", Duration::from_secs(15), || {
+        Ok(seen("rs")? > 0 && seen("ns")? > 0 && seen("mld")? > 0)
+    })?;
+    wait_members(&t, Family::V6, &["ppp0", "wana", "wanb"], Duration::from_secs(30)).context("B's IPv6 back")?;
+
+    // DHCPv4's renewal through B (it also restores B's default route,
+    // which the link's going down removed).
+    let done = t.dir().join("udhcpc-wanb.done");
+    let renewals = || std::fs::read_to_string(&done).map_or(0, |s| s.lines().count());
+    let lines = || std::fs::read_to_string(&done).unwrap_or_default();
+    let (before, unicast) = (renewals(), seen("dhcp")?);
+    t.dhcp_renew(Uplink::B)?;
+    t.wait_for("B's lease renewed by unicast", Duration::from_secs(10), || {
+        Ok(seen("dhcp")? > unicast && renewals() > before)
+    })?;
+    assert!(
+        lines().lines().skip(before).any(|l| l == "renew"),
+        "the renewal applied: {}",
+        lines()
+    );
+    members("after the renewal")?;
+    // B's and C's probes still pass: each path completes a round after
+    // the first reading, passed, and is up.
+    t.wait_for("B's and C's probes passing", Duration::from_secs(10), || {
+        let last = passed()?;
+        Ok(first.iter().all(|(path, before, _)| {
+            last.iter()
+                .any(|(p, ended, ok)| p == path && ended.as_str() > before.as_str() && *ok)
+        }))
+    })
+    .with_context(|| format!("first {first:?}, now {:?}", passed().unwrap_or_default()))?;
+    Ok(())
+}
+
 // ------------------------------------------------- the core's kill switch
 
 /// The core gate's kill-switch configuration (design note 7 D16): the kill
