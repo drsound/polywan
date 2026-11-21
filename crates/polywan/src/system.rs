@@ -259,6 +259,17 @@ impl System {
                 };
                 if changed { Change::Link(i) } else { Change::None }
             }
+            // A wireless event (WEXT, `IFLA_WIRELESS`: a Wi-Fi scan's
+            // results, an association's IEs) is no link's state: the kernel
+            // sends it with the name, index, type and flags only, without
+            // the addresses, MTU or link information (net/wireless/
+            // wext-core.c, `rtnetlink_ifinfo_prep`). Taken as the link's
+            // state it would drop the permanent address a `permanent_mac`
+            // line is matched by, and its device's stack (2.0.0's issue
+            // #29, Codex PK19-E1). The kernel notifies every change PolyWAN
+            // observes (carrier, address, name) in the device's own
+            // message.
+            RouteNetlinkMessage::NewLink(l) if crate::netlink::msg::is_wireless_event(l) => Change::None,
             RouteNetlinkMessage::NewLink(l) => match ObservedLink::parse(l) {
                 Some(l) => {
                     let i = l.index;
@@ -549,6 +560,49 @@ mod tests {
         assert_eq!(sys.links[&5].kind.as_deref(), Some("bond"));
         assert_eq!(sys.apply(&scope, &RouteNetlinkMessage::DelLink(bridge)), Change::None);
         assert!(sys.links.contains_key(&5));
+    }
+
+    /// A wireless event (WEXT: a scan's results) carries the name, index,
+    /// type and flags without the addresses: it neither replaces the link
+    /// (whose permanent address identifies a `permanent_mac` line) nor
+    /// counts as a change (2.0.0's issue #29, Codex PK19-E1).
+    #[test]
+    fn a_wireless_event_leaves_the_link_alone() {
+        use netlink_packet_route::link::{LinkAttribute, LinkFlags, LinkMessage, WirelessEvent};
+        let scope = Scope::default();
+        let mut sys = System::default();
+        let mac = vec![0x02, 0, 0, 0, 0x01, 0];
+        let mut full = LinkMessage::default();
+        full.header.index = 7;
+        full.header.flags = LinkFlags::Up | LinkFlags::LowerUp | LinkFlags::Running;
+        full.attributes.push(LinkAttribute::IfName("wifi0".into()));
+        full.attributes.push(LinkAttribute::Address(mac.clone()));
+        full.attributes.push(LinkAttribute::PermAddress(mac.clone()));
+        full.attributes.push(LinkAttribute::Mtu(1500));
+        assert_eq!(sys.apply(&scope, &RouteNetlinkMessage::NewLink(full)), Change::Link(7));
+        let before = sys.links[&7].clone();
+        assert_eq!(before.permanent_address.as_deref(), Some(&mac[..]));
+        // What `rtnetlink_ifinfo_prep` fills in, then the event (its flags
+        // read at the event, sent later: never applied, even when they
+        // differ).
+        let scan = |index: u32, flags: LinkFlags| {
+            let mut m = LinkMessage::default();
+            m.header.index = index;
+            m.header.flags = flags;
+            m.attributes.push(LinkAttribute::IfName("wifi0".into()));
+            let mut event = vec![16, 0, 0x19, 0x8b];
+            event.resize(16, 0);
+            m.attributes.push(LinkAttribute::Wireless(WirelessEvent::Other(event)));
+            RouteNetlinkMessage::NewLink(m)
+        };
+        assert_eq!(
+            sys.apply(&scope, &scan(7, LinkFlags::Up | LinkFlags::Running)),
+            Change::None
+        );
+        assert_eq!(sys.links[&7], before, "the link as the device's own message gave it");
+        // An index the view does not know: no link made of it.
+        assert_eq!(sys.apply(&scope, &scan(9, LinkFlags::Up)), Change::None);
+        assert!(!sys.links.contains_key(&9));
     }
 
     /// FR-OFL-3: the bridge family's VLANs of a device. Every message that

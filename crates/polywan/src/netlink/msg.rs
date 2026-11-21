@@ -584,6 +584,15 @@ impl ObservedRoute {
 
 // ------------------------------------------------------------------ links
 
+/// A wireless event (WEXT: a Wi-Fi scan's results, an association's IEs):
+/// an RTM_NEWLINK the kernel fills with the header, the name and
+/// `IFLA_WIRELESS` only (net/wireless/wext-core.c, `rtnetlink_ifinfo_prep`),
+/// no device's state; `rtnl_fill_ifinfo` never adds `IFLA_WIRELESS`, so the
+/// attribute tells it apart (2.0.0's issue #29, Codex PK19-E1).
+pub fn is_wireless_event(m: &LinkMessage) -> bool {
+    m.attributes.iter().any(|a| matches!(a, LinkAttribute::Wireless(_)))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObservedLink {
     pub index: u32,

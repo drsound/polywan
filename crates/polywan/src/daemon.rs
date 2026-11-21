@@ -4701,6 +4701,19 @@ impl Daemon {
                 return;
             }
         };
+        // A wireless event (WEXT: a Wi-Fi scan's results, an association's
+        // IEs) is no device's state: it carries the name, index, type and
+        // flags without the addresses, MTU or link information, and the
+        // kernel notifies every change PolyWAN follows in the device's own
+        // message. Read as a link's state it would drop a `permanent_mac`
+        // line's identification, retire offload and churn its paths at
+        // every scan (2.0.0's issue #29, Codex PK19-E1).
+        if let RouteNetlinkMessage::NewLink(l) = &message
+            && crate::netlink::msg::is_wireless_event(l)
+        {
+            debug!(ifindex = l.header.index, "wireless event ignored");
+            return;
+        }
         // The bridge's messages about its ports (`AF_BRIDGE`) are no
         // device's whole state (Codex PK11A-R4): never a flush, a VPN
         // link's change nor a new incarnation.

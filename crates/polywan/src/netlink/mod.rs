@@ -610,6 +610,47 @@ mod tests {
         assert!(sub.strict().check_undecodable(1).is_err());
     }
 
+    /// A wireless event as the kernel sends it (`rtnetlink_ifinfo_prep`, then
+    /// `IFLA_WIRELESS` with a 64-bit SIOCGIWSCAN `iw_event`): decoded, not
+    /// counted undecodable, and recognised as a wireless event (Fable
+    /// PK19-F2: the attribute's number pinned, not only the variant).
+    #[test]
+    fn a_wext_scan_event_decodes_as_a_wireless_event() {
+        let mut d = Vec::new();
+        d.extend_from_slice(&64u32.to_ne_bytes()); // nlmsg_len
+        d.extend_from_slice(&16u16.to_ne_bytes()); // RTM_NEWLINK
+        d.extend_from_slice(&0u16.to_ne_bytes());
+        d.extend_from_slice(&0u32.to_ne_bytes());
+        d.extend_from_slice(&0u32.to_ne_bytes()); // from the kernel
+        d.extend_from_slice(&[0, 0]); // AF_UNSPEC, padding
+        d.extend_from_slice(&1u16.to_ne_bytes()); // ARPHRD_ETHER
+        d.extend_from_slice(&7i32.to_ne_bytes());
+        d.extend_from_slice(&0x1_1043u32.to_ne_bytes()); // UP BROADCAST RUNNING MULTICAST LOWER_UP
+        d.extend_from_slice(&0u32.to_ne_bytes()); // ifi_change
+        d.extend_from_slice(&10u16.to_ne_bytes()); // IFLA_IFNAME
+        d.extend_from_slice(&3u16.to_ne_bytes());
+        d.extend_from_slice(b"wifi0\0\0\0");
+        d.extend_from_slice(&20u16.to_ne_bytes()); // IFLA_WIRELESS
+        d.extend_from_slice(&11u16.to_ne_bytes());
+        d.extend_from_slice(&16u16.to_ne_bytes()); // iw_event.len
+        d.extend_from_slice(&0x8b19u16.to_ne_bytes()); // SIOCGIWSCAN
+        d.extend_from_slice(&[0u8; 12]);
+        assert_eq!(d.len(), 64);
+        let (notifications, answers, undecodable) = decode(&d, 77);
+        assert!(answers.is_empty() && undecodable == 0, "{answers:?} {undecodable}");
+        let [
+            Notification::Message {
+                message: Message::Route(netlink_packet_route::RouteNetlinkMessage::NewLink(l)),
+                ..
+            },
+        ] = &notifications[..]
+        else {
+            panic!("one RTM_NEWLINK: {notifications:?}");
+        };
+        assert_eq!(l.header.index, 7);
+        assert!(msg::is_wireless_event(l));
+    }
+
     #[test]
     fn extack_is_parsed_after_the_capped_header() {
         let mut payload = vec![0u8; 16];
