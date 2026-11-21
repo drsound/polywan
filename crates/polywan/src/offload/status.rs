@@ -359,6 +359,7 @@ mod tests {
         let p = published(&Runtime::new(None), &cfg, None, "t");
         assert_eq!((p.section.state, p.section.reason), ("inactive", Some("kernel")));
         assert_eq!(p.findings.len(), 1);
+        crate::doc::testing::expect_code(&p.findings, Code::OffloadInactive);
         let mut rt = Runtime::new(Some(Release {
             version: (6, 12, 0),
             name: "6.12.0".into(),
@@ -377,6 +378,7 @@ mod tests {
         let p = published(&rt, &cfg, None, "t");
         assert_eq!(p.section.state, "removal_failed");
         assert_eq!(p.section.reasons.len(), 2);
+        crate::doc::testing::expect_code(&p.findings, Code::OffloadNeighbourOverflow);
         let codes: Vec<Code> = p.findings.iter().map(Finding::code).collect();
         assert_eq!(
             codes,

@@ -431,6 +431,7 @@ fn a_block_matching_a_port_is_reported_while_it_is_one() {
         [Block::Uplink(fibre), Block::Downlink(0)]
     );
     let f = crate::checks::identification(&c, &i);
+    crate::doc::testing::expect_code(&f, crate::doc::Code::InterfaceIsPort);
     let ports: Vec<_> = f
         .items
         .iter()

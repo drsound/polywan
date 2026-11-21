@@ -1,0 +1,5 @@
+# Scripts that carry acceptance scenarios or expect codes outside the Rust
+# tests (SPEC.md §14.4, `cargo spec coverage`): one path per line, relative
+# to the repository; each script names what it carries in comment lines
+# `# scenario: AS-NN` and `# expects: code, ...`.
+tests/vm/run-suite.sh

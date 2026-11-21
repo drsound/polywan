@@ -402,6 +402,7 @@ fn a_gateway_less_default_without_an_address_borrows_a_lines_source() {
     routes.push(route(Some("0.0.0.0/1"), &[(TUN1, None)], 0));
     routes.push(route(Some("128.0.0.0/1"), &[(TUN1, None)], 0));
     let (_, o) = eval(&cfg, routes);
+    crate::doc::testing::expect_code(&o.detections, Code::BorrowedSourceAddress);
     assert_eq!(
         codes(&o),
         [

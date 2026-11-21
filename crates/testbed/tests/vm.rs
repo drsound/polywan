@@ -4331,7 +4331,7 @@ fn vm_portal_window_across_a_suspend() {
 
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
-fn vm_permanent_mac_uplink_follows_a_rename() {
+fn as79_permanent_mac_uplink_follows_a_rename() {
     // AS-82's rename and AS-79's (FR-DISC-1, FR-FW-5, FR-REC-2), the release
     // build: line A identified by its NIC's permanent address
     // (`permanent_mac`), with the kill switch on (an absent overlay
@@ -4343,7 +4343,7 @@ fn vm_permanent_mac_uplink_follows_a_rename() {
     // IPv6's comes from the Router Advertisements) A is balanced again
     // under the new name; the status shows the matched device.
     each_where(
-        "vm_permanent_mac_uplink_follows_a_rename",
+        "as79_permanent_mac_uplink_follows_a_rename",
         |c| c.mode == Mode::Router && c.lines == Manager::Ifupdown,
         |m, c| {
             install_polywan(m, c)?;
@@ -4605,7 +4605,7 @@ fn identity_config(a_identity: &str, extra: &str) -> String {
 
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
-fn vm_permanent_mac_uplink_plugged_cloned_and_replaced() {
+fn as79_permanent_mac_uplink_plugged_cloned_and_replaced() {
     // AS-82's runtime identity cases with hot-plugged adapters, and AS-79's
     // appearance (FR-DISC-1, FR-FW-5, IMPL-5), the release build with the
     // kill switch on (an absent overlay declared) and offload as configured
@@ -4628,7 +4628,7 @@ fn vm_permanent_mac_uplink_plugged_cloned_and_replaced() {
     //   with its permanent address, also after a restart and a reboot (the
     //   manifest's last matched name).
     each_where(
-        "vm_permanent_mac_uplink_plugged_cloned_and_replaced",
+        "as79_permanent_mac_uplink_plugged_cloned_and_replaced",
         |c| c.hotplug && c.mode == Mode::Router && c.lines == Manager::Ifupdown,
         |m, c| {
             install_polywan(m, c)?;

@@ -2288,3 +2288,30 @@ fn as99_interfaces_list_kinds_roles_and_identities() -> Result<()> {
     );
     Ok(())
 }
+
+/// FR-GRP-1, FR-CFG-8: online `check-config` with no daemon running tests
+/// groups itself, with its own privileges rather than polywan.service's
+/// sandbox, and says so with a warning (`groups_check_incomplete`).
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as88_online_check_config_without_a_running_daemon() -> Result<()> {
+    let t = build();
+    t.start_service("svc", None)?;
+    let svc = t.service_name("svc");
+    let mut f = t.prepare_polywan(&config(&[unit_policy("svc", &svc, "b")]))?;
+    f.use_groups(&t)?;
+    let out = f.cli_config(&["check-config", "--json"])?;
+    let check: serde_json::Value =
+        serde_json::from_slice(&out.stdout).with_context(|| String::from_utf8_lossy(&out.stderr).into_owned())?;
+    ::polywan::doc::testing::expect_code(&check, ::polywan::doc::Code::GroupsCheckIncomplete);
+    assert_eq!(check["result"], "accepted", "a warning only: {check}");
+    assert!(
+        check["findings"].as_array().into_iter().flatten().any(|x| x["code"]
+            == ::polywan::doc::Code::GroupsCheckIncomplete.as_str()
+            && x["summary"]
+                .as_str()
+                .is_some_and(|s| s.contains("outside polywan.service's sandbox"))),
+        "the test outside the service's sandbox: {check}"
+    );
+    Ok(())
+}

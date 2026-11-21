@@ -298,6 +298,7 @@ mod tests {
         assert!(o.unreported(FlowOffload::Auto, None, false), "a reason added");
         let t = o.refresh(FlowOffload::Auto, None, false).unwrap();
         assert_eq!(t.old, Some(first.new));
+        crate::doc::testing::expect_code(&t.new, Code::OffloadResync);
         assert_eq!(
             t.new,
             json!({"state": "suspended", "reasons": [{"code": Code::OffloadResync.as_str()}]})

@@ -860,6 +860,7 @@ fn as74_a_short_udp_timeout_suspends_before_6_14() -> Result<()> {
     .with_context(|| log_tail(&f))?;
     assert!(!flowtable_exists(&t)?);
     let s = f.status()?;
+    ::polywan::doc::testing::expect_code(&s, Code::OffloadUdpTimeout);
     let finding =
         common::finding(&s, Code::OffloadUdpTimeout).with_context(|| format!("{}", s["findings"]["entries"]))?;
     assert!(
@@ -3437,6 +3438,7 @@ fn as74_a_table_refused_with_the_objects_is_applied_without_them() -> Result<()>
     assert!(!flowtable_exists(&t)?);
     flows.wait(&t, dst, false, Duration::from_secs(2))?;
     let s = f.status()?;
+    ::polywan::doc::testing::expect_code(&s, Code::OffloadInstallFailed);
     let finding =
         common::finding(&s, Code::OffloadInstallFailed).with_context(|| format!("{}", s["findings"]["entries"]))?;
     assert_eq!(

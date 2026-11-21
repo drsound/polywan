@@ -2025,7 +2025,9 @@ mod tests {
         );
         add(offload_kernel(FlowOffload::On, true, None), &[Code::FlowOffloadIgnored]);
         // /etc and /etc/passwd belong to root and are not group-writable.
-        add(state_directory(Path::new("/etc/passwd")), &[Code::UntrustedPath]);
+        let untrusted = state_directory(Path::new("/etc/passwd"));
+        crate::doc::testing::expect_code(&untrusted, Code::UntrustedPath);
+        add(untrusted, &[Code::UntrustedPath]);
         add(
             executable(Path::new("/etc/passwd"), "firewall.nft_path"),
             &[Code::UntrustedPath],
@@ -2047,7 +2049,9 @@ mod tests {
         )
         .unwrap();
         cfg.notify.hook_user = "polywan-test-no-such-user".into();
-        add(identities(&cfg), &[Code::AccountInvalid; 3]);
+        let invalid = identities(&cfg);
+        crate::doc::testing::expect_code(&invalid, Code::AccountInvalid);
+        add(invalid, &[Code::AccountInvalid; 3]);
         cfg.notify.hook_user = "root".into();
         cfg.api.group = "root".into();
         add(identities(&cfg), &[Code::AccountInvalid; 2]);
@@ -2141,6 +2145,7 @@ mod tests {
         let codes = |f: Findings| f.items.iter().map(|d| d.code).collect::<Vec<_>>();
         let cfg = toml("auto");
         let f = offload_ipsec_unfollowed(&cfg, Some(&release), || false, || true);
+        crate::doc::testing::expect_code(&f, Code::OffloadIpsecUnfollowed);
         assert_eq!(codes(f.clone()), [Code::OffloadIpsecUnfollowed]);
         assert!(
             f.items[0]
@@ -2227,6 +2232,8 @@ mod tests {
             .iter()
             .map(|d| (d.code, d.object.name.as_str().to_owned()))
             .collect();
+        crate::doc::testing::expect_code(&f, Code::OffloadForeignRouting);
+        crate::doc::testing::expect_code(&f, Code::OffloadFwmarkRule);
         assert_eq!(
             got,
             [
@@ -2396,6 +2403,9 @@ mod tests {
             RouteNetlinkMessage::NewRule(crate::netlink::msg::rule_message(&r, protocol))
         };
         let mut s = System::default();
+        // Without the local table's rule at priority 0 PolyWAN does not start.
+        let f = routing(&s, layout, 249, &[(Family::V4, 1001)], false);
+        crate::doc::testing::expect_code(&f, Code::LocalRuleMissing);
         s.apply(&scope, &rule(0, 2));
         s.apply(&scope, &rule(1001, 4));
         // Uplink ids 2 and 3 only: the lowest required rule is B + 2.
@@ -2938,6 +2948,7 @@ mod tests {
             &crate::identify::Identification::configured(&cfg),
             values("1", "0"),
         );
+        crate::doc::testing::expect_code(&f, Code::AcceptRaDisabled);
         assert_eq!(f.warnings().len(), 1, "{f:?}");
         assert!(
             f.warnings()[0].contains("wana has accept_ra = 1") && f.warnings()[0].contains("which PolyWAN enables")

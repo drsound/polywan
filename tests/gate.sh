@@ -78,8 +78,8 @@ case $job in
     cargo spec deps
     step "JSON Schema of the API"
     cargo xtask schema --check
-    step "coverage of scenarios, codes and metrics (report)"
-    cargo spec coverage
+    step "coverage of scenarios, codes and metrics"
+    cargo spec coverage --enforce
     step "unit file"
     # systemd-analyze checks that ExecStart= names an executable.
     $sudo install -m 0755 "${CARGO_TARGET_DIR:-target}/debug/polywan" /usr/bin/polywan

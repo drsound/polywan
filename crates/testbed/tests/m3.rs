@@ -2820,6 +2820,183 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
     Ok(())
 }
 
+per_family!(as62a_a_terminal_user_policy_keeps_off_other_lines);
+
+/// AS-62 (FR-POL-6, INV-4), a terminal `user` policy: user 1001 to A with
+/// `fallback = "block"`, over A, B and the point-to-point C. Its unbound
+/// connections leave through A; bound to B's address, to wanb or to ppp0,
+/// and to a destination on B's connected network, they are rejected (TCP
+/// `ECONNREFUSED`, UDP `EPERM`); with the selection empty, IPv4's are
+/// rejected by routing (`ENETUNREACH`) and IPv6's take the kernel's retry,
+/// which leaves only through A (a member that health excluded, the
+/// limit FR-POL-6 states) or is rejected; with A's path route withdrawn
+/// as well, a retry with A's address meets its source guard. Counted on
+/// the providers' side: nothing of user 1001 reaches B or C. User 1002
+/// is not concerned.
+fn as62a_a_terminal_user_policy_keeps_off_other_lines(fam: Family) -> Result<()> {
+    const EPERM: i32 = 1;
+    const ENETUNREACH: i32 = 101;
+    const ECONNREFUSED: i32 = 111;
+    let t = build();
+    let policy = "[[policy]]\nname = \"u1\"\nscope = \"local\"\nuser = 1001\nuplink = \"a\"\nfallback = \"block\"\n";
+    let f = t.start_polywan(&polywan::config(&abc(), &[fam], &HealthSpec::fast(), "", policy))?;
+    f.wait_installed(&t)?;
+    wait_members(&t, fam, &["ppp0", "wana", "wanb"], Duration::from_secs(10))?;
+    let ipk = ip(fam);
+    // An address on B's connected network: provider B's own (IPv4: B's
+    // gateway; IPv6: its global address, the gateway being link-local).
+    let gw_b = match fam {
+        Family::V4 => gateway(&t, fam, Uplink::B)?,
+        Family::V6 => "2001:db8:b:ffff::1".to_owned(),
+    };
+    // The providers' side: anything of the policy's destinations (test
+    // servers 170 to 179, and B's gateway on its connected network) that
+    // reaches B or C.
+    let dsts = format!(
+        "{ipk} daddr {{ {}-{}, {gw_b} }}",
+        testbed::plan::server(fam, 170),
+        testbed::plan::server(fam, 179)
+    );
+    for p in [Node::IspB, Node::IspC] {
+        t.ns(p).nft(&format!(
+            "table inet t_as62 {{\n  counter c {{}}\n  chain pre {{\n    type filter hook prerouting priority -500; policy accept;\n    {dsts} meta l4proto {{ tcp, udp }} counter name c\n  }}\n}}\n"
+        ))?;
+    }
+    let reached = || -> Result<u64> {
+        Ok(t.ns(Node::IspB).counter("inet", "t_as62", "c")? + t.ns(Node::IspC).counter("inet", "t_as62", "c")?)
+    };
+    let user = |uid: u32| testbed::Local {
+        uid,
+        gid: uid,
+        cgroup: None,
+    };
+    let conns = |uid: u32, dsts: &[String], udp: bool, b: &testbed::agent::Binding| {
+        t.connect_as(Node::Router, &user(uid), dsts, 10, udp, Duration::from_secs(2), b)
+    };
+    let to_servers = |udp: bool| servers(fam, 170, 10, if udp { testbed::plan::UDP_PORT } else { TCP_PORT });
+    // A rejection by FR-POL-6's filter, as programs see it.
+    let filtered = |udp: bool, c: &testbed::traffic::ConnResult| {
+        if udp {
+            c.errno == Some(EPERM)
+        } else {
+            c.outcome == Outcome::Refused && c.errno == Some(ECONNREFUSED)
+        }
+    };
+    let unbound = testbed::agent::Binding::default();
+
+    // Member egress, and another user balanced.
+    for udp in [false, true] {
+        let r = conns(1001, &to_servers(udp), udp, &unbound)?;
+        assert!(
+            r.iter().all(|c| c.uplink() == Some(Uplink::A)),
+            "user 1001 through A: {:?}",
+            tally(&r)
+        );
+        let others = servers(fam, 180, 10, if udp { testbed::plan::UDP_PORT } else { TCP_PORT });
+        let r = conns(1002, &others, udp, &unbound)?;
+        assert!(r.iter().all(|c| c.outcome == Outcome::Ok), "user 1002: {:?}", tally(&r));
+    }
+    assert_eq!(reached()?, 0, "user 1001 through A only");
+
+    // Bound to a non-member's address and interfaces.
+    let b_addr: std::net::IpAddr = address(&t, fam, Uplink::B)?.parse()?;
+    let bindings = [
+        ("B's address", Some(b_addr), None),
+        ("wanb", None, Some("wanb")),
+        ("ppp0", None, Some("ppp0")),
+    ];
+    for (what, source, device) in bindings {
+        let b = testbed::agent::Binding {
+            source,
+            device: device.map(str::to_owned),
+        };
+        for udp in [false, true] {
+            let r = conns(1001, &to_servers(udp), udp, &b)?;
+            assert!(r.iter().all(|c| filtered(udp, c)), "bound to {what}, udp {udp}: {r:?}");
+        }
+    }
+    // A destination on B's connected network, which the main table routes
+    // through wanb (FR-POL-6: the policy's who loses it).
+    let on_link = |udp: bool| {
+        let port = if udp { testbed::plan::UDP_PORT } else { TCP_PORT };
+        vec![std::net::SocketAddr::new(gw_b.parse().expect("an address on B's network"), port).to_string()]
+    };
+    for udp in [false, true] {
+        let r = conns(1001, &on_link(udp), udp, &unbound)?;
+        assert!(
+            r.iter().all(|c| filtered(udp, c)),
+            "B's connected network, udp {udp}: {r:?}"
+        );
+    }
+    assert_eq!(reached()?, 0, "nothing bound or on-link reaches B or C");
+
+    // The selection empty: A outside the active set (its probes fail, its
+    // path still ready).
+    let a_addr = address(&t, fam, Uplink::A)?;
+    t.drop_probe_echoes(Uplink::A, 1)?;
+    wait_members(&t, fam, &["ppp0", "wanb"], Duration::from_secs(10))?;
+    // `through_a`: an IPv6 retry may still leave through A, the member
+    // health excluded (FR-POL-6's limit); otherwise every connection is
+    // rejected at once, by routing (`ENETUNREACH`) or by the filter.
+    // What each connection showed: UDP or not, its source, outcome and errno.
+    type Seen = Vec<(bool, String, Outcome, Option<i32>)>;
+    let empty_selection = |what: &str, through_a: bool| -> Result<Seen> {
+        let mut seen = Vec::new();
+        for udp in [false, true] {
+            for c in conns(1001, &to_servers(udp), udp, &unbound)? {
+                let source = c.local.map(|l| l.ip().to_string()).unwrap_or_default();
+                let routed = c.outcome == Outcome::Unreachable && c.errno == Some(ENETUNREACH);
+                match fam {
+                    Family::V4 => assert!(routed, "{what}: IPv4 rejected by routing: {c:?}"),
+                    Family::V6 => assert!(
+                        (through_a && c.outcome == Outcome::Ok && source == a_addr && c.uplink() == Some(Uplink::A))
+                            || routed
+                            || filtered(udp, &c),
+                        "{what}: {c:?}"
+                    ),
+                }
+                seen.push((udp, source, c.outcome, c.errno));
+            }
+        }
+        eprintln!("{what} ({fam}): {seen:?}");
+        assert_eq!(reached()?, 0, "{what}: nothing reaches B or C: {seen:?}");
+        Ok(seen)
+    };
+    empty_selection("selection empty", true)?;
+    if fam == Family::V6 {
+        // A's path route withdrawn as well: a retry with A's address meets
+        // A's source guard.
+        t.router().sysctl(&["net.ipv6.conf.wana.accept_ra_defrtr=0"])?;
+        t.router().ip("-6 route del default dev wana")?;
+        t.wait_for("A's path route withdrawn", Duration::from_secs(3), || {
+            Ok(path_route(&t, fam, 1001)?.is_empty())
+        })?;
+        empty_selection("selection empty, A without a route", false)?;
+        // A without a global address: the retry selects another
+        // interface's address, a non-member's (B or C: the filter) or the
+        // downlink's (no source rule: routing).
+        t.router()
+            .sysctl(&["net.ipv6.conf.wana.autoconf=0", "net.ipv6.conf.wana.accept_ra=0"])?;
+        t.router().ip("-6 addr flush dev wana scope global")?;
+        let seen = empty_selection("selection empty, A without an address", false)?;
+        assert!(
+            seen.iter().all(|(_, source, ..)| source != &a_addr),
+            "A's address is gone: {seen:?}"
+        );
+        // Not vacuous: some retries took a non-member's address and met the
+        // filter (on cur, Linux 7.1, all of them: TCP refused, UDP EPERM).
+        assert!(
+            seen.iter().any(|(udp, _, outcome, errno)| if *udp {
+                *errno == Some(EPERM)
+            } else {
+                *outcome == Outcome::Refused && *errno == Some(ECONNREFUSED)
+            }),
+            "no retry met the filter: {seen:?}"
+        );
+    }
+    Ok(())
+}
+
 // ------------------------------------------------- the core's kill switch
 
 /// The core gate's kill-switch configuration (design note 7 D16): the kill

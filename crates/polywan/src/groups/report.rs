@@ -637,6 +637,7 @@ mod tests {
             ..Snapshot::default()
         };
         let f = findings(&s, "2026-11-12T00:00:00Z");
+        crate::doc::testing::expect_code(&f, Code::ServiceUnattached);
         let codes: Vec<Code> = f.iter().map(Finding::code).collect();
         assert_eq!(
             codes,
@@ -664,6 +665,53 @@ mod tests {
         crate::doc::testing::expect_code(&serde_json::to_value(&m).unwrap(), Code::HandshakeMismatch);
         let r = failed_step(&Failed::ManagerReload("x".into())).unwrap();
         crate::doc::testing::expect_code(&serde_json::to_value(&r).unwrap(), Code::ApplyFailed);
+    }
+
+    /// A service attached while running, one whose attachment's time a
+    /// crash lost, and a failed attachment (a conflict's is reported as
+    /// `group_conflict` only).
+    #[test]
+    fn as88_in_place_unknown_and_failed_attachments() {
+        let key = GroupKey::Unit("a.service".into());
+        let service = |unit: &str, attachment| ServiceView {
+            unit: unit.into(),
+            key: key.clone(),
+            terminal: false,
+            attachment,
+            handshake: None,
+        };
+        let failure = |reason| crate::groups::runtime::Failure {
+            key: key.clone(),
+            number: crate::model::Number::new(1).unwrap(),
+            unit: Some("a.service".into()),
+            cgroup: "/system.slice/a.service".into(),
+            reason,
+            errno: Some(1),
+            detail: "Operation not permitted".into(),
+        };
+        let s = Snapshot {
+            services: vec![
+                service("a.service", ServiceAttachment::AttachedInPlace),
+                service("b.service", ServiceAttachment::CoverageUnknown),
+            ],
+            failures: vec![
+                failure(crate::doc::AttachmentFailure::KernelError),
+                failure(crate::doc::AttachmentFailure::GroupConflict),
+            ],
+            ..Snapshot::default()
+        };
+        let f = findings(&s, "2026-11-21T00:00:00Z");
+        crate::doc::testing::expect_code(&f, Code::GroupAttachmentFailed);
+        crate::doc::testing::expect_code(&f, Code::ServiceAttachedInPlace);
+        crate::doc::testing::expect_code(&f, Code::CoverageUnknown);
+        assert_eq!(f.len(), 3, "{f:?}");
+        assert_eq!(
+            f.iter()
+                .find(|f| f.code() == Code::ServiceAttachedInPlace)
+                .unwrap()
+                .severity(),
+            Severity::Info
+        );
     }
 
     #[test]

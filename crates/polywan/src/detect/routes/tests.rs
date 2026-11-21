@@ -263,6 +263,8 @@ fn defaults_and_short_routes_that_polywan_never_uses() {
         &s,
         Instant::now(),
     );
+    crate::doc::testing::expect_code(&d, Code::UnusedDefaultRoute);
+    crate::doc::testing::expect_code(&d, Code::UnusedShortRoute);
     assert_eq!(
         codes(&d),
         [

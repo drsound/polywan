@@ -124,6 +124,10 @@ fn shapes_classify_as_designed() {
             &sc,
         );
         let has = |code: Code, what: &str| found.iter().any(|f| f.code == code && f.what.contains(what));
+        crate::doc::testing::expect_code(&found, Code::OffloadNfqueue);
+        crate::doc::testing::expect_code(&found, Code::OffloadEstablishedRule);
+        crate::doc::testing::expect_code(&found, Code::OffloadMarkWrite);
+        crate::doc::testing::expect_code(&found, Code::OffloadConntrackZone);
         assert!(has(Code::OffloadNfqueue, "NFQUEUE"), "{found:#?}");
         assert!(has(Code::OffloadEstablishedRule, "DSCP"));
         assert!(has(Code::OffloadEstablishedRule, "priority"));
@@ -390,6 +394,7 @@ fn skipped_chains_and_priority() {
         },
         &sc,
     );
+    crate::doc::testing::expect_code(&f, Code::OffloadChainPriority);
     assert_eq!(
         f.iter().map(|f| f.code).collect::<Vec<_>>(),
         [Code::OffloadChainPriority],
@@ -423,6 +428,7 @@ fn legacy_rules_are_analysed() {
         },
         &sc,
     );
+    crate::doc::testing::expect_code(&f, Code::OffloadIptablesLegacy);
     assert!(
         f.iter()
             .any(|f| f.code == Code::OffloadIptablesLegacy && f.rule == "policy drop"),

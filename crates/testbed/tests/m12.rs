@@ -508,6 +508,7 @@ fn as92_every_feature_in_the_status_document() -> Result<()> {
     // Its own event, whatever other finding about the daemon is active
     // (FR-API-7: the daemon's findings are one incident per code).
     let event = appearance_event(&t, &f, cursor, code, "polywan")?;
+    expect_code(&event, Code::KillSwitchCompromised);
     assert_eq!(event["code"], code.as_str(), "{event:#}");
     // No related code (the field is left out when empty).
     assert!(event["related"].is_null(), "{event:#}");

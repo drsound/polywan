@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use ::polywan::doc::Code;
+use ::polywan::doc::testing::expect_code;
 use anyhow::{Context, Result};
 use testbed::Topology;
 use testbed::plan::{Family, Uplink};
@@ -532,8 +534,13 @@ fn as85_failures_are_retried_until_accepted_as_one_backlog() -> Result<()> {
     stub.wait_calls(&t, before + 1, Duration::from_secs(10))
         .with_context(|| evidence(&stub, &f))?;
     succeeded(f.drain("a", false, false)?)?;
+    let mut shown = serde_json::Value::Null;
     f.wait_status(&t, "email failing in the status", Duration::from_secs(8), |s| {
-        failing_shown(s, 2)
+        let failing = failing_shown(s, 2);
+        if failing {
+            shown = s.clone();
+        }
+        failing
     })
     .with_context(|| {
         format!(
@@ -542,6 +549,7 @@ fn as85_failures_are_retried_until_accepted_as_one_backlog() -> Result<()> {
             evidence(&stub, &f)
         )
     })?;
+    expect_code(&shown, Code::EmailFailing);
     wait_metric(&t, addr, "polywan_notifications_delayed 2", Duration::from_secs(3))
         .with_context(|| evidence(&stub, &f))?;
     let calls = stub

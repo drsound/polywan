@@ -685,6 +685,30 @@ mod tests {
         [[uplink]]\nname = \"b\"\ninterface = \"wanb\"\npriority = 1\n[uplink.ipv4]\n\
         [[overlay]]\ninterface = \"wg0\"\n";
 
+    /// FR-CFG-13: a terminal forwarded policy without `family` cannot keep
+    /// IPv6, forwarded but not managed, off a line holding a global IPv6
+    /// address; not reported when IPv6 is not forwarded or the policy fixes
+    /// its family.
+    #[test]
+    fn fr_cfg_13_a_terminal_policy_in_an_unmanaged_family() {
+        let text = "[[downlink]]\ninterface = \"lan\"\n\
+            [[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n\
+            [[policy]]\nname = \"web\"\nprotocol = \"tcp\"\ndestination_port = 443\nuplink = \"a\"\nfallback = \"block\"\n";
+        let s = system(Vec::new(), &[(2, "2001:db8:a::2/64")]);
+        let check = |text: &str, forwarding: &[Family]| {
+            crate::checks::unmanaged_family(&config::parse(text).unwrap(), &s, forwarding)
+        };
+        let f = check(text, &[Family::V4, Family::V6]);
+        crate::doc::testing::expect_code(&f, Code::TerminalPolicyUnmanagedFamily);
+        assert_eq!(f.items.len(), 1, "{f:?}");
+        assert!(check(text, &[Family::V4]).items.is_empty());
+        let fixed = text.replace(
+            "uplink = \"a\"\nfallback",
+            "family = \"ipv4\"\nuplink = \"a\"\nfallback",
+        );
+        assert!(check(&fixed, &[Family::V4, Family::V6]).items.is_empty());
+    }
+
     #[test]
     fn fr_ks_1_interfaces_outside_the_kill_switch() {
         let cfg = config::resolved(BASE);
@@ -705,6 +729,7 @@ mod tests {
             &crate::identify::identify(&cfg, &s.links, &Default::default()),
             &s,
         );
+        crate::doc::testing::expect_code(&f, Code::UnmanagedEgressInterface);
         assert_eq!(f.items.len(), 1, "{f:?}");
         assert_eq!(f.items[0].code, Code::UnmanagedEgressInterface);
         assert!(
@@ -853,6 +878,7 @@ mod tests {
             &s,
             true,
         );
+        crate::doc::testing::expect_code(&c, Code::KillSwitchUnmanagedFamily);
         assert_eq!(c.errors().len(), 1);
         assert_eq!(c.items.len(), 2);
         assert!(
@@ -922,6 +948,7 @@ mod tests {
             &crate::identify::identify(&cfg, &s.links, &Default::default()),
             &s,
         );
+        crate::doc::testing::expect_code(&lost, Code::TerminalPolicyLostDestinations);
         assert_eq!(lost.items.len(), 1, "{lost:?}");
         assert!(
             lost.items[0].detail().contains("reach 192.168.100.0/24 through b"),
@@ -965,6 +992,7 @@ mod tests {
             )
         );
         let sh = shadowed(&cfg, &s);
+        crate::doc::testing::expect_code(&sh, Code::PolicyDestinationShadowed);
         assert_eq!(sh.items.len(), 1, "{sh:?}");
         assert_eq!(sh.items[0].object.name.as_str(), "nas");
         assert!(sh.items[0].summary().contains("connections to 192.168.100.0/24 follow"));
@@ -1079,7 +1107,7 @@ mod tests {
         ));
         let f = family_detections(&v6, &identify(&v6, &s), &s);
         assert_eq!(f.len(), 1, "{f:?}");
-        assert_eq!(f[0].code, Code::LineFamilyUnused);
+        crate::doc::testing::expect_code(&f, Code::LineFamilyUnused);
         assert_eq!(f[0].summary, "a offers IPv6, not enabled for it");
         // IPv4 not enabled on a CLAT line: nothing for IPv4.
         let v6only = off(&BASE.replacen(

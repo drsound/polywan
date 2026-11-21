@@ -27,6 +27,9 @@
 # nothing else running; their bounds are the same. With TEST-ARGS (a
 # filter, for example) there is no timing phase: the scenarios run as the
 # arguments say.
+#
+# scenario: AS-43 (the namespace scenarios once per fwmark_mask, below; the
+# vm level runs with the default mask only)
 set -eu
 
 mode=host

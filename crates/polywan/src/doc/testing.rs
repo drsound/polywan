@@ -3,6 +3,10 @@
 //! test (`#[test]`, or a scenario listed in `per_family!`), and the
 //! coverage check (`cargo spec coverage`) counts it as expected by a test
 //! (SPEC.md §14.4). A code written as a string literal is not counted.
+//! Documents are checked as JSON; a unit test checks the daemon's own
+//! values (a list of findings, offload reasons) through [`Coded`].
+
+use std::fmt::Debug;
 
 use serde_json::Value;
 
@@ -25,10 +29,87 @@ pub fn has_code(doc: &Value, code: Code) -> bool {
     }
 }
 
+/// What [`expect_code`] checks: a JSON document, or the daemon's values.
+pub trait Holds: Debug {
+    fn holds(&self, code: Code) -> bool;
+}
+
+impl Holds for Value {
+    fn holds(&self, code: Code) -> bool {
+        has_code(self, code)
+    }
+}
+
+impl<H: Holds + ?Sized> Holds for &H {
+    fn holds(&self, code: Code) -> bool {
+        (**self).holds(code)
+    }
+}
+
+/// A value of the daemon that carries one code (a finding, a reason);
+/// lists of them are [`Holds`].
+pub trait Coded: Debug {
+    fn code(&self) -> Code;
+}
+
+impl<T: Coded> Holds for [T] {
+    fn holds(&self, code: Code) -> bool {
+        self.iter().any(|x| x.code() == code)
+    }
+}
+
+impl<T: Coded> Holds for Vec<T> {
+    fn holds(&self, code: Code) -> bool {
+        self.as_slice().holds(code)
+    }
+}
+
+impl Coded for Code {
+    fn code(&self) -> Code {
+        *self
+    }
+}
+
+impl Coded for super::Finding {
+    fn code(&self) -> Code {
+        super::Finding::code(self)
+    }
+}
+
+impl Coded for crate::detect::Detection {
+    fn code(&self) -> Code {
+        self.code
+    }
+}
+
+impl Coded for crate::config::Diagnostic {
+    fn code(&self) -> Code {
+        self.code
+    }
+}
+
+impl Holds for crate::checks::Findings {
+    fn holds(&self, code: Code) -> bool {
+        self.items.holds(code)
+    }
+}
+
+impl Coded for crate::offload::scan::Found {
+    fn code(&self) -> Code {
+        self.code
+    }
+}
+
+impl Coded for crate::offload::state::Reason {
+    fn code(&self) -> Code {
+        self.code
+    }
+}
+
 /// Asserts that `doc` holds `code`.
 #[track_caller]
-pub fn expect_code(doc: &Value, code: Code) {
-    assert!(has_code(doc, code), "expected code {} in {doc}", code.as_str());
+pub fn expect_code<H: Holds + ?Sized>(doc: &H, code: Code) {
+    assert!(doc.holds(code), "expected code {} in {doc:?}", code.as_str());
 }
 
 /// Asserts that the daemon's log names `code`.

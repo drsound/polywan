@@ -1426,6 +1426,7 @@ mod tests {
         assert_eq!(b.kinds[1].free, 61, "overlays share the path ids");
         assert_eq!(b.kinds[2].free, 31);
         assert_eq!(b.pending_clears[0].uplink, "a");
+        crate::doc::testing::expect_code(&Bindings::findings(&m), Code::ForgetIncomplete);
     }
 
     use crate::doc::{Code, Feature, Object, ObjectKind, Severity};

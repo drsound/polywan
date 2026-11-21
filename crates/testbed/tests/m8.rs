@@ -1048,7 +1048,9 @@ fn as41_a_downlink_prefix_at_runtime(fam: Family) -> Result<()> {
     let cursor = f.latest_event()?;
     route("del", &net)?;
     within_a_second(&t, &f, code, "lan", true, "prefix removed")?;
-    let detail = finding(&f.status()?, code)
+    let s = f.status()?;
+    expect_code(&s, Code::DownlinkPrefixMissing);
+    let detail = finding(&s, code)
         .and_then(|x| x["detail"].as_str())
         .unwrap_or_default()
         .to_owned();
@@ -1298,7 +1300,9 @@ fn as98_ipv4_only_through_translation() -> Result<()> {
     ))?;
     within_a_second(&t, &f, code, &a, true, "IPv4 only through translation on A")?;
     let detail = |f: &Polywan| -> Result<String> {
-        Ok(finding(&f.status()?, code)
+        let s = f.status()?;
+        expect_code(&s, Code::ClatUnsupported);
+        Ok(finding(&s, code)
             .and_then(|x| x["detail"].as_str())
             .unwrap_or_default()
             .to_owned())
@@ -2064,6 +2068,7 @@ fn as98_ping_unanswered(fam: Family) -> Result<()> {
         "{fam}: the first batch 30 s after down: {took:?}"
     );
     let s = f.status()?;
+    expect_code(&s, Code::PingUnanswered);
     let detail = finding(&s, Code::PingUnanswered)
         .and_then(|x| x["detail"].as_str())
         .unwrap_or_default()

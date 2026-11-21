@@ -4046,6 +4046,190 @@ fn as36_ipv6_update_failing_after_the_first_insertion() -> Result<()> {
     Ok(())
 }
 
+/// The conditions of AS-63 under which the first lookup of unbound IPv6
+/// router traffic is rejected while a path is ready.
+#[derive(Clone, Copy, Debug)]
+enum As63 {
+    /// `all_down_policy = "keep"`: A's probes fail while B is healthy, then
+    /// B's carrier goes, so that the kept set {B} restricted to the
+    /// candidates is empty while A is ready (§4.4).
+    Unhealthy,
+    /// A drained, B's carrier down.
+    Drained,
+    /// A without `priority`, B's carrier down.
+    NoPriority,
+    /// A and B ready, the balancing route emptied by a replacement that
+    /// fails after its first insertion (FR-ROUTE-2).
+    FailedUpdate,
+}
+
+/// AS-63 (INV-4's exception, §4.1.1): unbound IPv6 router traffic without
+/// a source address whose first lookup is rejected. The kernel selects a
+/// source among every interface's addresses and repeats the lookup; the
+/// connection leaves only through the path of that address, never another
+/// interface, and with the kill switch on (an absent overlay declared) it
+/// is rejected. Each condition with its own daemon, the kill switch off
+/// then on.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as63_unbound_ipv6_router_traffic_without_a_source() -> Result<()> {
+    for kill_switch in [false, true] {
+        for case in [As63::Unhealthy, As63::Drained, As63::NoPriority, As63::FailedUpdate] {
+            as63_case(case, kill_switch).with_context(|| format!("{case:?}, kill switch {kill_switch}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn as63_case(case: As63, kill_switch: bool) -> Result<()> {
+    let fam = Family::V6;
+    let t = build();
+    let ups = match case {
+        As63::NoPriority => vec![UplinkSpec::new(Uplink::A).priority(None), UplinkSpec::new(Uplink::B)],
+        _ => ab(),
+    };
+    let mut routing = String::new();
+    let mut extra = "";
+    if kill_switch {
+        routing += "overlay_kill_switch = true\n";
+        extra = "[[overlay]]\ninterface = \"wg0\"\n";
+    }
+    if matches!(case, As63::Unhealthy) {
+        routing += "all_down_policy = \"keep\"\n";
+    }
+    let mut f = t.prepare_polywan(&polywan::config(&ups, &[fam], &HealthSpec::fast(), &routing, extra))?;
+    let faults = Faults::new(&mut f);
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let a = address(&t, fam, Uplink::A)?;
+    let b = address(&t, fam, Uplink::B)?;
+    match case {
+        As63::FailedUpdate => {
+            // {B}, then A's return replaced by a route that fails after
+            // its first insertion: the table empty while A and B are ready.
+            wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+            t.drop_probe_echoes(Uplink::A, 1)?;
+            wait_members(&t, fam, &["wanb"], Duration::from_secs(10))?;
+            faults.arm_empty("replace ipv6 route of table 1000")?;
+            t.clear_provider_rules(Uplink::A)?;
+            t.wait_for(
+                "the failure injected",
+                Duration::from_secs(15),
+                || Ok(faults.injected()),
+            )?;
+            assert!(balancing_members(&t, fam)?.is_empty(), "the old route is gone");
+        }
+        As63::Unhealthy => {
+            wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+            t.drop_probe_echoes(Uplink::A, 1)?;
+            wait_members(&t, fam, &["wanb"], Duration::from_secs(10))?;
+            t.carrier_down(Uplink::B)?;
+            wait_members(&t, fam, &[], Duration::from_secs(10))?;
+        }
+        _ => {
+            t.carrier_down(Uplink::B)?;
+            if matches!(case, As63::Drained) {
+                wait_members(&t, fam, &["wana"], Duration::from_secs(10))?;
+                polywan::succeeded(f.drain("a", true, true)?)?;
+            }
+            wait_members(&t, fam, &[], Duration::from_secs(10)).with_context(|| {
+                let log = f.log();
+                let tail: Vec<&str> = log.lines().rev().take(40).collect();
+                format!(
+                    "table 1000: {:?}\nstatus: {}\nlog (last lines, newest first):\n{}",
+                    path_route(&t, fam, 1000),
+                    f.status().map(|s| s["uplinks"].to_string()).unwrap_or_default(),
+                    tail.join("\n")
+                )
+            })?;
+        }
+    }
+    // Packets to the destinations below leaving with another uplink's
+    // address, or through any other interface.
+    let dsts = format!(
+        "ip6 daddr {}-{}",
+        testbed::plan::server(fam, 160),
+        testbed::plan::server(fam, 169)
+    );
+    counter(&t, "a_foreign", &format!("oifname \"wana\" ip6 saddr != {a} {dsts}"))?;
+    counter(&t, "b_foreign", &format!("oifname \"wanb\" ip6 saddr != {b} {dsts}"))?;
+    counter(
+        &t,
+        "elsewhere",
+        &format!("oifname != {{ \"wana\", \"wanb\", \"lo\" }} {dsts}"),
+    )?;
+    counter(&t, "left", &format!("oifname {{ \"wana\", \"wanb\" }} {dsts}"))?;
+    let mut seen = Vec::new();
+    for udp in [false, true] {
+        let port = if udp { testbed::plan::UDP_PORT } else { TCP_PORT };
+        let r = t.connect_to(
+            Node::Router,
+            &servers(fam, 160, 10, port),
+            20,
+            udp,
+            Duration::from_secs(2),
+        )?;
+        for c in &r {
+            let source = c.local.map(|l| l.ip().to_string()).unwrap_or_default();
+            let owner = if source == a {
+                Some(Uplink::A)
+            } else if source == b {
+                Some(Uplink::B)
+            } else {
+                None
+            };
+            // Under the kill switch rejected (TCP refused, UDP `EPERM`, or
+            // routing's unreachable), not dropped: a drop would time out
+            // and leave nothing on the counters either.
+            let rejected = c.outcome == Outcome::Unreachable
+                || if udp {
+                    c.errno == Some(1)
+                } else {
+                    c.outcome == Outcome::Refused
+                };
+            assert!(!kill_switch || rejected, "rejected under the kill switch: {c:?}");
+            if c.outcome == Outcome::Ok {
+                assert!(
+                    owner.is_some() && c.uplink() == owner,
+                    "through its source's path: {c:?}"
+                );
+            }
+            seen.push((udp, source, c.outcome, c.uplink()));
+        }
+        // Not vacuous: without the kill switch the retry carries some
+        // (on cur, Linux 7.1, all of them took A's address).
+        assert!(
+            kill_switch || r.iter().any(|c| c.outcome == Outcome::Ok),
+            "no retry succeeded, udp {udp}: {r:?}"
+        );
+    }
+    eprintln!("{case:?}, kill switch {kill_switch}: {seen:?}");
+    assert_eq!(
+        counter_value(&t, "a_foreign")?,
+        0,
+        "another address through wana: {seen:?}"
+    );
+    assert_eq!(
+        counter_value(&t, "b_foreign")?,
+        0,
+        "another address through wanb: {seen:?}"
+    );
+    assert_eq!(
+        counter_value(&t, "elsewhere")?,
+        0,
+        "through another interface: {seen:?}"
+    );
+    if kill_switch {
+        assert_eq!(
+            counter_value(&t, "left")?,
+            0,
+            "nothing leaves under the kill switch: {seen:?}"
+        );
+    }
+    assert_eq!(t.ipv6_leaks()?, 0, "INV-3");
+    Ok(())
+}
+
 /// AS-67 (namespace part; the wrong-MAC and duplicate-address cases need
 /// two uplinks on one subnet, at the `vm` level): the ARP pair follows
 /// `arp_interfaces`, a reload between its values sets the new scope before

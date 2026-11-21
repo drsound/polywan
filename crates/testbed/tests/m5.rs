@@ -1274,6 +1274,8 @@ fn as97_the_local_network_is_derived_and_its_rejections_explained() -> Result<()
         has(s, Code::LocalNetworkDnsBlocked, "a") && has(s, Code::LocalNetworkNotCovered, "a")
     })?;
     let s = f.status()?;
+    expect_code(&s, Code::LocalNetworkDnsBlocked);
+    expect_code(&s, Code::LocalNetworkNotCovered);
     assert!(
         detail_of(&s, Code::LocalNetworkDnsBlocked, "a")
             .contains("connections to DNS port 53 of 10.71.0.1 on a's local network were blocked"),
@@ -1732,7 +1734,8 @@ fn window_of<'a>(s: &'a serde_json::Value, overlay: &str) -> &'a serde_json::Val
 /// extends it; an open TCP DNS connection loses the exception when the
 /// window closes (the peer given its endpoint: `complete`); after a
 /// restart within 10 minutes no window opens, and after the limit
-/// (`CLOCK_BOOTTIME` moved 11 minutes on) one opens again (FR-KS-10).
+/// (`CLOCK_BOOTTIME` moved 11 minutes on) one opens again (FR-KS-10);
+/// with the record deleted, none opens and the status says why (IMPL-5).
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
@@ -1892,6 +1895,25 @@ fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
     t.wait_for("a window after the limit", Duration::from_secs(10), || {
         Ok(window_left(&t)?.is_some())
     })?;
+    // The record missing while a manifest exists (IMPL-5): no window for
+    // 10 minutes, and the status says until when.
+    f.stop()?;
+    t.router().ip("link del wg0")?;
+    std::fs::remove_file(f.state.join(::polywan::state::WINDOW))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    t.wireguard_client_without_endpoint(&peer, &client)?;
+    let mut shown = serde_json::Value::Null;
+    f.wait_status(&t, "the missing record in the status", Duration::from_secs(10), |s| {
+        let missing = ::polywan::doc::testing::has_code(s, Code::BootstrapRecordMissing);
+        if missing {
+            shown = s.clone();
+        }
+        missing
+    })?;
+    expect_code(&shown, Code::BootstrapRecordMissing);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(window_left(&t)?.is_none(), "no window without the record");
     Ok(())
 }
 
@@ -2134,6 +2156,7 @@ fn as69_tailscaled_not_connected_is_shown_with_its_state() -> Result<()> {
         has(s, Code::TailscaleNotConnected, "tailscale0")
     })?;
     let s = f.status()?;
+    expect_code(&s, Code::TailscaleNotConnected);
     let ts_status = &s["kill_switch"]["tailscale"];
     assert_eq!(ts_status["overlay"], "tailscale0", "{s}");
     assert_ne!(ts_status["state"], "Running", "{ts_status}");
@@ -2706,7 +2729,9 @@ fn as65_the_main_tables_choice_decides_the_copy() -> Result<()> {
     // The copy's withdrawal within the same second (FR-ROUTE-9).
     let took = start.elapsed();
     assert!(took < Duration::from_secs(1), "the copy withdrawn after {took:?}");
-    assert!(not_used_for(&f.status()?, v4, Code::VpnDefaultNotChosen));
+    let s = f.status()?;
+    expect_code(&s, Code::VpnDefaultNotChosen);
+    assert!(not_used_for(&s, v4, Code::VpnDefaultNotChosen));
     let start = Instant::now();
     r.ip("route del default dev vpn0 metric 500")?;
     r.ip("route add default dev vpn0 metric 50")?;
@@ -2733,6 +2758,7 @@ fn as65_the_main_tables_choice_decides_the_copy() -> Result<()> {
             not_used_for(s, fam, Code::VpnDefaultNotCopied)
         })?;
         let s = f.status()?;
+        expect_code(&s, Code::VpnDefaultNotCopied);
         let summary = finding(&s, Code::VpnDefaultNotCopied)
             .and_then(|x| x["summary"].as_str())
             .unwrap_or_default()
@@ -3047,6 +3073,7 @@ fn as66_detections_of_other_softwares_rules_routes_and_marks() -> Result<()> {
     ] {
         expect_code_in_log(&check, code);
     }
+    expect_code_in_log(&check, Code::WireguardMarkInField);
     assert!(check.contains("inet foreign whole"), "{check}");
     if tailscale {
         assert!(check.contains("inet foreign tsmod"), "{check}");
