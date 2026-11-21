@@ -2820,6 +2820,163 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
     Ok(())
 }
 
+per_family!(as61a_a_user_policy_with_selectors_routes_what_it_matches);
+
+/// AS-61 (FR-POL-5, INV-2, INV-4), a non-terminal `user` policy with
+/// destination, protocol and port selectors: user 1001's TCP connections
+/// to servers 160–175 on the echo port go through B, over A, B and the
+/// point-to-point C; each selector left unmatched with the others kept
+/// (another port, another destination, another user; UDP to the same
+/// destinations and port, counted at the providers) leaves them balanced
+/// over more than one member.
+/// Connections bound to A's address or to wana take their binding. An
+/// established connection keeps B while a reload moves the selection to
+/// C, whose new connections take C; with C's probes failing (C out of the
+/// active set) the selection is empty and the policy falls through to
+/// balancing (A and B). The 39
+/// slots are AS-78's (first and last exercised there); the 40th local
+/// policy is refused by `config::tests::as55_local_policy_capacity`; the
+/// group policies are m11's.
+fn as61a_a_user_policy_with_selectors_routes_what_it_matches(fam: Family) -> Result<()> {
+    let t = build();
+    let prefix = match fam {
+        Family::V4 => format!("{}/28", testbed::plan::server(fam, 160)),
+        Family::V6 => format!("{}/124", testbed::plan::server(fam, 160)),
+    };
+    let policy = |uplink: &str| {
+        format!(
+            "[[policy]]\nname = \"mail\"\nscope = \"local\"\nuser = 1001\ndestination = \"{prefix}\"\nprotocol = \"tcp\"\ndestination_port = {TCP_PORT}\nuplink = \"{uplink}\"\n"
+        )
+    };
+    let config = |uplink: &str| polywan::config(&abc(), stack_families(fam), &HealthSpec::fast(), "", &policy(uplink));
+    let mut f = t.start_polywan(&config("b"))?;
+    f.wait_installed(&t)?;
+    wait_members(&t, fam, &["ppp0", "wana", "wanb"], Duration::from_secs(10))?;
+    let user = |uid: u32| testbed::Local {
+        uid,
+        gid: uid,
+        cgroup: None,
+    };
+    let unbound = testbed::agent::Binding::default();
+    let conns = |uid: u32, dsts: &[String], udp: bool, b: &testbed::agent::Binding| {
+        t.connect_as(Node::Router, &user(uid), dsts, 10, udp, Duration::from_secs(2), b)
+    };
+    let all_through = |r: &[testbed::traffic::ConnResult], u: Uplink| {
+        r.iter().all(|c| c.outcome == Outcome::Ok && c.uplink() == Some(u))
+    };
+    // Balanced: every connection succeeds through a member, and more than
+    // one member carries them (ten destinations over three members: all on
+    // one by chance is 3 × 3^-10).
+    let spread = |r: &[testbed::traffic::ConnResult], members: &[Uplink]| {
+        let used: std::collections::BTreeSet<Uplink> = r.iter().filter_map(|c| c.uplink()).collect();
+        r.iter()
+            .all(|c| c.outcome == Outcome::Ok && c.uplink().is_some_and(|u| members.contains(&u)))
+            && used.len() > 1
+    };
+    let all = [Uplink::A, Uplink::B, Uplink::C];
+    let matching = servers(fam, 160, 10, TCP_PORT);
+
+    // Matching connections through the selection; each other selector
+    // unmatched, the rest as the policy's.
+    let r = conns(1001, &matching, false, &unbound)?;
+    assert!(all_through(&r, Uplink::B), "matching through B: {:?}", tally(&r));
+    let unmatched = [
+        ("another port", 1001, servers(fam, 160, 10, TCP_PORT_HTTPS)),
+        ("another destination", 1001, servers(fam, 180, 10, TCP_PORT)),
+        ("another user", 1002, matching.clone()),
+    ];
+    for (what, uid, dsts) in &unmatched {
+        let r = conns(*uid, dsts, false, &unbound)?;
+        assert!(spread(&r, &all), "{what}: balanced: {:?}", tally(&r));
+    }
+    // UDP to the policy's destinations and port, where no server answers:
+    // counted where each provider receives them.
+    for (u, p) in [
+        (Uplink::A, Node::IspA),
+        (Uplink::B, Node::IspB),
+        (Uplink::C, Node::IspC),
+    ] {
+        t.ns(p).nft(&format!(
+            "table inet t_as61 {{\n  counter c {{}}\n  chain pre {{\n    type filter hook prerouting priority -500; policy accept;\n    {} daddr {prefix} udp dport {TCP_PORT} counter name c\n  }}\n}}\n",
+            ip(fam)
+        ))
+        .with_context(|| format!("{u:?}'s counter"))?;
+    }
+    let _ = conns(1001, &matching, true, &unbound)?;
+    let udp: Vec<u64> = [Node::IspA, Node::IspB, Node::IspC]
+        .iter()
+        .map(|p| t.ns(*p).counter("inet", "t_as61", "c"))
+        .collect::<Result<_>>()?;
+    assert!(
+        udp.iter().sum::<u64>() >= 10 && udp.iter().filter(|n| **n > 0).count() > 1,
+        "UDP: balanced, per provider A, B, C: {udp:?}"
+    );
+
+    // Bound connections take their binding.
+    let a_addr: std::net::IpAddr = address(&t, fam, Uplink::A)?.parse()?;
+    for (what, b) in [
+        (
+            "A's address",
+            testbed::agent::Binding {
+                source: Some(a_addr),
+                device: None,
+            },
+        ),
+        (
+            "wana",
+            testbed::agent::Binding {
+                source: None,
+                device: Some("wana".to_owned()),
+            },
+        ),
+    ] {
+        let r = conns(1001, &matching, false, &b)?;
+        assert!(all_through(&r, Uplink::A), "bound to {what}: {:?}", tally(&r));
+    }
+
+    // An established connection keeps its path while the selection moves.
+    let established = t.start_flow_as(
+        Node::Router,
+        &user(1001),
+        std::net::SocketAddr::new(testbed::plan::server(fam, 165), TCP_PORT),
+        Duration::from_millis(50),
+    )?;
+    f.reload_with(&config("c"))?;
+    t.wait_for("new matching connections through C", Duration::from_secs(10), || {
+        Ok(all_through(&conns(1001, &matching, false, &unbound)?, Uplink::C))
+    })?;
+    std::thread::sleep(Duration::from_secs(2));
+    let report = established.stop()?;
+    assert_eq!(
+        report.uplink(),
+        Some(Uplink::B),
+        "the established connection kept B: {report:?}"
+    );
+    assert!(report.continuous(Duration::from_secs(1)), "{report:?}");
+
+    // The selection empty: the policy falls through to balancing, over
+    // the policy's sixteen destinations (all on one of two members by
+    // chance: 2 × 2^-16).
+    t.drop_probe_echoes(Uplink::C, 1)?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    let r = t.connect_as(
+        Node::Router,
+        &user(1001),
+        &servers(fam, 160, 16, TCP_PORT),
+        16,
+        false,
+        Duration::from_secs(2),
+        &unbound,
+    )?;
+    assert!(
+        spread(&r, &[Uplink::A, Uplink::B]),
+        "falling through to A and B: {:?}",
+        tally(&r)
+    );
+    f.stop()?;
+    Ok(())
+}
+
 per_family!(as62a_a_terminal_user_policy_keeps_off_other_lines);
 
 /// AS-62 (FR-POL-6, INV-4), a terminal `user` policy: user 1001 to A with
@@ -3502,7 +3659,20 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
     // A third party's deletion is still another's, and repaired.
     let r = t.router();
     r.sh("nft delete table inet polywan")?;
-    f.wait_log(&t, other, 1, Duration::from_secs(5))?;
+    // On a timeout: whether the table came back anyway (repaired after a
+    // full reconciliation rather than the deletion's notification) and
+    // the daemon's last lines (min, the gate of b8fac85).
+    f.wait_log(&t, other, 1, Duration::from_secs(5)).with_context(|| {
+        let back = r
+            .output("nft", ["list", "table", "inet", "polywan"])
+            .is_ok_and(|o| o.status.success());
+        let log = f.log();
+        let tail: Vec<&str> = log.lines().rev().take(40).collect();
+        format!(
+            "the table back: {back}\nthe daemon's log, last lines:\n{}",
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        )
+    })?;
     t.wait_for("the table back", Duration::from_secs(3), || {
         Ok(r.output("nft", ["list", "table", "inet", "polywan"])?.status.success())
     })

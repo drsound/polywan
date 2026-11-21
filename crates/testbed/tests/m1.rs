@@ -66,6 +66,91 @@ fn as04_carrier_loss_withdraws_the_uplink_within_a_second(fam: Family) -> Result
     Ok(())
 }
 
+/// Regression case of 2.0.0's issue #29: a Wi-Fi scan's link notification
+/// queued the interface's settings again and withdrew its ready paths for
+/// about 10 s. Link notifications that change neither carrier, address nor
+/// index (here the queue length and the alias, in bursts) keep both paths
+/// of A ready and in the active sets, with no path or active-set event: a
+/// scope once applied does not take its paths out while it is pending
+/// (FR-DISC-7), and only a new incarnation or a rename queues it again.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn issue29_link_notifications_without_a_change_keep_the_paths_ready() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::dual(&ab()))?;
+    // The "link changed" debug lines prove the notifications reached the
+    // daemon's link branch (2.0.0's withdrawal began there).
+    f.set_env("POLYWAN_LOG", "debug");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    for fam in Family::ALL {
+        wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(15))?;
+        f.wait_path_where(&t, "a", fam, "up and ready", Duration::from_secs(15), |p| {
+            p["state"] == "up" && p["ready"] == true
+        })?;
+    }
+    f.wait_settled(&t)?;
+    let index = t.ifindex("wana");
+    let link_lines = |log: &str| {
+        let field = format!("ifindex={}", index.unwrap_or_default());
+        log.lines()
+            .filter(|l| l.contains("link changed") && l.split_whitespace().any(|w| w == field))
+            .count()
+    };
+    let before = link_lines(&f.log());
+    let cursor = f.latest_event()?;
+    let ready = |s: &serde_json::Value| {
+        Family::ALL
+            .iter()
+            .all(|&fam| polywan::path(s, "a", fam)["ready"] == true && polywan::path(s, "a", fam)["state"] == "up")
+    };
+    // Twenty notifications in four bursts over about 8 s, each burst
+    // followed by a check of A's paths and the active sets: 2.0.0's
+    // withdrawal lasted about 10 s, so a check falls inside any repeat.
+    for burst in 0..4 {
+        for i in 0..5 {
+            let qlen = if (burst + i) % 2 == 0 { "500" } else { "1000" };
+            t.router().run("ip", ["link", "set", "wana", "txqueuelen", qlen])?;
+            let alias = format!("issue29-{burst}-{i}");
+            t.router().run("ip", ["link", "set", "wana", "alias", alias.as_str()])?;
+        }
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            let s = f.status()?;
+            assert!(ready(&s), "A's paths left ready or up after burst {burst}: {s:#}");
+            for fam in Family::ALL {
+                assert_eq!(
+                    balancing_members(&t, fam)?,
+                    ["wana", "wanb"],
+                    "{fam} after burst {burst}"
+                );
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    assert_eq!(t.ifindex("wana"), index, "wana kept its index");
+    let seen = link_lines(&f.log()) - before;
+    assert!(seen >= 20, "{seen} link notifications of wana reached the daemon");
+    let moved: Vec<serde_json::Value> = f
+        .events_json(cursor)?
+        .into_iter()
+        .filter(|e| {
+            [
+                "path_state_changed",
+                "path_link_changed",
+                "path_address_changed",
+                "path_gateway_changed",
+                "active_set_changed",
+            ]
+            .iter()
+            .any(|k| e["type"] == *k)
+        })
+        .collect();
+    assert!(moved.is_empty(), "no path or active-set event: {moved:#?}");
+    f.ensure_running()?;
+    Ok(())
+}
+
 per_family!(as14_no_uplink_rejects_without_leaking);
 
 /// AS-14: every uplink loses carrier; new connections are rejected and no
@@ -1371,6 +1456,7 @@ fn as18_crash_and_restart_keep_state_and_connections(fam: Family) -> Result<()> 
     f.wait_installed(&t)?;
     t.upstream_down(Uplink::A)?;
     wait_members(&t, fam, &["wanb"], Duration::from_secs(10))?;
+    let changed = Instant::now();
     let flow = t.start_flow(Node::Client, testbed::plan::server(fam, 9), Duration::from_millis(50))?;
     std::thread::sleep(Duration::from_millis(500));
     let all_rules = || -> Result<Vec<String>> {
@@ -1381,6 +1467,30 @@ fn as18_crash_and_restart_keep_state_and_connections(fam: Family) -> Result<()> 
         Ok(v)
     };
     let rules = all_rules()?;
+    // The checkpoint is written at every transition (IMPL-5), by the
+    // persistence lane: the kill comes once it records A down, so that the
+    // case is the one AS-18 describes (min, the gate of b8fac85: killed
+    // about a second after the transition, before the write). Its delay is
+    // measured; beyond 10 s the write itself is late.
+    let a_down = |text: &str| {
+        let json = text.split_once('\n').map_or("", |(_, j)| j);
+        serde_json::from_str::<serde_json::Value>(json).is_ok_and(|v| {
+            v["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|p| p["uplink"] == 1 && p["family"] == fam.to_string() && p["up"] == false)
+        })
+    };
+    t.wait_for("the checkpoint recording A down", Duration::from_secs(10), || {
+        Ok(a_down(
+            &std::fs::read_to_string(f.dir.join("state/health.json")).unwrap_or_default(),
+        ))
+    })?;
+    eprintln!(
+        "the checkpoint recorded A down {:?} after the active set changed",
+        changed.elapsed()
+    );
     let killed = std::fs::read_to_string(f.dir.join("state/health.json")).unwrap_or_default();
     f.kill()?;
     f.start(&t)?;
@@ -2116,6 +2226,11 @@ fn as30_replies_with_an_empty_active_set(fam: Family) -> Result<()> {
     // directory: without its manifest the second start would refuse the
     // first one's objects (IMPL-6).
     let mut f = t.prepare_polywan(&config(tcp))?;
+    // Each probe round's outcome (reachable targets, loss, RTT) is in the
+    // log a failure prints (min, the gate of b8fac85: a TCP round failed at
+    // startup); a timeout and a local socket error both count as lost
+    // there, a refusal as a reply.
+    f.set_env("POLYWAN_LOG", "debug");
     for (kind, targets) in [("TCP", tcp), ("ICMP", icmp)] {
         if kind == "ICMP" {
             f.stop()?;

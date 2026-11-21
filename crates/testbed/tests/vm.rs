@@ -3846,6 +3846,155 @@ fn vm_wifi_roams_and_survives_a_carrier_loss() {
     );
 }
 
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_issue29_wifi_scans_keep_a_permanent_mac_line_ready() {
+    // 2.0.0's issue #29 on a real Wi-Fi stack (mac80211_hwsim, the
+    // desktop's own NetworkManager and supplicant): PolyWAN installed with
+    // lines A, B and the station, identified by its permanent address. Each
+    // scan ends with the kernel's wireless event (WEXT, an RTM_NEWLINK with
+    // the name, index and flags only), each counted by the daemon's own
+    // debug line as it ignores it; five completed scans of its channel leave the station's
+    // paths with no change of state, the active sets unchanged and the
+    // station in the balancing (Codex PK19-E1: read as the link's state,
+    // the event dropped the permanent address that identifies the line).
+    each_where(
+        "vm_issue29_wifi_scans_keep_a_permanent_mac_line_ready",
+        |c| c.wifi,
+        |m, c| {
+            // A kernel without wireless extensions sends no such event
+            // (Fedora 44's): the issue cannot arise there.
+            let wext = m.sh("grep -hs '^# CONFIG_CFG80211_WEXT is not set' /boot/config-$(uname -r) || true")?;
+            if !wext.trim().is_empty() {
+                eprintln!(
+                    "{}: CONFIG_CFG80211_WEXT is not set: no wireless event to ignore, skipped",
+                    m.name()
+                );
+                return Ok(());
+            }
+            let spec = Spec::pairs(true, false, true).with_wifi();
+            install_fixture(m, &spec)?;
+            install_package(m, c)?;
+            m.op::<_, Configured>(
+                "lines.configure",
+                &Lines {
+                    manager: c.lines,
+                    uplinks: vec![Uplink::A, Uplink::B],
+                    pppoe: Pppoe::None,
+                    lan: false,
+                    wifi: true,
+                },
+            )?;
+            let sta: wifi::Station = m.op("wifi.station", &())?;
+            ensure!(
+                sta.bssid.is_some() && sta.ipv4.len() == 1,
+                "the station after its association: {sta:?}"
+            );
+            // iproute prints the permanent address only where it differs
+            // from the current one (a randomised address).
+            let link = m.sh(&format!("ip -d link show dev {}", sta.iface))?;
+            let word_after = |key: &str| {
+                let mut w = link.split_whitespace();
+                w.find(|x| *x == key).and(w.next()).map(str::to_owned)
+            };
+            let permanent = word_after("permaddr")
+                .or_else(|| word_after("link/ether"))
+                .context("the station's address")?;
+            m.op::<_, ()>("installed.require_fixture", &())?;
+            // The daemon at debug level: its "wireless event ignored" lines
+            // count the events that reached it (none on a kernel built
+            // without CONFIG_CFG80211_WEXT, which sends no such event).
+            let dropin = "/etc/systemd/system/polywan.service.d/zz-issue29-debug.conf";
+            m.sh(&format!(
+                "mkdir -p /etc/systemd/system/polywan.service.d && printf '[Service]\\nEnvironment=POLYWAN_LOG=debug\\n' > {dropin} && systemctl daemon-reload"
+            ))?;
+            let config = polywan_config(&[Uplink::A, Uplink::B], true)
+                + &format!(
+                    "[[uplink]]\nname = \"wifi\"\npermanent_mac = \"{permanent}\"\npriority = 1\nweight = 1\n[uplink.ipv4]\n[uplink.ipv6]\n"
+                );
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            let devices = ["wana", "wanb", sta.iface.as_str()];
+            balancing(m, &devices, "after the association")?;
+            let index = m.sh(&format!("cat /sys/class/net/{}/ifindex", sta.iface))?;
+            let index = index.trim().to_owned();
+            let ignored = || -> Result<usize> {
+                let n = m.sh(&format!(
+                    "journalctl -u polywan --no-pager -o cat | grep -cE 'wireless event ignored ifindex={index}( |$)' || true"
+                ))?;
+                Ok(n.trim().parse().unwrap_or(0))
+            };
+            let (_, states) = guest_events(m, "path_state_changed", 0)?;
+            let (_, sets) = guest_events(m, "active_set_changed", 0)?;
+            // Scans of the channel in use only: the event comes at the
+            // scan's end all the same, without the seconds a scan of every
+            // channel keeps the radio away, which lose probes on the
+            // simulated radio (measured: `probe_failed` transitions at every
+            // full scan), a cost of the radio and not of the notification.
+            let link = m.sh(&format!("iw dev {} link", sta.iface))?;
+            let freq = link
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("freq:"))
+                .map(|f| f.trim().split('.').next().unwrap_or_default().to_owned())
+                .context("the station's channel")?;
+            let mut not_balanced = Vec::new();
+            for n in 1..=5 {
+                // A scan the supplicant runs at the same moment is refused
+                // (busy), or aborted (iw prints "scan aborted!" and exits
+                // 0): retried until one completes, the count taken right
+                // before each attempt.
+                let deadline = Instant::now() + Duration::from_secs(90);
+                let before = loop {
+                    let before = ignored()?;
+                    let out = m.ssh_bounded(
+                        &format!("iw dev {} scan freq {freq} 2>&1", sta.iface),
+                        Duration::from_secs(30),
+                    )?;
+                    if out.status.success() && !String::from_utf8_lossy(&out.stdout).contains("scan aborted") {
+                        break before;
+                    }
+                    ensure!(Instant::now() < deadline, "scan {n} never completed in 90 s");
+                    std::thread::sleep(Duration::from_secs(2));
+                };
+                let reached = m.wait_for(
+                    &format!("scan {n}'s wireless event in PolyWAN's log"),
+                    Duration::from_secs(10),
+                    Duration::from_millis(500),
+                    || Ok((ignored()? > before).then_some(())),
+                );
+                if reached.is_err() {
+                    let wext = m.sh(
+                        "c=/boot/config-$(uname -r); if [ -r $c ]; then grep -hE '^(# )?CONFIG_CFG80211_WEXT[ =]' $c || echo 'CONFIG_CFG80211_WEXT absent'; else echo \"$c unreadable\"; fi",
+                    )?;
+                    bail!(
+                        "scan {n} completed but no wireless event reached PolyWAN (kernel: {})",
+                        wext.trim()
+                    );
+                }
+                let s: ServiceStatus = m.op("installed.status", &())?;
+                if !s.balancing.iter().all(|(_, d)| d.iter().any(|x| x == &sta.iface)) {
+                    not_balanced.push(format!("after scan {n}: {:?}", s.balancing));
+                }
+            }
+            let (changes, _) = state_events(m, "wifi", states)?;
+            let (set_changes, _) = guest_events(m, "active_set_changed", sets)?;
+            eprintln!(
+                "{}: {} wireless events of {} ({permanent}, ifindex {index}) ignored; path changes {changes:?}; active-set changes {}",
+                m.name(),
+                ignored()?,
+                sta.iface,
+                set_changes.len()
+            );
+            ensure!(
+                changes.is_empty() && set_changes.is_empty() && not_balanced.is_empty(),
+                "the scans moved the line: paths {changes:?}, active sets {set_changes:?}, balancing {not_balanced:?}"
+            );
+            m.sh(&format!("rm -f {dropin} && systemctl daemon-reload"))?;
+            teardown_clean(m)?;
+            Ok(())
+        },
+    );
+}
+
 const DIRTY: &str = "/root/polywan-vmlevel-dirty";
 
 #[test]
@@ -7112,4 +7261,180 @@ fn check_listed(
         }
     }
     Ok(())
+}
+
+/// The kernel canary's cases (`tests/vm/kernel-canary.cases`, built into
+/// the executable so that a copied build runs its own revision's list):
+/// (test executable, filter), in order.
+fn canary_cases() -> Vec<(String, Option<String>)> {
+    include_str!("../../../tests/vm/kernel-canary.cases")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let mut w = l.split_whitespace();
+            let exe = w.next().unwrap_or_default().to_owned();
+            (exe, w.next().map(str::to_owned))
+        })
+        .collect()
+}
+
+/// The programs the canary's cases need in the guest (the namespace
+/// suite's tools, as ci.yml installs them), checked before they run so
+/// that a missing tool is reported as such, not as the kernel's failure.
+const CANARY_TOOLS: &[&str] = &[
+    "ip",
+    "nft",
+    "dnsmasq",
+    "pppd",
+    "pppoe-server",
+    "udhcpc",
+    "kea-dhcp6",
+    "dhcpcd",
+    "conntrack",
+    "tcpdump",
+    "wg",
+    "ping",
+    "setpriv",
+    "unshare",
+    "jq",
+    "iptables-nft",
+    "ip6tables-nft",
+    "iptables-nft-save",
+    "ip6tables-nft-save",
+];
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_kernel_canary() {
+    // The kernel canary (impl-2.1 plan, owner 2026-11-01): the kernel
+    // packages in POLYWAN_CANARY_KERNEL (local .deb files, space separated:
+    // a stable release of a supported series or a mainline release
+    // candidate, one release) are installed on each x86_64 dpkg target
+    // with dpkg (no package mirror: dependencies are not fetched), booted,
+    // and the cases of tests/vm/kernel-canary.cases run there from the
+    // namespace suite's build in POLYWAN_CANARY_SUITE
+    // (tests/vm/run-suite.sh --build-only); the lease's restoration takes
+    // the kernel away. Without POLYWAN_CANARY_KERNEL, nothing runs: the
+    // level's other runs skip it. tests/vm/kernel-canary.sh drives it.
+    let Ok(kernel) = std::env::var("POLYWAN_CANARY_KERNEL") else {
+        eprintln!("vm_kernel_canary: POLYWAN_CANARY_KERNEL not set, skipped");
+        return;
+    };
+    let debs: Vec<PathBuf> = kernel.split_whitespace().map(PathBuf::from).collect();
+    let suite = PathBuf::from(std::env::var("POLYWAN_CANARY_SUITE").expect("POLYWAN_CANARY_SUITE"));
+    let cases = canary_cases();
+    assert!(!debs.is_empty() && !cases.is_empty(), "no kernel package or no case");
+    let eligible = |c: &Capabilities| c.arch == Arch::X86_64 && c.package == PackageFormat::Deb;
+    // A run that skips every target proves nothing.
+    let m = manifest();
+    assert!(
+        targets().iter().any(|t| m.target(t).is_ok_and(eligible)),
+        "no x86_64 dpkg target among {:?}",
+        targets()
+    );
+    each_where("vm_kernel_canary", eligible, |m, _| {
+        m.sh("rm -rf /root/canary && mkdir -p /root/canary/debs")?;
+        for d in &debs {
+            let name = d.file_name().context("a package file")?.to_string_lossy().into_owned();
+            m.push(d, &format!("/root/canary/debs/{name}"))?;
+        }
+        // The one release the image packages carry.
+        let releases = m.sh("for d in /root/canary/debs/*.deb; do dpkg-deb -c \"$d\"; done \
+             | sed -n 's|.*\\./boot/vmlinuz-||p' | sort -u")?;
+        let releases: Vec<&str> = releases.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let [release] = releases[..] else {
+            bail!("the packages must carry one kernel release, not {releases:?}");
+        };
+        let release = release.to_owned();
+        // dpkg, not apt: the targets have no route to a package mirror,
+        // and a dependency the cases never use (Ubuntu's modules want
+        // wireless-regdb) must not stop the run; the snapshot's
+        // restoration undoes the installation anyway.
+        let installed = m.ssh_bounded(
+            "DEBIAN_FRONTEND=noninteractive dpkg -i --force-depends /root/canary/debs/*.deb 2>&1",
+            Duration::from_secs(900),
+        )?;
+        ensure!(
+            installed.status.success(),
+            "installing the kernel: {}",
+            String::from_utf8_lossy(&installed.stdout)
+        );
+        // Booted by default through GRUB's entry for the release: inside the
+        // "advanced options" submenu when the menu has one, at the top
+        // otherwise (GRUB_DISABLE_SUBMENU); the menu written must name it as
+        // its default before the reboot.
+        m.sh(&format!(
+            "root=$(grub-probe --target=fs_uuid /) && child=\"gnulinux-{release}-advanced-$root\" && cfg=/boot/grub/grub.cfg && \
+             grep -q \"menuentry .*'$child'\" $cfg && \
+             if grep -q \"^submenu .*'gnulinux-advanced-$root'\" $cfg; then entry=\"gnulinux-advanced-$root>$child\"; else entry=\"$child\"; fi && \
+             grep -q '^GRUB_DEFAULT=' /etc/default/grub && \
+             sed -i \"s/^GRUB_DEFAULT=.*/GRUB_DEFAULT=\\\"$entry\\\"/\" /etc/default/grub && \
+             update-grub 2>&1 && grep -qF \"set default=\\\"$entry\\\"\" $cfg"
+        ))
+        .context("GRUB's entry for the kernel")?;
+        m.reboot()?;
+        let running = m.sh("uname -r")?;
+        ensure!(
+            running.trim() == release,
+            "booted {} instead of {release}",
+            running.trim()
+        );
+        eprintln!("vm_kernel_canary: {} runs {release}", m.name());
+        // udhcpc is busybox's applet where its package is absent.
+        m.sh("command -v udhcpc >/dev/null || { b=$(command -v busybox) && ln -s \"$b\" /usr/local/sbin/udhcpc; } || true")?;
+        let missing = m.sh(&format!(
+            "for t in {}; do command -v $t >/dev/null || printf '%s ' $t; done; \
+             grep -q ' /sys/fs/bpf bpf ' /proc/mounts || printf 'bpffs '; \
+             grep -q ' /sys/fs/cgroup cgroup2 ' /proc/mounts || printf 'cgroup2 '",
+            CANARY_TOOLS.join(" ")
+        ))?;
+        ensure!(
+            missing.trim().is_empty(),
+            "prerequisites missing in the guest: {}",
+            missing.trim()
+        );
+        for exe in ["polywan", "polywan-testbed"]
+            .into_iter()
+            .chain(cases.iter().map(|(e, _)| e.as_str()))
+        {
+            let remote = format!("/root/canary/{exe}");
+            if m.ssh(&format!("test -x {remote}"))?.status.success() {
+                continue;
+            }
+            m.push(&suite.join(exe), &remote)?;
+            m.sh(&format!("chmod 0755 {remote}"))?;
+        }
+        let mut failed = Vec::new();
+        for (i, (exe, filter)) in cases.iter().enumerate() {
+            let filter = filter.as_deref().unwrap_or("");
+            // The daemon's kernel tests change rules and routes: each in a
+            // private network namespace, as run-suite.sh runs them.
+            let command = if exe.starts_with("kernel_") {
+                format!("cd /tmp && unshare -n /root/canary/{exe} --ignored --test-threads=1 {filter} 2>&1")
+            } else {
+                format!(
+                    "cd /tmp && env POLYWAN_TESTBED_BIN=/root/canary/polywan-testbed \
+                     POLYWAN_DAEMON_BIN=/root/canary/polywan POLYWAN_TEST_FWMARK_MASK=0x00ff0000 \
+                     /root/canary/{exe} --ignored --test-threads=1 {filter} 2>&1"
+                )
+            };
+            let out = m.ssh_bounded(&command, Duration::from_secs(1800))?;
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            std::fs::write(m.results().join(format!("canary-{i}-{exe}.log")), &text)?;
+            let summary = text
+                .lines()
+                .rev()
+                .find(|l| l.starts_with("test result:"))
+                .unwrap_or("no test result")
+                .to_owned();
+            eprintln!("vm_kernel_canary: {exe} {filter}: {summary}");
+            // A filter that matches nothing proves nothing.
+            if !out.status.success() || !summary.contains("test result: ok") || summary.contains(" 0 passed;") {
+                failed.push(format!("{exe} {filter}: {summary}"));
+            }
+        }
+        ensure!(failed.is_empty(), "on {release}:\n{}", failed.join("\n"));
+        Ok(())
+    });
 }

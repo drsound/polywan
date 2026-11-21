@@ -426,6 +426,42 @@ fn paths_without_assignments_stay_out_of_balancing_and_selections() {
     assert_eq!(num(1), a_sel);
 }
 
+/// A path that is not ready (FR-DISC-7) loses its path route but keeps the
+/// source rules of its local addresses, so that replies from its address
+/// keep their path; an empty active set installs no balancing route (the
+/// lookups fall through to the final guard), and one member gets weight 1.
+#[test]
+fn a_path_not_ready_keeps_its_source_rules_and_an_empty_active_set_has_no_balancing_route() {
+    let cfg = config::resolved(ROUTER);
+    let mut i = all_up(&cfg);
+    let a4 = PathKey {
+        uplink: id(1),
+        family: Family::V4,
+    };
+    let source = i.paths[&a4].ready.unwrap().source;
+    i.paths.get_mut(&a4).unwrap().ready = None;
+    let t = cfg.routing.table_base;
+    let d = plan(&cfg, &i);
+    assert!(!d.routes.contains_key(&(Family::V4, t + 1, None)), "no path route");
+    for rule in Layout::of(&cfg).source_rules(Family::V4, id(1), source) {
+        assert!(
+            d.rules.contains(&rule),
+            "A's source rule and source guard stay: {rule:?}"
+        );
+    }
+    // One member left: weight 1.
+    i.active.insert(Family::V4, [id(2)].into());
+    let d = plan(&cfg, &i);
+    let balancing = &d.routes[&(Family::V4, t, None)];
+    assert_eq!(balancing.nexthops.len(), 1);
+    assert_eq!(balancing.nexthops[0].weight, 1);
+    // None: no balancing route; the other family unaffected.
+    i.active.insert(Family::V4, BTreeSet::new());
+    let d = plan(&cfg, &i);
+    assert!(!d.routes.contains_key(&(Family::V4, t, None)), "no balancing route");
+    assert!(d.routes.contains_key(&(Family::V6, t, None)), "IPv6 balancing kept");
+}
+
 #[test]
 fn local_policies_and_host_mode_match_the_golden_laptop() {
     let cfg = config::resolved(LAPTOP);

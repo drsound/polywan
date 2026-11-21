@@ -317,6 +317,36 @@ impl Topology {
         Ok(flows.remove(0))
     }
 
+    /// [`Topology::start_flow_to`] as the local user `local` (its uid, gid
+    /// and control group), for local policies (AS-61).
+    pub fn start_flow_as(
+        &self,
+        node: Node,
+        local: &crate::local::Local,
+        dst: SocketAddr,
+        interval: Duration,
+    ) -> Result<Flow> {
+        let agent = self.public_agent()?;
+        let mut c = self.command_as(node, local, &agent.to_string_lossy())?;
+        c.args(["agent", "flow", "--interval-ms", &interval.as_millis().to_string()])
+            .arg(dst.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = c.spawn().context("spawning flow agent")?;
+        let stdin = child.stdin.take();
+        let stdout = read_ready(&mut child, Instant::now() + Duration::from_secs(10)).with_context(|| {
+            format!(
+                "the flow to {dst} as uid {}, before its first message came back",
+                local.uid
+            )
+        })?;
+        Ok(Flow {
+            stdin,
+            agent: Some(AgentChild { child, stdout }),
+        })
+    }
+
     fn start_flows_to(
         &self,
         node: Node,

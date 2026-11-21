@@ -1,0 +1,24 @@
+# The kernel canary's cases: the tests of a kernel behaviour PolyWAN
+# relies on, run on a kernel PolyWAN has not met yet (a new stable release
+# of a supported series, a mainline release candidate) so that a change is
+# caught before users meet it (tests/vm/kernel-canary.sh). One line per
+# run: the test executable of the namespace suite's build
+# (tests/vm/run-suite.sh --build-only), then a filter of its test names
+# (none: all its tests). The daemon's kernel tests run in a private
+# network namespace, the testbed's scenarios in their topology.
+
+# The daemon's kernel tests (crates/polywan/tests/kernel_*.rs): netlink
+# messages, probes' sockets, conntrack, the handoff, the generated
+# ruleset's verdicts, the group programs.
+kernel_netlink
+kernel_probe
+kernel_handoff
+kernel_ruleset
+kernel_conntrack
+kernel_groups
+
+# Offload: a removed flowtable destroyed before `nft` exits, its closing
+# connections, PPPoE's frames, VLAN-filtering bridges (m7 kernel_*), and
+# the two-phase retirement that leaves no connection without its flag.
+m7 kernel_
+m7 as73_two_phase_retirements_leave_no_connection_without_its_flag

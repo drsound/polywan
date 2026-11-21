@@ -4424,8 +4424,6 @@ impl TransportCase {
         wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
         t.wait_wireguard_handshake("wg0", Duration::from_secs(10))?;
         let dsts = servers(fam, 1, 1, TCP_PORT);
-        let r = t.connect_to(Node::Client, &dsts, 1, false, Duration::from_secs(3))?;
-        anyhow::ensure!(through_tunnel(&r), "through the tunnel before: {r:?}");
         for u in [Uplink::A, Uplink::B] {
             counter(
                 &t,
@@ -4433,14 +4431,21 @@ impl TransportCase {
                 &format!("oifname \"{}\" udp dport 51820", u.carrier_iface()),
             )?;
         }
+        // The transport's line: the one whose counter a successful exchange
+        // moves (conntrack may already hold entries through both).
+        let sent = |u: Uplink| counter_value(&t, &format!("transport_{u}"));
+        let (a0, b0) = (sent(Uplink::A)?, sent(Uplink::B)?);
+        let r = t.connect_to(Node::Client, &dsts, 1, false, Duration::from_secs(3))?;
+        anyhow::ensure!(through_tunnel(&r), "through the tunnel before: {r:?}");
+        let (da, db) = (sent(Uplink::A)? - a0, sent(Uplink::B)? - b0);
         let ct = transport_entries(&t, fam)?;
-        let line = if ct.contains(&format!("src={} ", address(&t, fam, Uplink::A)?)) {
-            Uplink::A
-        } else {
-            Uplink::B
+        let line = match (da > 0, db > 0) {
+            (true, false) => Uplink::A,
+            (false, true) => Uplink::B,
+            _ => anyhow::bail!("the transport's line before: {da} packets through A, {db} through B: {ct}"),
         };
         let other = if line == Uplink::A { Uplink::B } else { Uplink::A };
-        eprintln!("the transport on {line:?}: {ct}");
+        eprintln!("the transport on {line:?} ({da} through A, {db} through B): {ct}");
         Ok(TransportCase {
             t,
             f,
@@ -4551,6 +4556,7 @@ impl TransportCase {
     /// through the other line.
     fn expect_kept(&self, what: &str, hold: Duration) -> Result<()> {
         let before = self.sent(self.other)?;
+        let cursor = self.f.latest_event()?;
         let started = Instant::now();
         while started.elapsed() < hold {
             let r = self
@@ -4560,12 +4566,37 @@ impl TransportCase {
             std::thread::sleep(Duration::from_secs(1));
         }
         let moved = self.sent(self.other)? - before;
-        anyhow::ensure!(
-            moved == 0,
-            "{what}: {moved} transport packets through {:?}: {}",
-            self.other,
-            transport_entries(&self.t, self.fam)?
-        );
+        if moved > 0 {
+            // What the daemon changed meanwhile, to tell a line that left
+            // the active set (a lost probe under load) from a transport
+            // that moved while nothing changed.
+            let changes: Vec<String> = self
+                .f
+                .events_json(cursor)?
+                .iter()
+                .filter(|e| {
+                    ["path_state_changed", "path_link_changed", "active_set_changed"]
+                        .iter()
+                        .any(|k| e["type"].as_str().is_some_and(|t| t.starts_with(k)))
+                })
+                .map(|e| format!("{} {} {}", e["time"], e["type"], e["message"]))
+                .collect();
+            anyhow::bail!(
+                "{what}: {moved} transport packets through {:?}: {}\nevents since the hold began: {changes:#?}\nthe daemon's log, last lines:\n{}",
+                self.other,
+                transport_entries(&self.t, self.fam)?,
+                self.f
+                    .log()
+                    .lines()
+                    .rev()
+                    .take(40)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        }
         Ok(())
     }
 }

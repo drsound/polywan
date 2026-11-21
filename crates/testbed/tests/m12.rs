@@ -1008,7 +1008,25 @@ fn as92_a_bridge_suspension_leaves_offload_active() -> Result<()> {
         lan2["offload"]["eligible"] == true && lan2["offload"]["suspended"].as_array().is_none_or(Vec::is_empty),
         "{lan2:#}"
     );
-    assert!(flowtable_exists(&t)?, "the other interfaces stay accelerated");
+    if !flowtable_exists(&t)? {
+        // Measured, not hidden (min, the gate of b8fac85: absent right
+        // after the status said active): whether it comes back, and when.
+        let absent = std::time::Instant::now();
+        let back = t
+            .wait_for("the flowtable back", Duration::from_secs(5), || flowtable_exists(&t))
+            .map(|_| absent.elapsed());
+        let log = f.log();
+        let tail: Vec<&str> = log.lines().rev().take(30).collect();
+        panic!(
+            "the other interfaces stay accelerated: the flowtable was absent right after the suspension ({}); offload {:#}\nthe daemon's log, last lines:\n{}",
+            match back {
+                Ok(d) => format!("back after {d:?}"),
+                Err(_) => "not back within 5 s".to_owned(),
+            },
+            f.status()?["offload"],
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        );
+    }
     ends(&t, &f, Code::OffloadBridgeFilter, "lan", || {
         r.sh("nft delete table bridge t").map(|_| ())
     })?;

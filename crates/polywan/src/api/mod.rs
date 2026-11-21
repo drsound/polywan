@@ -1577,6 +1577,60 @@ mod tests {
     }
 
     #[test]
+    fn bodies_are_parsed() {
+        let drain = Route::Uplink {
+            name: "a".into(),
+            op: Op::Drain,
+        };
+        assert!(parse_body(&drain, br#"{"force": true}"#).unwrap().force);
+        assert_eq!(parse_body(&drain, b""), Ok(Body::default()));
+        assert!(parse_body(&drain, br#"{"force": 1}"#).is_err());
+        assert!(parse_body(&drain, br#"{"other": true}"#).is_err());
+        assert!(parse_body(&Route::Reload, b"x").is_err());
+        // FR-UDP-6: the uplink is optional, the dry run off by default.
+        let reset = |b: &[u8]| parse_body(&Route::UdpFlowsReset, b).map(|b| b.reset);
+        assert_eq!(reset(b""), Ok((None, false)));
+        assert_eq!(
+            reset(br#"{"uplink": "fiber", "dry_run": true}"#),
+            Ok((Some("fiber".into()), true))
+        );
+        assert_eq!(reset(br#"{"dry_run": false}"#), Ok((None, false)));
+        for bad in [&br#"{"uplink": "a b"}"#[..], br#"{"dry": true}"#, br#"{"uplink": 3}"#] {
+            assert!(reset(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+        }
+        assert_eq!(parse_body(&Route::Reload, b" \n"), Ok(Body::default()));
+        // FR-CFG-9: a conditional reload names a SHA-256 digest.
+        let hex = "AB".repeat(32);
+        let b = parse_body(&Route::Reload, format!(r#"{{"if_digest": "{hex}"}}"#).as_bytes()).unwrap();
+        assert_eq!(b.if_digest, Some("ab".repeat(32)));
+        assert!(parse_body(&Route::Reload, br#"{"if_digest": "abc"}"#).is_err());
+        assert!(parse_body(&Route::Reload, br#"{"force": true}"#).is_err());
+        let forget = parse_body(&Route::Forget, br#"{"kind": "selection", "name": "uplink:a"}"#).unwrap();
+        assert_eq!(
+            forget.forget,
+            Some((crate::config::BindingKind::Selection, "uplink:a".to_owned()))
+        );
+        for bad in [
+            &br#"{"kind": "path", "name": "a"}"#[..],
+            br#"{"kind": "uplink"}"#,
+            br#"{"kind": "uplink", "name": ""}"#,
+            br#"{"kind": "uplink", "name": "a", "force": true}"#,
+        ] {
+            assert!(
+                parse_body(&Route::Forget, bad).is_err(),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        assert_eq!(
+            parse_body(&Route::Forget, b"").unwrap().forget,
+            None,
+            "refused by the handler"
+        );
+        assert!(parse_body(&Route::NotifyTest, br#"{"force": true}"#).is_err());
+    }
+
+    #[test]
     fn events_queries_are_parsed_and_bounded() {
         let q = parse_events_query("instance=ab12&after=7&limit=5000&wait=600").unwrap();
         assert_eq!(
