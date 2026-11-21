@@ -140,6 +140,10 @@ pub struct Packet {
     pub len: usize,
     /// The frame was longer than the agent's buffer (decoded from its start).
     pub truncated: bool,
+    /// An ARP packet's operation (1 request, 2 reply), its sender's and
+    /// target's protocol addresses in `src` and `dst` (Ethernet and IPv4).
+    #[serde(default)]
+    pub arp_op: Option<u16>,
 }
 
 pub const TCP: u8 = 6;
@@ -294,10 +298,21 @@ pub fn decode(ethertype: u16, data: &[u8]) -> Packet {
         quoted: None,
         len: data.len(),
         truncated: false,
+        arp_op: None,
     };
     match ethertype {
         ETH_P_IP | ETH_P_IPV6 => network(&mut p, ethertype, data),
-        ETH_P_ARP => p.kind = Kind::Arp,
+        ETH_P_ARP => {
+            p.kind = Kind::Arp;
+            // Hardware type 1 (Ethernet, 6-byte addresses), protocol IPv4
+            // (4-byte addresses): sender at 14, target at 24.
+            if be16(data, 0) == Some(1) && be16(data, 2) == Some(ETH_P_IP) && data.get(4..6) == Some(&[6, 4]) {
+                let ip = |at: usize| data.get(at..at + 4).map(|b| IpAddr::from([b[0], b[1], b[2], b[3]]));
+                p.arp_op = be16(data, 6);
+                p.src = ip(14);
+                p.dst = ip(24);
+            }
+        }
         ETH_P_PPP_DISC => p.kind = Kind::PppoeDiscovery,
         ETH_P_PPP_SES => {
             // PPPoE header (6 bytes), then the PPP protocol (2 bytes).
@@ -892,6 +907,21 @@ mod tests {
         u[0..2].copy_from_slice(&sport.to_be_bytes());
         u[2..4].copy_from_slice(&dport.to_be_bytes());
         u
+    }
+
+    #[test]
+    fn arp_reply() {
+        let mut d = vec![0, 1, 8, 0, 6, 4, 0, 2];
+        d.extend([2, 0, 0, 0, 0, 1, 10, 67, 0, 1]);
+        d.extend([2, 0, 0, 0, 0, 0xfe, 10, 67, 0, 254]);
+        let p = decode(ETH_P_ARP, &d);
+        assert_eq!(p.kind, Kind::Arp);
+        assert_eq!(p.arp_op, Some(2));
+        assert_eq!(p.src, Some(IpAddr::from([10, 67, 0, 1])));
+        assert_eq!(p.dst, Some(IpAddr::from([10, 67, 0, 254])));
+        // Not Ethernet and IPv4: the operation alone is not decoded.
+        d[1] = 6;
+        assert_eq!(decode(ETH_P_ARP, &d).arp_op, None);
     }
 
     #[test]

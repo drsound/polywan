@@ -1008,25 +1008,52 @@ fn as92_a_bridge_suspension_leaves_offload_active() -> Result<()> {
         lan2["offload"]["eligible"] == true && lan2["offload"]["suspended"].as_array().is_none_or(Vec::is_empty),
         "{lan2:#}"
     );
-    if !flowtable_exists(&t)? {
-        // Measured, not hidden (min, the gate of b8fac85: absent right
-        // after the status said active): whether it comes back, and when.
-        let absent = std::time::Instant::now();
-        let back = t
-            .wait_for("the flowtable back", Duration::from_secs(5), || flowtable_exists(&t))
-            .map(|_| absent.elapsed());
-        let log = f.log();
-        let tail: Vec<&str> = log.lines().rev().take(30).collect();
-        panic!(
-            "the other interfaces stay accelerated: the flowtable was absent right after the suspension ({}); offload {:#}\nthe daemon's log, last lines:\n{}",
-            match back {
-                Ok(d) => format!("back after {d:?}"),
-                Err(_) => "not back within 5 s".to_owned(),
-            },
-            f.status()?["offload"],
-            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-        );
-    }
+    // The suspension changed the flowtable's devices: a retirement removes
+    // the flowtable and creates it again with the new list, two
+    // transactions (FR-OFL-5), the status changing with the decision. The
+    // flowtable may be absent in between (116 ms on min under the gate's
+    // load, the gate at 69b6dfe), or still the old one: wait for the new
+    // list, without the suspended bridge and its ports, with lan2 and the
+    // lines.
+    let suspended: Vec<String> = std::iter::once("lan".to_owned())
+        .chain(r.sh("ip -o link show master lan")?.lines().filter_map(|l| {
+            l.split(": ")
+                .nth(1)
+                .map(|n| n.split('@').next().unwrap_or(n).to_owned())
+        }))
+        .collect();
+    let devices = || -> Result<Vec<String>> {
+        let out = r.sh("nft list flowtables")?;
+        Ok(out
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("devices = {"))
+            .map(|l| {
+                l.trim_end_matches('}')
+                    .split(',')
+                    .map(|d| d.trim().trim_matches('"').to_owned())
+                    .filter(|d| !d.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default())
+    };
+    let started = std::time::Instant::now();
+    t.wait_for("the flowtable's new devices", Duration::from_secs(5), || {
+        let d = devices()?;
+        Ok(["lan2", "wana", "wanb"].iter().all(|x| d.iter().any(|y| y == x))
+            && !d.iter().any(|y| suspended.contains(y)))
+    })
+    .with_context(|| {
+        format!(
+            "the other interfaces stay accelerated: the flowtable's devices {:?} (suspended {suspended:?}); offload {:#}\nthe daemon's log, last lines:\n{}",
+            devices().unwrap_or_default(),
+            f.status().map(|s| s["offload"].clone()).unwrap_or_default(),
+            f.log().lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
+        )
+    })?;
+    eprintln!(
+        "MEASURE as92: the flowtable's new devices after {:?}",
+        started.elapsed()
+    );
     ends(&t, &f, Code::OffloadBridgeFilter, "lan", || {
         r.sh("nft delete table bridge t").map(|_| ())
     })?;

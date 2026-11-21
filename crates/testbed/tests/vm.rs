@@ -45,7 +45,8 @@ use testbed::machine::capabilities::{
     Arch, Capabilities, Finding, Firewall, Manifest, Mode, PackageFormat, Pppoe, PppoeSession,
 };
 use testbed::machine::case::{
-    Configure, EgressInput, EgressReport, FixtureStatus, Installed, Package, ServiceStatus, Teardown, Traffic, Wait,
+    Configure, EgressInput, EgressReport, FixtureStatus, Installed, Package, ServiceStatus, Teardown, Traffic,
+    UdpEgressInput, UdpEgressReport, Wait,
 };
 use testbed::machine::fixture::{self, Phase, Spec};
 use testbed::machine::lease::{self, State};
@@ -4478,6 +4479,706 @@ fn vm_portal_window_across_a_suspend() {
     );
 }
 
+/// The bootstrap window's remaining milliseconds in the guest's `bootstrap`
+/// set (`None` without an element).
+fn guest_window_left(m: &Machine) -> Result<Option<u64>> {
+    let v: serde_json::Value = serde_json::from_str(&m.sh("nft -j list set inet polywan bootstrap")?)?;
+    Ok(v["nftables"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o["set"]["elem"].as_array())
+        .flatten()
+        .filter_map(|e| e["elem"]["expires"].as_u64())
+        .max()
+        .map(|s| s * 1000))
+}
+
+/// Router-originated datagrams to `port`, counted at the providers.
+fn guest_udp(m: &Machine, port: u16) -> Result<UdpEgressReport> {
+    m.op("vm.udp_egress", &UdpEgressInput { port, count: 3 })
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as70_a_bootstrap_window_across_a_suspend() {
+    // AS-70's suspend case (FR-KS-10: the 2-minute bound on CLOCK_BOOTTIME,
+    // the 10-minute allowance; IMPL-5's window record), the release build
+    // with the kill switch on: a WireGuard overlay `wg0` with
+    // `bootstrap_dns = true` whose peer has no endpoint (a tunnel waiting
+    // to resolve its server's name) opens the window: the machine's own
+    // datagrams to port 53 reach a provider, those to another port do not,
+    // and a fresh name resolves through the system's resolver as the target
+    // configures one (systemd-resolved, NetworkManager or libc), its query
+    // reaching the internet's resolver. A 150 s suspend to RAM, past the bound with the daemon running: at the
+    // resume the daemon closes the window at once (`expired`) and removes
+    // the element, which the kernel's timeout alone would keep (nftables'
+    // timeouts do not count the suspend, as AS-84's portal case measures);
+    // port 53 is blocked again (a fresh name's query no longer reaches the
+    // resolver), and the peer, still without an endpoint,
+    // gets no new window within the allowance.
+    each_where(
+        "as70_a_bootstrap_window_across_a_suspend",
+        |c| c.suspend,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            let probe = plan::server(Family::V4, 1);
+            let names = |names: &[&str]| testbed::machine::case::DnsNames {
+                names: names.iter().map(|n| ((*n).to_owned(), probe)).collect(),
+            };
+            m.op::<_, ()>("fixture.dns", &names(&["probe.polywan.test"]))?;
+            use_internet_resolver(m, c, "probe.polywan.test", probe)?;
+            let config = polywan_config_routing(&[Uplink::A, Uplink::B], spec.host, "overlay_kill_switch = true")
+                + "\n[[overlay]]\ninterface = \"wg0\"\nbootstrap_dns = true\n";
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            let blocked = guest_udp(m, 53)?;
+            ensure!(blocked.total() == 0, "port 53 blocked before the window: {blocked:?}");
+            let (_, cursor) = guest_events(m, "bootstrap_window_changed", 0)?;
+            // A tunnel whose peer has no endpoint yet, as wg-quick leaves
+            // it while its `Endpoint`'s name cannot be resolved. The key in
+            // /etc/wireguard, where wg-quick keeps it: on ubuntu2604-server
+            // `wg` could not open one in /run ("fopen: Permission denied").
+            m.sh(
+                "ip link add wg0 type wireguard && umask 077 && mkdir -p /etc/wireguard && \
+                 wg genkey > /etc/wireguard/polywan-test.key && \
+                 wg set wg0 private-key /etc/wireguard/polywan-test.key peer $(wg genkey | wg pubkey) allowed-ips 0.0.0.0/0,::/0 && \
+                 ip link set wg0 up",
+            )?;
+            let opened = m.wait_for(
+                "the window opened",
+                Duration::from_secs(15),
+                Duration::from_millis(500),
+                || {
+                    let (found, _) = guest_events(m, "bootstrap_window_changed", cursor)?;
+                    Ok(found.into_iter().find(|e| e["new"] == "open"))
+                },
+            )?;
+            let left = m.wait_for(
+                "the window's element",
+                Duration::from_secs(5),
+                Duration::from_millis(500),
+                || guest_window_left(m),
+            )?;
+            ensure!((100_000..=120_000).contains(&left), "a 2-minute window: {left} ms left");
+            let dns = guest_udp(m, 53)?;
+            let other = guest_udp(m, 54)?;
+            eprintln!(
+                "{}: {}; port 53 {:?}, port 54 {:?}",
+                m.name(),
+                opened["message"],
+                dns.counted,
+                other.counted
+            );
+            for f in spec.families() {
+                ensure!(
+                    dns.counted.iter().any(|(cf, _, n)| *cf == f && *n > 0),
+                    "port 53 through the window in {f}: {dns:?}"
+                );
+            }
+            ensure!(other.total() == 0, "only DNS's ports: {other:?}");
+            m.op::<_, ()>("fixture.dns", &names(&["during.polywan.test"]))?;
+            // Retried: a lookup is one datagram with a 2 s timeout.
+            let answered = m
+                .wait_for(
+                    "a fresh name through the window",
+                    Duration::from_secs(10),
+                    Duration::from_millis(500),
+                    || resolves(m, "during.polywan.test"),
+                )
+                .with_context(|| {
+                    m.sh(&format!(
+                        "cat /etc/resolv.conf; tail -20 {}",
+                        testbed::machine::case::DNS_LOG
+                    ))
+                    .unwrap_or_default()
+                })?;
+            ensure!(answered == probe, "a fresh name through the window: {answered}");
+            ensure!(
+                resolver_queries(m, "during.polywan.test")? > 0,
+                "the query reached the resolver"
+            );
+            let (_, cursor) = guest_events(m, "bootstrap_window_changed", 0)?;
+            let s = m.suspend(Duration::from_secs(150))?;
+            ensure!(s.slept_s >= 140.0, "slept {:.1} s", s.slept_s);
+            let closed = m.wait_for(
+                "the window closed at the resume",
+                Duration::from_secs(10),
+                Duration::from_millis(500),
+                || {
+                    let (found, _) = guest_events(m, "bootstrap_window_changed", cursor)?;
+                    Ok(found.into_iter().find(|e| e["new"] == "closed"))
+                },
+            )?;
+            ensure!(closed["reason"] == "expired", "closed at the bound: {closed}");
+            m.wait_for(
+                "the element removed",
+                Duration::from_secs(5),
+                Duration::from_millis(500),
+                || Ok(guest_window_left(m)?.is_none().then_some(())),
+            )?;
+            let after = guest_udp(m, 53)?;
+            m.op::<_, ()>("fixture.dns", &names(&["after.polywan.test"]))?;
+            let got = resolves(m, "after.polywan.test")?;
+            eprintln!(
+                "{}: slept {:.1} s; {}; port 53 {:?}; a fresh name {got:?}",
+                m.name(),
+                s.slept_s,
+                closed["message"],
+                after.counted
+            );
+            ensure!(after.total() == 0, "port 53 blocked after the window: {after:?}");
+            ensure!(got.is_none(), "no name resolved after the window: {got:?}");
+            ensure!(
+                resolver_queries(m, "after.polywan.test")? == 0,
+                "no query reached the resolver"
+            );
+            // The peer still has no endpoint: no new window within the
+            // allowance (a reconciliation and the interface's own events
+            // pass meanwhile; the next opening is due 10 minutes after the
+            // first, on the same clock).
+            m.sleep(Duration::from_secs(15));
+            let (found, _) = guest_events(m, "bootstrap_window_changed", cursor)?;
+            let reopened: Vec<_> = found.iter().filter(|e| e["new"] == "open").collect();
+            ensure!(reopened.is_empty(), "no window within the allowance: {reopened:?}");
+            ensure!(guest_window_left(m)?.is_none(), "no element within the allowance");
+            let st = guest_status(m)?;
+            let w = &st["kill_switch"]["bootstrap"][0];
+            ensure!(
+                w["overlay"] == "wg0" && w["state"] == "closed" && w["next_allowed"].is_string(),
+                "the status: closed, the next opening named: {w}"
+            );
+            Ok(())
+        },
+    );
+}
+
+/// The WireGuard overlays' firewall mark and table in the `vm` cases'
+/// profiles: outside PolyWAN's default field (0x00ff0000) and Tailscale's.
+const WG_MARK: u32 = 0xca6c;
+const WG_TABLE: u32 = 51820;
+
+/// A NetworkManager WireGuard profile for `ifc` with peer `peer`'s server
+/// given by `endpoint` (a name), as FR-ROUTE-7's remedy makes it
+/// derivable (mark, table, no automatic default route), written as a
+/// keyfile owned by root (the files PolyWAN reads, FR-KS-9) and loaded.
+fn nm_wireguard_profile(m: &Machine, ifc: &str, peer: &testbed::vpn::WgPeer, endpoint: &str) -> Result<()> {
+    let address = |f: Family| format!("{}/{}", plan::wg_router_addr(peer.n, f), plan::wg_tunnel(peer.n, f).len);
+    let profile = format!(
+        "[connection]\nid={ifc}\ntype=wireguard\ninterface-name={ifc}\nautoconnect=false\n\n\
+         [wireguard]\nprivate-key={key}\nfwmark={WG_MARK}\nip4-auto-default-route=0\nip6-auto-default-route=0\n\n\
+         [wireguard-peer.{server}]\nendpoint={endpoint}:{port}\nallowed-ips=0.0.0.0/0;::/0;\n\n\
+         [ipv4]\nmethod=manual\naddress1={a4}\nroute-table={WG_TABLE}\n\n\
+         [ipv6]\nmethod=manual\naddress1={a6}\nroute-table={WG_TABLE}\n",
+        key = peer.router.private,
+        server = peer.server.public,
+        port = plan::wg_port(peer.n),
+        a4 = address(Family::V4),
+        a6 = address(Family::V6),
+    );
+    let path = format!("/etc/NetworkManager/system-connections/{ifc}.nmconnection");
+    m.sh(&format!(
+        "umask 077 && cat > {path} <<'EOF'\n{profile}EOF\nchown root:root {path} && nmcli connection reload"
+    ))?;
+    Ok(())
+}
+
+/// Whether `ifc`'s every peer has an endpoint (`wg show`'s `(none)`
+/// otherwise; no peer at all is no endpoint either).
+fn wg_endpoints_set(m: &Machine, ifc: &str) -> Result<bool> {
+    let out = m.sh(&format!("wg show {ifc} endpoints 2>/dev/null || true"))?;
+    Ok(!out.trim().is_empty() && !out.contains("(none)"))
+}
+
+/// The internet's resolver ([`plan::dns_server`], `fixture.dns`) made the
+/// system's, as the target's own tools set a resolver: the lines' profiles
+/// where NetworkManager manages them (it writes `/etc/resolv.conf` or
+/// systemd-resolved itself, and would overwrite either at the next
+/// activation), the lines' servers in systemd-resolved where it runs
+/// otherwise, an immutable `/etc/resolv.conf` elsewhere; proven with
+/// `name` before the case uses it.
+fn use_internet_resolver(m: &Machine, c: &Capabilities, name: &str, address: std::net::IpAddr) -> Result<()> {
+    let server = plan::dns_server(Family::V4);
+    if c.lines == Manager::Nm {
+        // On the lines' own profiles, reapplied (no reactivation):
+        // NetworkManager writes them to resolv.conf, or to
+        // systemd-resolved, which then sends each line's queries through
+        // its device, as desktops resolve. (Its global DNS did not reach
+        // systemd-resolved on ubuntu2604-desktop, measured.)
+        m.sh(&format!(
+            "for d in wana wanb; do c=$(nmcli -g GENERAL.CONNECTION device show $d) && \
+             nmcli connection modify \"$c\" ipv4.dns {server} ipv4.ignore-auto-dns yes && nmcli device reapply $d || exit 1; done"
+        ))?;
+    } else if c.resolved {
+        m.sh(&format!(
+            "for l in wana wanb; do resolvectl dns $l {server} && resolvectl domain $l '~.'; done; resolvectl flush-caches"
+        ))?;
+    } else {
+        // Immutable: the lines' DHCP clients (dhcpcd, dhclient) rewrite it
+        // at their next change (measured on debian13-server: dhcpcd's file
+        // without servers within seconds), which an administrator pinning a
+        // resolver prevents likewise; the snapshot's rollback restores it.
+        m.sh(&format!(
+            "chattr -i /etc/resolv.conf 2>/dev/null; rm -f /etc/resolv.conf && \
+             printf 'nameserver {server}\\noptions timeout:2 attempts:1\\n' > /etc/resolv.conf && chattr +i /etc/resolv.conf"
+        ))?;
+    }
+    m.wait_for(
+        "the system resolver answers through the internet's",
+        Duration::from_secs(20),
+        Duration::from_secs(1),
+        || Ok(resolves(m, name)?.filter(|a| *a == address).map(|_| ())),
+    )
+}
+
+/// The address the system resolver gives `name` (libc, as a program sees
+/// it; `None` when the lookup fails).
+fn resolves(m: &Machine, name: &str) -> Result<Option<std::net::IpAddr>> {
+    let out = m.sh(&format!("getent ahostsv4 {name} || true"))?;
+    Ok(out.split_whitespace().next().and_then(|a| a.parse().ok()))
+}
+
+/// The queries for `name` the internet's resolver logged.
+fn resolver_queries(m: &Machine, name: &str) -> Result<usize> {
+    Ok(m.sh(&format!("cat {}", testbed::machine::case::DNS_LOG))?
+        .lines()
+        .filter(|l| l.contains("query[") && l.contains(name))
+        .count())
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as70_a_networkmanager_wireguard_profile_resolves_through_the_window() {
+    // AS-70's NetworkManager cases (FR-KS-10, FR-KS-9's profile reading),
+    // the release build with the kill switch on: two NetworkManager
+    // WireGuard profiles (the derivable settings FR-ROUTE-7's remedy
+    // gives), their server given by name, each an overlay with
+    // `bootstrap_dns = true`, the internet's resolver the lines' DNS server
+    // in their profiles (through systemd-resolved where it runs). The resolver
+    // first refuses the server's name (a temporary failure, as while
+    // nothing can be resolved), in both start orders: NetworkManager
+    // activating wg0 with PolyWAN running, and wg1 activated with PolyWAN
+    // stopped, PolyWAN started after. Each time the profile's device waits
+    // without an endpoint and the window opens (at the interface's
+    // appearance, at startup); a fresh name resolves through the window
+    // and the query reaches the resolver; the name is then served, and
+    // NetworkManager's own retry, within the window, sets the endpoint: the
+    // window closes (`complete`), the tunnel's handshake follows under the
+    // kill switch, and a fresh name no longer reaches the resolver (the
+    // tunnel down: nothing else would carry it). Each order uses its own
+    // overlay, so its own allowance. The time from the name being served to
+    // the endpoint is printed (NetworkManager's retry interval, which the
+    // window's 2 minutes must cover).
+    each_where(
+        "as70_a_networkmanager_wireguard_profile_resolves_through_the_window",
+        |c| c.lines == Manager::Nm,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            let probe = plan::server(Family::V4, 1);
+            // `server`: the tunnel's server name, served.
+            let names = |extra: &[&str], server: Option<&str>| {
+                let mut v: Vec<(String, std::net::IpAddr)> = extra.iter().map(|n| ((*n).to_owned(), probe)).collect();
+                if let Some(n) = server {
+                    v.push((n.to_owned(), plan::wg_endpoint(1, Family::V4)));
+                }
+                testbed::machine::case::DnsNames { names: v }
+            };
+            m.op::<_, ()>("fixture.dns", &names(&["probe.polywan.test"], None))?;
+            use_internet_resolver(m, c, "probe.polywan.test", probe)?;
+            let peer: testbed::vpn::WgPeer = m.op("fixture.wg_peer", &())?;
+            let config = polywan_config_routing(&[Uplink::A, Uplink::B], spec.host, "overlay_kill_switch = true")
+                + "\n[[overlay]]\ninterface = \"wg0\"\nbootstrap_dns = true\n\n[[overlay]]\ninterface = \"wg1\"\nbootstrap_dns = true\n";
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            for (ifc, polywan_first) in [("wg0", true), ("wg1", false)] {
+                let order = if polywan_first {
+                    "PolyWAN first"
+                } else {
+                    "NetworkManager first"
+                };
+                // Each phase its own server name: the first one's answer
+                // may be cached by the resolver.
+                let server = format!("{ifc}.polywan.test");
+                m.op::<_, ()>("fixture.dns", &names(&[], None))?;
+                nm_wireguard_profile(m, ifc, &peer, &server)?;
+                let (_, mut cursor) = guest_events(m, "bootstrap_window_changed", 0)?;
+                if polywan_first {
+                    m.sh(&format!("nmcli connection up {ifc}"))?;
+                } else {
+                    m.sh(&format!("systemctl stop {}", testbed::installed::UNIT))?;
+                    m.sh(&format!("nmcli connection up {ifc}"))?;
+                    m.wait_for(
+                        "the profile's device, without an endpoint",
+                        Duration::from_secs(15),
+                        Duration::from_millis(500),
+                        || {
+                            let present =
+                                m.sh(&format!("ip link show dev {ifc} >/dev/null 2>&1 && echo yes || true"))?;
+                            Ok((present.trim() == "yes" && !wg_endpoints_set(m, ifc)?).then_some(()))
+                        },
+                    )?;
+                    m.sh(&format!("systemctl start {}", testbed::installed::UNIT))?;
+                    // A new daemon numbers its events from the start.
+                    cursor = 0;
+                }
+                let opened = m.wait_for(
+                    &format!("{order}: {ifc}'s window opened"),
+                    Duration::from_secs(30),
+                    Duration::from_millis(500),
+                    || {
+                        let (found, _) = guest_events(m, "bootstrap_window_changed", cursor)?;
+                        Ok(found
+                            .into_iter()
+                            .find(|e| e["new"] == "open" && e["message"].as_str().unwrap_or_default().contains(ifc)))
+                    },
+                )?;
+                ensure!(!wg_endpoints_set(m, ifc)?, "{order}: {ifc} still without an endpoint");
+                // What routes the router's DNS while the window is open:
+                // the overlay's table (NetworkManager's peer routes, if it
+                // installs them before resolving) and the lookup itself.
+                let routing = m.sh(&format!(
+                    "echo '# table {WG_TABLE}:'; ip -4 route show table {WG_TABLE}; echo '# route get:'; ip route get {}; \
+                     echo '# wg:'; wg show {ifc} | grep -v 'private key'",
+                    plan::dns_server(Family::V4)
+                ))?;
+                eprintln!("{}: {order}: while the window is open:\n{routing}", m.name());
+                // A fresh name resolves through the window.
+                let during = format!("during-{ifc}.polywan.test");
+                m.op::<_, ()>("fixture.dns", &names(&[during.as_str()], None))?;
+                let answered = m.wait_for(
+                    &format!("{order}: a fresh name through the window"),
+                    Duration::from_secs(15),
+                    Duration::from_secs(1),
+                    || resolves(m, &during),
+                )?;
+                ensure!(answered == probe, "{during}: {answered}");
+                ensure!(
+                    resolver_queries(m, &during)? > 0,
+                    "{order}: the query reached the resolver"
+                );
+                // The server's name served: NetworkManager's retry.
+                let served = Instant::now();
+                m.op::<_, ()>("fixture.dns", &names(&[], Some(server.as_str())))?;
+                let closed = m.wait_for(
+                    &format!("{order}: {ifc}'s window closed by its endpoint"),
+                    Duration::from_secs(120),
+                    Duration::from_secs(1),
+                    || {
+                        let (found, _) = guest_events(m, "bootstrap_window_changed", cursor)?;
+                        Ok(found
+                            .into_iter()
+                            .find(|e| e["new"] == "closed" && e["message"].as_str().unwrap_or_default().contains(ifc)))
+                    },
+                )?;
+                let retried = served.elapsed();
+                ensure!(
+                    closed["reason"] == "complete",
+                    "{order}: closed by the endpoint: {closed}"
+                );
+                ensure!(wg_endpoints_set(m, ifc)?, "{order}: {ifc}'s endpoint set");
+                // Traffic through the tunnel, so that it handshakes (the
+                // profile has no keepalive).
+                m.sh(&format!(
+                    "ping -c 3 -i 0.5 -W 1 -I {ifc} {} >/dev/null 2>&1 || true",
+                    plan::wg_server_addr(1, Family::V4)
+                ))?;
+                m.wait_for(
+                    &format!("{order}: {ifc}'s handshake under the kill switch"),
+                    Duration::from_secs(20),
+                    Duration::from_secs(1),
+                    || {
+                        let out = m.sh(&format!("wg show {ifc} latest-handshakes"))?;
+                        Ok(out
+                            .split_whitespace()
+                            .nth(1)
+                            .and_then(|t| t.parse::<u64>().ok())
+                            .filter(|t| *t > 0)
+                            .map(|_| ()))
+                    },
+                )?;
+                m.sh(&format!("nmcli connection down {ifc}"))?;
+                // The window closed and the tunnel down: a fresh name
+                // reaches no resolver.
+                let after = format!("after-{ifc}.polywan.test");
+                m.op::<_, ()>("fixture.dns", &names(&[after.as_str()], None))?;
+                let got = resolves(m, &after)?;
+                eprintln!(
+                    "{}: {order}: {}; NetworkManager set the endpoint {:.1} s after the name was served; {}; after: {got:?}",
+                    m.name(),
+                    opened["message"],
+                    retried.as_secs_f64(),
+                    closed["message"]
+                );
+                ensure!(got.is_none(), "{order}: {after} resolved after the window: {got:?}");
+                ensure!(
+                    resolver_queries(m, &after)? == 0,
+                    "{order}: {after}'s query reached the resolver"
+                );
+            }
+            Ok(())
+        },
+    );
+}
+
+/// The router's own connections (`count` a family, unbound) to the
+/// internet's test server 2, as the server saw them.
+fn router_connections(m: &Machine, families: &[Family], count: usize) -> Result<Vec<ConnResult>> {
+    let dsts: Vec<String> = families
+        .iter()
+        .map(|&f| std::net::SocketAddr::new(plan::server(f, 2), plan::TCP_PORT).to_string())
+        .collect();
+    let out = m.sh(&format!(
+        "{GUEST_BIN} agent connect --count {} --timeout-ms 3000 {}",
+        count * families.len(),
+        dsts.join(" ")
+    ))?;
+    serde_json::from_str(out.trim()).with_context(|| format!("the connections' results: {out}"))
+}
+
+/// The device and gateway of `table`'s default route of family `f`
+/// (`main`'s own choice when `table` is `None`, by `ip route get` to test
+/// server 2).
+fn chosen_route(m: &Machine, f: Family, table: Option<u32>) -> Result<Option<(String, Option<String>)>> {
+    let flag = if f == Family::V6 { "-6" } else { "-4" };
+    let v: serde_json::Value = match table {
+        None => serde_json::from_str(&m.sh(&format!("ip -j {flag} route get {}", plan::server(f, 2)))?)?,
+        Some(t) => serde_json::from_str(&m.sh(&format!("ip -j {flag} route show table {t} default"))?)?,
+    };
+    Ok(v.as_array()
+        .and_then(|a| a.first())
+        .and_then(|r| Some((r["dev"].as_str()?.to_owned(), r["gateway"].as_str().map(str::to_owned)))))
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as65_ipv6_through_a_ppp_based_vpn() {
+    // AS-65's PPP-based VPN cell (FR-ROUTE-9; spike S11 left IPv6 over PPP
+    // unvalidated: its router had no tunnel address and borrowed an
+    // uplink's), the release build: a PPP-over-TCP VPN, the distribution's
+    // pppd at both ends (the server on the internet node, `fixture.ppp_vpn`;
+    // the router's with `pty "socat …"`), its transport pinned to A by a
+    // host route to the server as VPN clients add, IPCP's tunnel address and
+    // a global IPv6 address on the router's side, the defaults pppd's own
+    // (`defaultroute` at metric 50, `defaultroute6`), or, where pppd added
+    // none beside the uplinks' defaults, one at metric 50 (NetworkManager's
+    // shape). First without PolyWAN (stopped, cleaned up): the main table's
+    // own choice per family (`ip route get`: device and gateway) and the
+    // router's connections through it. Then with PolyWAN: table 1097's
+    // default equals that choice exactly for the families whose choice is
+    // the tunnel, none for the others; the router's new connections of those
+    // families reach the server from the tunnel's addresses, the others
+    // through the uplinks; on a router, the LAN client's too with the
+    // administrator's masquerade on the tunnel (the server routes no LAN
+    // prefix); the transport's segments (payload and keepalives) arrive at
+    // provider A, none at B. The main table's tunnel defaults deleted with
+    // the VPN up: the copy withdrawn within 1 s (timed in the guest), new
+    // connections through the uplinks; pppd ended: nothing comes back.
+    each_where(
+        "as65_ipv6_through_a_ppp_based_vpn",
+        |c| fixture_spec(c).ipv6,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            let families = spec.families();
+            let unit = testbed::installed::UNIT;
+            m.sh(&format!("systemctl stop {unit} && polywan cleanup"))?;
+            // The fixture's IPv6 leak sink (a default at metric 1 through a
+            // dummy device, counting what escapes PolyWAN) would be the main
+            // table's own choice: out of the way for the case.
+            m.sh("ip -6 route del default dev tbxleak6 metric 1 2>/dev/null || true")?;
+            let server = plan::ppp_vpn_endpoint(Family::V4);
+            let gw = m
+                .sh("ip -4 route show default dev wana | awk '{print $3; exit}'")?
+                .trim()
+                .to_owned();
+            ensure!(!gw.is_empty(), "A's IPv4 gateway");
+            m.sh(&format!("ip route replace {server}/32 via {gw} dev wana"))?;
+            m.op::<_, ()>("fixture.ppp_vpn", &())?;
+            m.sh(&format!(
+                "systemd-run --unit=polywan-testbed-vpn --collect --quiet pppd pty 'socat - TCP:{server}:{port}' \
+                 nodetach noauth local nocrtscts ifname pppvpn ipparam polywan-vpn defaultroute defaultroute-metric 50 \
+                 +ipv6 ipv6 ::2,::1 defaultroute6 noccp novj nodeflate nobsdcomp lcp-echo-interval 1 lcp-echo-failure 5",
+                port = plan::PPP_VPN_PORT
+            ))?;
+            let tunnel4 = plan::ppp_vpn_addr(Family::V4, 2);
+            m.wait_for(
+                "the VPN's link: IPCP's address and IPv6CP's link-local address",
+                Duration::from_secs(30),
+                Duration::from_millis(500),
+                || {
+                    let a = m.sh("ip -o addr show dev pppvpn 2>/dev/null || true")?;
+                    Ok((a.contains(&format!("inet {tunnel4}")) && a.contains("inet6 fe80::2")).then_some(()))
+                },
+            )
+            .with_context(|| {
+                m.sh("journalctl -b -q --no-pager -o cat -u polywan-testbed-vpn | tail -20")
+                    .unwrap_or_default()
+            })?;
+            m.sh(&format!(
+                "ip -6 addr add {}/128 dev pppvpn nodad",
+                plan::ppp_vpn_addr(Family::V6, 2)
+            ))?;
+            let mut fallback = Vec::new();
+            for f in &families {
+                let flag = if *f == Family::V6 { "-6" } else { "-4" };
+                if m.sh(&format!("ip {flag} route show default dev pppvpn"))?
+                    .trim()
+                    .is_empty()
+                {
+                    m.sh(&format!("ip {flag} route add default dev pppvpn metric 50"))?;
+                    fallback.push(*f);
+                }
+            }
+            let defaults = m.sh("ip -4 route show default; ip -6 route show default")?;
+            eprintln!(
+                "{}: pppd's own defaults, {}; the defaults:\n{defaults}",
+                m.name(),
+                if fallback.is_empty() {
+                    "both families".to_owned()
+                } else {
+                    format!("none for {fallback:?} (added at metric 50)")
+                }
+            );
+            // Without PolyWAN: the main table's own choice.
+            let mut tunnel_families = Vec::new();
+            let mut choice = Vec::new();
+            for &f in &families {
+                let route = chosen_route(m, f, None)?;
+                eprintln!("{}: {f}: the main table chooses {route:?}", m.name());
+                if route.as_ref().is_some_and(|(dev, _)| dev == "pppvpn") {
+                    tunnel_families.push(f);
+                }
+                choice.push((f, route));
+            }
+            ensure!(
+                tunnel_families.contains(&Family::V6),
+                "the case needs the tunnel's IPv6 default chosen by the main table: {defaults}"
+            );
+            let through = |r: &[ConnResult], per: usize| -> Result<()> {
+                for &f in &families {
+                    let n = r.iter().filter(|c| Family::of(c.dst.ip()) == f).count();
+                    ensure!(n == per, "{n} {f} connections, {per} wanted: {}", connections_text(r));
+                }
+                for c in r {
+                    let f = Family::of(c.dst.ip());
+                    let tunnel = tunnel_families.contains(&f);
+                    let via_tunnel = c.observed.map(|o| o.ip()) == Some(plan::ppp_vpn_addr(f, 2));
+                    ensure!(
+                        c.outcome == Outcome::Ok && via_tunnel == tunnel && (tunnel || c.uplink().is_some()),
+                        "{} (the tunnel for {tunnel_families:?}): {}",
+                        c.dst,
+                        connections_text(r)
+                    );
+                }
+                Ok(())
+            };
+            let baseline = router_connections(m, &families, 4)?;
+            through(&baseline, 4).context("without PolyWAN")?;
+
+            // With PolyWAN.
+            m.sh(&format!("systemctl start {unit}"))?;
+            balancing(m, &["wana", "wanb"], "started beside the VPN")?;
+            m.wait_for(
+                "table 1097's defaults as the main table's choice",
+                Duration::from_secs(15),
+                Duration::from_millis(500),
+                || {
+                    for (f, route) in &choice {
+                        let copied = chosen_route(m, *f, Some(1097))?;
+                        let want = route.clone().filter(|_| tunnel_families.contains(f));
+                        if copied != want {
+                            return Ok(None);
+                        }
+                    }
+                    Ok(Some(()))
+                },
+            )
+            .with_context(|| {
+                m.sh("ip -4 route show table 1097; ip -6 route show table 1097")
+                    .unwrap_or_default()
+            })?;
+            let with = router_connections(m, &families, 8)?;
+            eprintln!("{}: with PolyWAN: {}", m.name(), connections_text(&with));
+            through(&with, 8).context("with PolyWAN")?;
+            if !spec.host {
+                m.sh("nft add table inet pwtvpnnat && \
+                     nft add chain inet pwtvpnnat post '{ type nat hook postrouting priority 100; }' && \
+                     nft add rule inet pwtvpnnat post oifname pppvpn masquerade")?;
+                let lan: Vec<(Family, Vec<ConnResult>)> = m.op("vm.traffic", &Traffic { count: 4 })?;
+                m.sh("nft delete table inet pwtvpnnat")?;
+                let flat: Vec<ConnResult> = lan.into_iter().flat_map(|(_, r)| r).collect();
+                eprintln!(
+                    "{}: the LAN client, masqueraded on the tunnel: {}",
+                    m.name(),
+                    connections_text(&flat)
+                );
+                through(&flat, 4).context("the LAN client")?;
+            }
+            let transport: Vec<(Uplink, usize)> = m.op(
+                "vm.provider_tcp",
+                &testbed::machine::case::ProviderTcpInput {
+                    dst: std::net::SocketAddr::new(server, plan::PPP_VPN_PORT),
+                    millis: 3000,
+                },
+            )?;
+            // The transport's placement: its TCP connection's segments (its
+            // keepalives during this idle interval) at A alone; the payload's
+            // passage through the tunnel is the servers' view above.
+            eprintln!("{}: the transport's segments at the providers: {transport:?}", m.name());
+            ensure!(
+                transport.iter().any(|(u, n)| *u == Uplink::A && *n > 0)
+                    && transport.iter().all(|(u, n)| *u == Uplink::A || *n == 0),
+                "the transport on A alone: {transport:?}"
+            );
+
+            // The main table's tunnel defaults deleted, the VPN up: the copy
+            // withdrawn within 1 s, timed in the guest.
+            let flags: Vec<&str> = tunnel_families
+                .iter()
+                .map(|f| if *f == Family::V6 { "-6" } else { "-4" })
+                .collect();
+            let dels: Vec<String> = flags
+                .iter()
+                .map(|f| format!("ip {f} route del default dev pppvpn"))
+                .collect();
+            let copies: Vec<String> = flags.iter().map(|f| format!("present {f}")).collect();
+            // A failed deletion or listing fails the command (no time).
+            let withdrawn = m.sh(&format!(
+                "present() {{ o=$(ip $1 route show table 1097 default) || exit 3; [ -n \"$o\" ]; }}; \
+                 t0=$(date +%s%N); {} || exit 2; while {}; do sleep 0.01; [ $(( ($(date +%s%N) - t0) / 1000000 )) -gt 5000 ] && break; done; \
+                 t=$(( ($(date +%s%N) - t0) / 1000000 )); ip link show dev pppvpn up | grep -q pppvpn || exit 4; echo $t",
+                dels.join(" && "),
+                copies.join(" || ")
+            ))?;
+            let ms: u64 = withdrawn
+                .trim()
+                .parse()
+                .with_context(|| format!("the withdrawal's time: {withdrawn}"))?;
+            eprintln!(
+                "{}: the copy withdrawn {ms} ms after the main table's defaults were deleted",
+                m.name()
+            );
+            ensure!(ms <= 1000, "deletion withdraws the copy within 1 s: {ms} ms");
+            let after = router_connections(m, &families, 4)?;
+            ensure!(
+                after.len() == 4 * families.len()
+                    && after.iter().all(|c| c.outcome == Outcome::Ok && c.uplink().is_some()),
+                "the uplinks again: {}",
+                connections_text(&after)
+            );
+            // pppd ended: nothing comes back.
+            m.sh("systemctl stop polywan-testbed-vpn")?;
+            m.sleep(Duration::from_secs(2));
+            for &f in &families {
+                ensure!(
+                    chosen_route(m, f, Some(1097))?.is_none(),
+                    "no copy for {f} after pppd's end"
+                );
+            }
+            m.sh(&format!("ip route del {server}/32"))?;
+            m.sh("ip -6 route add default dev tbxleak6 metric 1 2>/dev/null || true")?;
+            Ok(())
+        },
+    );
+}
+
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn as79_permanent_mac_uplink_follows_a_rename() {
@@ -5556,6 +6257,99 @@ fn sleeping_service(extra: &str) -> String {
     format!("[Service]\nExecStart=/bin/sleep infinity\n{extra}")
 }
 
+/// A oneshot service whose main process opens `count` unbound TCP
+/// connections to the destinations listed in `/run/<unit>.dsts`, writing
+/// their results (JSON) to `/run/<unit>.json` ([`service_connections`]).
+fn connecting_service(count: usize) -> String {
+    format!(
+        "[Service]\nType=oneshot\nExecStart=/bin/sh -c 'exec {GUEST_BIN} agent connect --count {count} --timeout-ms 3000 $(cat /run/%n.dsts)'\n\
+         StandardOutput=file:/run/%n.json\n"
+    )
+}
+
+/// Starts the oneshot `unit` ([`connecting_service`]) towards `dsts` and
+/// reads its connections' results.
+fn service_connections(m: &Machine, unit: &str, dsts: &[std::net::SocketAddr]) -> Result<Vec<ConnResult>> {
+    let list: Vec<String> = dsts.iter().map(ToString::to_string).collect();
+    m.sh(&format!(
+        "echo '{}' > /run/{unit}.dsts; rm -f /run/{unit}.json; systemctl start {unit}",
+        list.join(" ")
+    ))?;
+    let out = m.sh(&format!("cat /run/{unit}.json"))?;
+    serde_json::from_str(out.trim()).with_context(|| format!("{unit}'s results: {out}"))
+}
+
+/// The router's ordinary connections (root's, in no group), `count` to
+/// each of `dsts`.
+fn ordinary_connections(m: &Machine, dsts: &[std::net::SocketAddr], count: usize) -> Result<Vec<ConnResult>> {
+    let list: Vec<String> = dsts.iter().map(ToString::to_string).collect();
+    let out = m.sh(&format!(
+        "{GUEST_BIN} agent connect --count {} --timeout-ms 3000 {}",
+        count * dsts.len(),
+        list.join(" ")
+    ))?;
+    serde_json::from_str(out.trim()).with_context(|| format!("the connections' results: {out}"))
+}
+
+/// For each family, a test server that the router's ordinary traffic
+/// reaches through A: the multipath hash is on addresses (FR-SYS-4), so
+/// balancing makes one choice per destination, which the control
+/// connections show; a group's connections through B to that destination
+/// are then its selection's doing.
+fn ordinary_through_a(m: &Machine, families: &[Family]) -> Result<Vec<std::net::SocketAddr>> {
+    families
+        .iter()
+        .map(|&f| {
+            for n in 1..=16 {
+                let dst = std::net::SocketAddr::new(plan::server(f, n), plan::TCP_PORT);
+                let r = ordinary_connections(m, &[dst], 2)?;
+                if r.iter()
+                    .all(|c| c.outcome == Outcome::Ok && c.uplink() == Some(Uplink::A))
+                {
+                    return Ok(dst);
+                }
+            }
+            bail!("no test server that ordinary {f} traffic reaches through A")
+        })
+        .collect()
+}
+
+/// A group's connections `routed` to `dsts` all through B, the ordinary
+/// ones to the same destinations still through A afterwards.
+fn group_through_b(
+    m: &Machine,
+    what: &str,
+    routed: &[ConnResult],
+    dsts: &[std::net::SocketAddr],
+    per: usize,
+) -> Result<()> {
+    ensure!(
+        routed.len() == per * dsts.len()
+            && routed
+                .iter()
+                .all(|r| r.outcome == Outcome::Ok && r.uplink() == Some(Uplink::B)),
+        "{what}'s connections through B: {}",
+        connections_text(routed)
+    );
+    let control = ordinary_connections(m, dsts, 2)?;
+    ensure!(
+        control
+            .iter()
+            .all(|c| c.outcome == Outcome::Ok && c.uplink() == Some(Uplink::A)),
+        "the ordinary connections to the same destinations still through A: {}",
+        connections_text(&control)
+    );
+    Ok(())
+}
+
+/// Connections' outcomes and the uplinks the server saw, for messages.
+fn connections_text(r: &[ConnResult]) -> String {
+    r.iter()
+        .map(|c| format!("{} {:?} via {:?}", c.dst, c.outcome, c.uplink()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A local policy sending `unit`'s sockets through uplink `b`; `"block"`
 /// is terminal (`--fail-closed`), `"balance"` falls through.
 fn unit_policy(name: &str, unit: &str, fallback: &str) -> String {
@@ -5684,7 +6478,10 @@ fn as89_registered_services_under_the_packaged_unit() {
     // adding the `-` flag and one dropping `+` stay mismatched (status
     // degraded, `handshake_mismatch`); registered services, a `User=` one
     // and one started by its alias included, are attached by their
-    // handshake before their main process (not in place); a reload that
+    // handshake before their main process (not in place); a registered
+    // service's own connections, unbound, leave through its selection
+    // (AS-61 under the packaged unit: seen by the server from B, to a
+    // destination that ordinary traffic reaches through A); a reload that
     // registers a service, changes a class and deregisters one asks for a
     // manager reload and is confirmed (its drop-ins follow); an unrelated
     // manager reload after a rejected edit removes every drop-in (missing,
@@ -5730,6 +6527,7 @@ fn as89_registered_services_under_the_packaged_unit() {
                     ("pwt-mi.service", sleeping_service("")),
                     ("pwt-np.service", sleeping_service("")),
                     ("pwt-new.service", sleeping_service("")),
+                    ("pwt-route.service", connecting_service(4 * spec.families().len())),
                     (
                         "pwt-sh.service.d/polywan-attach.conf",
                         "[Service]\nEnvironment=SHADOWED=1\n".to_owned(),
@@ -5754,7 +6552,8 @@ fn as89_registered_services_under_the_packaged_unit() {
                     + &unit_policy("loop", "pwt-loop.service", "block")
                     + &unit_policy("rs", "pwt-rs.service", "balance")
                     + &unit_policy("mi", "pwt-mi.service", "balance")
-                    + &unit_policy("np", "pwt-np.service", "balance");
+                    + &unit_policy("np", "pwt-np.service", "balance")
+                    + &unit_policy("route", "pwt-route.service", "balance");
                 if sh {
                     p += &unit_policy("sh", "pwt-sh.service", "balance");
                 }
@@ -5782,6 +6581,7 @@ fn as89_registered_services_under_the_packaged_unit() {
                 ("pwt-rs.service", "missing"),
                 ("pwt-mi.service", "ignored"),
                 ("pwt-np.service", "wrong_arguments"),
+                ("pwt-route.service", "effective"),
             ];
             let s = wait_status(m, "the handshakes read", Duration::from_secs(30), |s| {
                 want.iter().all(|(u, h)| service_entry(s, u)["handshake"] == *h)
@@ -5836,6 +6636,12 @@ fn as89_registered_services_under_the_packaged_unit() {
                     && al["unit"] == "pwt-real.service",
                 "the alias's group: {al}"
             );
+            // A registered service's connections through its selection, to
+            // destinations that ordinary traffic reaches through A.
+            let dsts = ordinary_through_a(m, &spec.families())?;
+            let routed = service_connections(m, "pwt-route.service", &dsts)?;
+            eprintln!("{}: pwt-route: {}", m.name(), connections_text(&routed));
+            group_through_b(m, "pwt-route", &routed, &dsts, 4)?;
             // The alias is an info finding of check-config and the log.
             let out = m.ssh("polywan check-config --json")?;
             let check: serde_json::Value = serde_json::from_slice(&out.stdout)
@@ -6550,7 +7356,8 @@ fn as90_launches_in_a_desktop_session() {
     // test user alice (lingering, her user manager and session bus as the
     // desktop provides them, a member of `api.group`) launches through her
     // own manager. The first socket of PROGRAM, of its child and of a
-    // double-forked daemon carry the group's mark; a socket inherited from
+    // double-forked daemon carry the group's mark, and a launched program's
+    // connections leave through the group's selection; a socket inherited from
     // the launcher's parent does not, a new one does; a process started
     // through `systemd-run --user --scope` inside the launch escapes
     // (documented); a single-instance program already running outside the
@@ -6616,6 +7423,24 @@ fn as90_launches_in_a_desktop_session() {
                 "{}: marks: first {first}, child {child}, daemon {daemon}, inherited/new {inherited}, escaped {escaped}",
                 m.name()
             );
+            // AS-61 under the packaged unit: a launched program's own
+            // connections, unbound, leave through the group's selection, to
+            // destinations that ordinary traffic reaches through A.
+            let dsts = ordinary_through_a(m, &spec.families())?;
+            let list: Vec<String> = dsts.iter().map(ToString::to_string).collect();
+            let out = as_user_ok(
+                m,
+                "alice",
+                &format!(
+                    "polywan launch work -- {GUEST_BIN} agent connect --count {} --timeout-ms 3000 {}",
+                    4 * dsts.len(),
+                    list.join(" ")
+                ),
+            )?;
+            let routed: Vec<ConnResult> =
+                serde_json::from_str(&out).with_context(|| format!("the launch's results: {out}"))?;
+            eprintln!("{}: launched connections: {}", m.name(), connections_text(&routed));
+            group_through_b(m, "the launched program", &routed, &dsts, 4)?;
 
             // The ended launches' scopes are gone: their pins removed.
             let prefix = format!("g{n:02}-");

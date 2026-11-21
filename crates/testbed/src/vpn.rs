@@ -28,7 +28,7 @@ use crate::topology::{Topology, iface_exists, write_new};
 const ENDPOINT_DEV: &str = "vpnep";
 
 /// A WireGuard key pair in the text form `wg` reads and prints.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct WgKeys {
     pub private: String,
     pub public: String,
@@ -77,6 +77,29 @@ impl Topology {
         self.add_endpoints(addrs)
     }
 
+    /// [`Topology::add_endpoints_pub`] for those of `addrs` the device does
+    /// not hold yet (the `vm` level's helpers, which a retry may start
+    /// again after a partial setup).
+    pub(crate) fn ensure_endpoints(&self, addrs: [IpAddr; 2]) -> Result<()> {
+        let inet = self.inet();
+        if !iface_exists(&inet, ENDPOINT_DEV)? {
+            return self.add_endpoints(addrs);
+        }
+        let held = inet.ip(&format!("-o addr show dev {ENDPOINT_DEV}"))?;
+        for a in addrs {
+            let have = held
+                .split_whitespace()
+                .any(|w| w.split('/').next() == Some(a.to_string().as_str()));
+            if !have {
+                match a {
+                    IpAddr::V4(_) => inet.ip(&format!("addr add {a}/32 dev {ENDPOINT_DEV}"))?,
+                    IpAddr::V6(_) => inet.ip(&format!("addr add {a}/128 dev {ENDPOINT_DEV} nodad"))?,
+                };
+            }
+        }
+        Ok(())
+    }
+
     /// Adds `addrs` to the internet node's endpoint device, creating it first.
     fn add_endpoints(&self, addrs: [IpAddr; 2]) -> Result<()> {
         let inet = self.inet();
@@ -121,7 +144,7 @@ impl Topology {
 }
 
 /// A WireGuard server on the internet node with one peer, the router.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct WgPeer {
     /// Instance index, 1 to 16 (see [`crate::plan::wg_endpoint`]).
     pub n: u8,

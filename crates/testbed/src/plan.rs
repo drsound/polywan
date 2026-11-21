@@ -437,6 +437,27 @@ pub fn ovpn_server_addr(n: u8, f: Family) -> IpAddr {
     host_in(ovpn_tunnel(n, f), 1)
 }
 
+/// Address of the PPP-over-TCP VPN server (the `vm` level's PPP-based VPN,
+/// AS-65), on the internet node; its TCP port.
+pub fn ppp_vpn_endpoint(f: Family) -> IpAddr {
+    match f {
+        Family::V4 => v4(200, 65),
+        Family::V6 => v6(0xff01, 0, 0x65),
+    }
+}
+pub const PPP_VPN_PORT: u16 = 6565;
+
+/// The PPP-based VPN's tunnel addresses: `host` 1 the server's, 2 the
+/// router's (IPv4 negotiated by IPCP; IPv6 a global address the router's
+/// side adds, as VPN clients assign what their server pushes, the link
+/// itself having only IPv6CP's link-local addresses).
+pub fn ppp_vpn_addr(f: Family, host: u8) -> IpAddr {
+    match f {
+        Family::V4 => v4(165, host),
+        Family::V6 => v6(0xfff5, 0, u16::from(host)),
+    }
+}
+
 /// The address `host` of a prefix whose host part is zero.
 pub fn host_in(prefix: Prefix, host: u8) -> IpAddr {
     match prefix.addr {

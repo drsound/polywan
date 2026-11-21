@@ -263,7 +263,18 @@ pub fn gate(op: &str) -> Result<()> {
 /// starts after a boot).
 fn uses_fixture(op: &str) -> bool {
     ["lines.", "installed.", "wifi."].iter().any(|p| op.starts_with(p))
-        || matches!(op, "vm.traffic" | "vm.egress" | "caps.pppoe" | "fixture.pppoe_reset")
+        || matches!(
+            op,
+            "vm.traffic"
+                | "vm.egress"
+                | "vm.udp_egress"
+                | "vm.provider_tcp"
+                | "caps.pppoe"
+                | "fixture.pppoe_reset"
+                | "fixture.dns"
+                | "fixture.wg_peer"
+                | "fixture.ppp_vpn"
+        )
 }
 
 /// Fails unless the fixture is ready and its unit (the supervisor) active.

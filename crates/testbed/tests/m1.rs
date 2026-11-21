@@ -1250,9 +1250,16 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
         Duration::from_secs(12),
         || Ok(polywan_rules(&t, fam)? == rules),
     )?;
-    f.wait_log(&t, "ownership conflict cleared", 1, Duration::from_secs(25))
-        // Seen once under the gate's kind of load (2026-11-08): the
-        // conflict's trial, repairs and reconciliations since the conflict.
+    // Cleared after two clean full reconciliations (FR-COEX-4). A round
+    // counts the removals made while it lasts, and one still running at the
+    // next start continues (no new round): under load, with its inspection
+    // repeated, the round under way at the conflict ended only after the
+    // next start, unclean, so the two clean ones ended about 30 s after the
+    // conflict (min, the gate at 69b6dfe: unclean at 31.8, clean at 40.7 and
+    // about 50.7, the conflict at 20.5).
+    f.wait_log(&t, "ownership conflict cleared", 1, Duration::from_secs(40))
+        // The conflict's trial, repairs and reconciliations since the
+        // conflict, for a failure.
         .with_context(|| {
             let log = f.log();
             let from = log.find("immediate repairs stop").unwrap_or(0);
@@ -4326,8 +4333,8 @@ fn as63_case(case: As63, kill_switch: bool) -> Result<()> {
     Ok(())
 }
 
-/// AS-67 (namespace part; the wrong-MAC and duplicate-address cases need
-/// two uplinks on one subnet, at the `vm` level): the ARP pair follows
+/// AS-67 (the settings; the wrong-MAC and duplicate-address replies are
+/// [`as67_paired_interfaces_answer_only_for_their_own_addresses`]'s): the ARP pair follows
 /// `arp_interfaces`, a reload between its values sets the new scope before
 /// it gives back the old one, turning `manage_sysctls` off gives every
 /// setting back, `cleanup` restores only values still PolyWAN's and brings
@@ -4408,6 +4415,166 @@ fn as67_system_settings_follow_the_configuration() -> Result<()> {
     assert!(out.status.success(), "{}", polywan::output_text(&out));
     assert_eq!(get("net.ipv4.conf.all.arp_ignore")?, "2", "the stricter value restored");
     assert_eq!(get("net.ipv4.ip_forward")?, "1", "forwarding left on");
+    Ok(())
+}
+
+/// AS-67's ARP cases (FR-SYS-1): two uplinks, `u1` and `u2`, and an
+/// interface that is not one, `n1`, on one subnet (three ports of the
+/// router on a bridge in a namespace of their own, the segment), and a
+/// service address on `lo`. From the segment, ARP requests and
+/// duplicate-address probes (`arping -D`, sender 0.0.0.0) for each
+/// address, the replies counted where the router sends them, per
+/// interface. With `arp_interfaces = "uplinks"` no paired interface answers
+/// for an address that is not its own (`u2` never for `u1`'s, neither for
+/// `lo`'s nor for `n1`'s), while `n1`, unpaired, answers for every one (the
+/// positive control: the kernel's behaviour without the pair); `u2`
+/// deleted and created again answers for `u1`'s address at most until
+/// PolyWAN applies the pair to it. With `"all"` no interface answers for
+/// another's address or for `lo`'s, and a re-created `u2` never does,
+/// requests sent from before its creation on.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as67_paired_interfaces_answer_only_for_their_own_addresses() -> Result<()> {
+    use std::collections::BTreeSet;
+    use std::net::IpAddr;
+    use testbed::capture::Direction;
+    let t = build();
+    let r = t.router();
+    let seg = testbed::Ns::new(format!("{}seg", testbed::topology::prefix(t.run_id())));
+    testbed::netns::host("ip", ["netns", "add", seg.name()])?;
+    seg.ip("link add br0 type bridge")?;
+    seg.ip("addr add 10.67.0.254/24 dev br0")?;
+    seg.ip("link set br0 up")?;
+    let port = |ifc: &str, addr: &str| -> Result<()> {
+        r.ip(&format!(
+            "link add {ifc} type veth peer name s-{ifc} netns {}",
+            seg.name()
+        ))?;
+        seg.ip(&format!("link set s-{ifc} master br0 up"))?;
+        r.ip(&format!("addr add {addr}/24 dev {ifc}"))?;
+        r.ip(&format!("link set {ifc} up"))?;
+        Ok(())
+    };
+    port("u1", "10.67.0.1")?;
+    port("u2", "10.67.0.2")?;
+    port("n1", "10.67.0.3")?;
+    r.ip("addr add 10.67.1.1/32 dev lo")?;
+    let config = |routing: &str| {
+        polywan::config(
+            &ab(),
+            &[Family::V4],
+            &HealthSpec::fast(),
+            routing,
+            "\n[[uplink]]\nname = \"u1\"\ninterface = \"u1\"\n[uplink.ipv4]\n\n[[uplink]]\nname = \"u2\"\ninterface = \"u2\"\n[uplink.ipv4]\n",
+        )
+    };
+    let ifaces = ["u1", "u2", "n1"];
+    // The interfaces that answered for `target`, by requests or probes.
+    let replies = |target: &str, probe: bool| -> Result<BTreeSet<String>> {
+        let tip: IpAddr = target.parse()?;
+        let mut cap = t.capture(Node::Router, &ifaces, Direction::Out)?;
+        let d = if probe { "-D " } else { "" };
+        seg.sh(&format!("arping {d}-I br0 -c 2 -w 2 {target} >/dev/null 2>&1 || true"))?;
+        Ok(cap
+            .packets_after(Duration::from_millis(300))?
+            .into_iter()
+            .filter(|p| p.arp_op == Some(2) && p.src == Some(tip))
+            .map(|p| p.iface)
+            .collect())
+    };
+    let check = |scope: &str, want: &[(&str, &[&str])]| -> Result<()> {
+        for (target, who) in want {
+            let who: BTreeSet<String> = who.iter().map(|s| (*s).to_owned()).collect();
+            for probe in [false, true] {
+                let got = replies(target, probe)?;
+                let what = if probe { "probes" } else { "requests" };
+                assert_eq!(got, who, "{scope}: the interfaces answering {what} for {target}");
+            }
+        }
+        Ok(())
+    };
+    let paired = |ifc: &str| -> Result<bool> {
+        Ok(r.sysctl_get(&format!("net.ipv4.conf.{ifc}.arp_ignore"))? == "1"
+            && r.sysctl_get(&format!("net.ipv4.conf.{ifc}.arp_announce"))? == "2")
+    };
+    let mut f = t.prepare_polywan(&config(""))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    t.wait_for("the pair on u1 and u2", Duration::from_secs(5), || {
+        Ok(paired("u1")? && paired("u2")?)
+    })
+    .with_context(|| f.log())?;
+    assert!(!paired("n1")?, "n1 is not an uplink");
+    check(
+        "uplinks",
+        &[
+            ("10.67.0.1", &["u1", "n1"]),
+            ("10.67.0.2", &["u2", "n1"]),
+            ("10.67.0.3", &["n1"]),
+            ("10.67.1.1", &["n1"]),
+        ],
+    )?;
+    // u2 re-created: the pair applied again, after which it answers for
+    // u1's address no more.
+    r.ip("link del u2")?;
+    port("u2", "10.67.0.2")?;
+    let created = Instant::now();
+    t.wait_for("the pair on the re-created u2", Duration::from_secs(5), || paired("u2"))
+        .with_context(|| f.log())?;
+    eprintln!("the pair on the re-created u2 after {:?}", created.elapsed());
+    check("uplinks, u2 re-created", &[("10.67.0.1", &["u1", "n1"])])?;
+
+    // "all": conf.all covers every interface, a new one from its creation.
+    f.reload_with(&config("arp_interfaces = \"all\""))?;
+    t.wait_for("conf.all", Duration::from_secs(5), || {
+        Ok(r.sysctl_get("net.ipv4.conf.all.arp_ignore")? == "1")
+    })?;
+    check(
+        "all",
+        &[
+            ("10.67.0.1", &["u1"]),
+            ("10.67.0.2", &["u2"]),
+            ("10.67.0.3", &["n1"]),
+            ("10.67.1.1", &[]),
+        ],
+    )?;
+    // Every interface captured both ways, the re-created u2 from its
+    // creation on.
+    r.ip("link del u2")?;
+    let mut cap = t.capture(Node::Router, &[], Direction::Both)?;
+    std::thread::scope(|s| -> Result<()> {
+        // Requests for u1's address, about ten a second for 3 s, while u2
+        // comes back.
+        let sender = s.spawn(|| {
+            seg.sh("for i in $(seq 30); do arping -I br0 -c 1 -w 1 10.67.0.1 >/dev/null 2>&1; sleep 0.1; done; true")
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        port("u2", "10.67.0.2")?;
+        sender.join().map_err(|_| anyhow::anyhow!("the sender panicked"))??;
+        Ok(())
+    })?;
+    let tip: IpAddr = "10.67.0.1".parse()?;
+    let frames = cap.packets_after(Duration::from_millis(300))?;
+    let answered: BTreeSet<String> = frames
+        .iter()
+        .filter(|p| p.out && p.arp_op == Some(2) && p.src == Some(tip))
+        .map(|p| p.iface.clone())
+        .collect();
+    // The requests reached the new u2: its silence is the pair's.
+    let reached = frames
+        .iter()
+        .filter(|p| !p.out && p.iface == "u2" && p.arp_op == Some(1) && p.dst == Some(tip))
+        .count();
+    assert!(
+        reached > 0,
+        "all: no request for u1's address reached the re-created u2"
+    );
+    assert_eq!(
+        answered,
+        BTreeSet::from(["u1".to_owned()]),
+        "all: u1 alone answered for its address while u2 came back ({reached} requests reached u2)"
+    );
+    f.stop()?;
     Ok(())
 }
 
