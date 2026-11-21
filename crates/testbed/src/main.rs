@@ -148,6 +148,10 @@ enum AgentCommand {
         /// Interface to bind (SO_BINDTODEVICE).
         #[arg(long)]
         device: Option<String>,
+        /// Creates the sockets at once, prints `ready`, and connects them
+        /// one after another after a line on standard input.
+        #[arg(long)]
+        later: bool,
         #[arg(required = true)]
         dst: Vec<SocketAddr>,
     },
@@ -344,10 +348,16 @@ fn run(cli: Cli) -> Result<()> {
                 udp,
                 bind,
                 device,
+                later,
                 dst,
             } => {
                 let binding = agent::Binding { source: bind, device };
-                let r = agent::connect(&dst, count, udp, Duration::from_millis(timeout_ms), parallel, &binding);
+                let timeout = Duration::from_millis(timeout_ms);
+                let r = if later {
+                    agent::connect_later(&dst, count, udp, timeout, &binding)?
+                } else {
+                    agent::connect(&dst, count, udp, timeout, parallel, &binding)
+                };
                 println!("{}", serde_json::to_string(&r)?);
             }
             AgentCommand::Flow {

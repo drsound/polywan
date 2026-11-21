@@ -1365,3 +1365,28 @@ pub fn set_commit_bug() -> bool {
     let mut v = release.trim().split(['.', '-', '+']).map(|n| n.parse::<u32>().ok());
     matches!((v.next().flatten(), v.next().flatten()), (Some(major), Some(minor)) if (major, minor) >= (6, 18))
 }
+
+/// The bindings of `kind` (`uplink`, `overlay`, `selection`, `group`) that
+/// `status` shows: key, number, in use, by number.
+pub fn bindings(f: &polywan::Polywan, kind: &str) -> Result<Vec<(String, u64, bool)>> {
+    let status = f.status()?;
+    let kinds = status["bindings"]["kinds"].as_array().context("bindings")?;
+    let of = kinds
+        .iter()
+        .find(|k| k["kind"] == kind)
+        .with_context(|| format!("{kind} bindings"))?;
+    let mut v: Vec<(String, u64, bool)> = of["keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|b| {
+            (
+                b["key"].as_str().unwrap_or_default().to_owned(),
+                b["number"].as_u64().unwrap_or(0),
+                b["in_use"] == true,
+            )
+        })
+        .collect();
+    v.sort_by_key(|b| b.1);
+    Ok(v)
+}

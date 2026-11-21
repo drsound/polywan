@@ -123,10 +123,12 @@ fn impl10_configuration_exit_status() -> Result<()> {
 /// with only the `inet polywan` table in managed firewall mode, stops the
 /// startup only (in external mode the table refuses nothing), and
 /// `cleanup` without a manifest removes the tagged objects and the table.
-/// Pending: an earlier format lacking a later addition (none exists while
-/// the major version has one manifest format), pinned group links
-/// (implementation package 14), the partial-artifact cases of 2.1's
-/// objects (packages 5 to 9).
+/// An earlier format lacking a later addition: none exists while the major
+/// version has one manifest format (`state::manifest::tests::
+/// earlier_formats_lack_only_later_additions`). Only pinned group links
+/// surviving: m11 `as47_a_missing_manifest_with_only_pinned_group_links`;
+/// the partial-artifact cases of 2.1's kinds: m5
+/// `as47_partial_artifacts_of_each_2_1_kind_are_repaired`.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as47_unrecognised_and_missing_manifests() -> Result<()> {

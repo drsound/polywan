@@ -225,7 +225,6 @@ fn classify(e: &io::Error) -> Outcome {
     }
 }
 
-/// Opens one connection (TCP) or exchange (UDP) and reports what happened.
 /// Optional binding of the agent's sockets: a source address
 /// (`bind(2)`) and an interface (`SO_BINDTODEVICE`).
 #[derive(Clone, Debug, Default)]
@@ -235,10 +234,6 @@ pub struct Binding {
 }
 
 impl Binding {
-    fn is_none(&self) -> bool {
-        self.source.is_none() && self.device.is_none()
-    }
-
     fn socket(&self, dst: SocketAddr, udp: bool) -> io::Result<socket2::Socket> {
         use socket2::{Domain, Protocol, Socket, Type};
         let domain = if dst.is_ipv4() { Domain::IPV4 } else { Domain::IPV6 };
@@ -258,47 +253,19 @@ impl Binding {
     }
 }
 
-fn one(dst: SocketAddr, udp: bool, timeout: Duration, binding: &Binding) -> ConnResult {
-    let start = Instant::now();
-    let mut r = ConnResult {
+fn new_result(dst: SocketAddr) -> ConnResult {
+    ConnResult {
         dst,
         local: None,
         observed: None,
         outcome: Outcome::Ok,
         errno: None,
         millis: 0,
-    };
-    let res: io::Result<String> = (|| {
-        if udp {
-            let s = if binding.is_none() {
-                let bind = if dst.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-                UdpSocket::bind(bind)?
-            } else {
-                let s: UdpSocket = binding.socket(dst, true)?.into();
-                s
-            };
-            s.connect(dst)?;
-            r.local = s.local_addr().ok();
-            s.set_read_timeout(Some(timeout))?;
-            s.send(b"polywan-testbed")?;
-            let mut buf = [0u8; 256];
-            let n = s.recv(&mut buf)?;
-            Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
-        } else {
-            let s = if binding.is_none() {
-                TcpStream::connect_timeout(&dst, timeout)?
-            } else {
-                let sock = binding.socket(dst, false)?;
-                sock.connect_timeout(&dst.into(), timeout)?;
-                sock.into()
-            };
-            r.local = s.local_addr().ok();
-            s.set_read_timeout(Some(timeout))?;
-            let mut line = String::new();
-            BufReader::new(&s).read_line(&mut line)?;
-            Ok(line)
-        }
-    })();
+    }
+}
+
+/// The exchange's answer or error recorded in `r`, with its duration.
+fn finish(mut r: ConnResult, res: io::Result<String>, start: Instant) -> ConnResult {
     match res {
         Ok(line) => r.observed = line.trim().parse().ok(),
         Err(e) => {
@@ -308,6 +275,83 @@ fn one(dst: SocketAddr, udp: bool, timeout: Duration, binding: &Binding) -> Conn
     }
     r.millis = start.elapsed().as_millis() as u64;
     r
+}
+
+/// Connects the socket `s` (created earlier) to `dst` and exchanges as
+/// [`one`] does.
+fn exchange(
+    s: socket2::Socket,
+    dst: SocketAddr,
+    udp: bool,
+    timeout: Duration,
+    r: &mut ConnResult,
+) -> io::Result<String> {
+    if udp {
+        let s: UdpSocket = s.into();
+        s.connect(dst)?;
+        r.local = s.local_addr().ok();
+        s.set_read_timeout(Some(timeout))?;
+        s.send(b"polywan-testbed")?;
+        let mut buf = [0u8; 256];
+        let n = s.recv(&mut buf)?;
+        Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
+    } else {
+        s.connect_timeout(&dst.into(), timeout)?;
+        let s: TcpStream = s.into();
+        r.local = s.local_addr().ok();
+        s.set_read_timeout(Some(timeout))?;
+        let mut line = String::new();
+        BufReader::new(&s).read_line(&mut line)?;
+        Ok(line)
+    }
+}
+
+/// Opens one connection (TCP) or exchange (UDP) and reports what happened.
+fn one(dst: SocketAddr, udp: bool, timeout: Duration, binding: &Binding) -> ConnResult {
+    let start = Instant::now();
+    let mut r = new_result(dst);
+    let res = binding
+        .socket(dst, udp)
+        .and_then(|s| exchange(s, dst, udp, timeout, &mut r));
+    finish(r, res, start)
+}
+
+/// `count` sockets, one per connection cycling over `dsts`, created at
+/// once (a group program marks a socket at its creation, FR-POL-4); then
+/// [`READY`] printed and, after a line on standard input, each connected
+/// and exchanged in turn as [`one`] does (AS-61's sockets of a group
+/// removed meanwhile).
+pub fn connect_later(
+    dsts: &[SocketAddr],
+    count: usize,
+    udp: bool,
+    timeout: Duration,
+    binding: &Binding,
+) -> Result<Vec<ConnResult>> {
+    let sockets: Vec<(SocketAddr, socket2::Socket)> = (0..count)
+        .map(|i| {
+            let dst = dsts[i % dsts.len()];
+            binding.socket(dst, udp).map(|s| (dst, s))
+        })
+        .collect::<io::Result<_>>()
+        .context("creating the sockets")?;
+    println!("{READY}");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    // The end of the input is the driver gone, not its signal.
+    anyhow::ensure!(
+        io::stdin().read_line(&mut line)? > 0,
+        "standard input closed before the signal"
+    );
+    Ok(sockets
+        .into_iter()
+        .map(|(dst, s)| {
+            let start = Instant::now();
+            let mut r = new_result(dst);
+            let res = exchange(s, dst, udp, timeout, &mut r);
+            finish(r, res, start)
+        })
+        .collect())
 }
 
 /// Opens `count` connections, cycling over `dsts`, with up to `parallel` in flight.

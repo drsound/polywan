@@ -362,6 +362,18 @@ impl Monitor {
             .map(|(at, _)| *at)
     }
 
+    /// The position, in the order of arrival, of the first notification
+    /// that `matches`: two positions order two kernel changes even when
+    /// they arrived together.
+    pub fn position(&self, matches: impl Fn(&str) -> bool) -> Option<usize> {
+        self.lines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, l)| !l.starts_with(STDERR))
+            .position(|(_, l)| matches(l))
+    }
+
     /// [`Monitor::first`], waited for up to `timeout`.
     pub fn wait_first(&self, words: &[&str], timeout: std::time::Duration) -> Result<std::time::Instant> {
         let deadline = std::time::Instant::now() + timeout;

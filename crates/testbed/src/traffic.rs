@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::time::{Duration, Instant};
@@ -124,6 +124,40 @@ impl Flow {
 }
 
 impl Drop for Flow {
+    fn drop(&mut self) {
+        if let Some(mut a) = self.agent.take() {
+            let _ = a.child.kill();
+            let _ = a.child.wait();
+        }
+    }
+}
+
+/// Sockets of [`Topology::connect_as_later`], created and not connected.
+pub struct Later {
+    stdin: Option<ChildStdin>,
+    agent: Option<AgentChild>,
+}
+
+impl Later {
+    /// Connects the sockets one after another and reports each connection.
+    pub fn connect(mut self) -> Result<Vec<ConnResult>> {
+        let mut stdin = self.stdin.take().context("connect agent input")?;
+        writeln!(stdin, "go")?;
+        drop(stdin);
+        let mut agent = self.agent.take().context("connect agent")?;
+        let mut text = String::new();
+        agent.stdout.read_to_string(&mut text)?;
+        let out = agent.child.wait_with_output()?;
+        anyhow::ensure!(
+            out.status.success(),
+            "connect agent: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_str(&text).context("parsing connect agent output")
+    }
+}
+
+impl Drop for Later {
     fn drop(&mut self) {
         if let Some(mut a) = self.agent.take() {
             let _ = a.child.kill();
@@ -267,6 +301,39 @@ impl Topology {
             String::from_utf8_lossy(&out.stderr).trim()
         );
         serde_json::from_slice(&out.stdout).context("parsing connect agent output")
+    }
+
+    /// Like [`Topology::connect_as`], the sockets created now and connected
+    /// one after another by [`Later::connect`] (`agent connect --later`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect_as_later(
+        &self,
+        node: Node,
+        local: &crate::local::Local,
+        dsts: &[String],
+        count: usize,
+        udp: bool,
+        timeout: Duration,
+        binding: &crate::agent::Binding,
+    ) -> Result<Later> {
+        let agent = self.public_agent()?;
+        let mut c = self.command_as(node, local, &agent.to_string_lossy())?;
+        let mut args = connect_args(dsts, count, udp, timeout, binding);
+        args.insert(2, "--later".into());
+        let mut child = c
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("spawning the connect agent")?;
+        let stdin = child.stdin.take();
+        let stdout = read_ready(&mut child, Instant::now() + Duration::from_secs(10))
+            .with_context(|| format!("connect agent as uid {}", local.uid))?;
+        Ok(Later {
+            stdin,
+            agent: Some(AgentChild { child, stdout }),
+        })
     }
 
     /// Transfers `bytes` bytes to a test server and back (`agent bulk`).

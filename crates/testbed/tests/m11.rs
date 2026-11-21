@@ -381,6 +381,210 @@ fn remove_manifest(state: &Path) -> Result<()> {
     fs::remove_file(&manifest).with_context(|| format!("removing {}", manifest.display()))
 }
 
+/// AS-47 (IMPL-6), a missing manifest with only pinned group links
+/// surviving: the daemon stopped with a group attached, its manifest lost,
+/// its other artifacts (tagged rules and routes, the `inet polywan` table)
+/// gone. Startup, with and without `--reset-state`, fails with 78 naming
+/// the pins and the clean-start procedure, and leaves them; `cleanup`
+/// without a manifest removes them, the control group runs no program
+/// after it, and the next start attaches the group again.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as47_a_missing_manifest_with_only_pinned_group_links() -> Result<()> {
+    if skip_without_group_links() {
+        return Ok(());
+    }
+    let t = build();
+    let cg = t.start_service("svc", None)?;
+    let svc = t.service_name("svc");
+    let key = format!("unit:{svc}");
+    let f = &mut start_groups(&t, &config(&[unit_policy("svc", &svc, "b")]))?;
+    wait_attached(&t, f, &key, &cg)?;
+    f.stop()?;
+    remove_manifest(&f.state)?;
+    // Only the pins: the tagged rules and routes and the table removed.
+    let r = t.router();
+    for fam in ["-4", "-6"] {
+        r.ip(&format!("{fam} rule flush protocol 249"))?;
+        r.ip(&format!("{fam} route flush table all protocol 249"))?;
+    }
+    let _ = r.run("nft", ["delete", "table", "inet", "polywan"]);
+    assert_eq!(tagged(&t, "249")?, 0, "tagged objects left");
+    assert!(
+        r.run("nft", ["list", "table", "inet", "polywan"]).is_err(),
+        "the table is left"
+    );
+    let left = group_pins(&t);
+    assert!(!left.is_empty(), "no pin survived the stop");
+    for options in [&[][..], &["--reset-state"]] {
+        let out = f.run_refused(options)?;
+        refused(&out, 78, "pinned group links exist")?;
+        refused(&out, 78, "polywan cleanup")?;
+        assert_eq!(group_pins(&t), left, "{options:?}: the pins are left");
+        assert!(
+            !sock_create_programs(&cg)?.is_empty(),
+            "{options:?}: the program is left"
+        );
+    }
+    succeeded(f.cli_config(&["cleanup"])?)?;
+    assert!(group_pins(&t).is_empty(), "{:?}", pins(&t));
+    assert!(sock_create_programs(&cg)?.is_empty(), "the program survived cleanup");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_attached(&t, f, &key, &cg)?;
+    assert_through(&t, &cg, Uplink::B, "after the clean start")?;
+    Ok(())
+}
+
+/// The last `n` lines of `text` that are not debug lines.
+fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.contains(" DEBUG ")).collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// AS-56 (FR-CFG-15, FR-GRP-*), groups unavailable for a missing feature:
+/// the daemon and its CLI run with the packaged unit's capabilities except
+/// `CAP_BPF`. Falling-through policies on a service and a launcher group
+/// followed by a matching `user` policy: `check-config` reports
+/// `groups_unavailable` as startup does, the daemon starts `degraded` with
+/// it and attaches nothing, and the sockets of user 1001 in the service's
+/// control group follow the `user` policy (A). A terminal policy on a
+/// registered service: the daemon starts, the service already running is
+/// shown unattached, and a start with its handshake is refused. A terminal
+/// `application` policy, then a terminal policy on a slice: `check-config`
+/// fails and startup exits with 78, naming the missing feature.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as56_groups_unavailable_without_bpf() -> Result<()> {
+    use ::polywan::doc::Code;
+    use ::polywan::doc::testing::expect_code_in_log;
+    if skip_without_group_links() {
+        return Ok(());
+    }
+    let t = build();
+    let svc = t.service_name("svc");
+    let cg = t.start_service("svc", None)?;
+    let prepare = |policies: &str| -> Result<Polywan> {
+        let mut f = t.prepare_polywan(&config(&[policies.to_owned()]))?;
+        f.use_groups_without_bpf(&t)?;
+        f.set_env("POLYWAN_LOG", "debug");
+        Ok(f)
+    };
+    let unavailable = |s: &serde_json::Value| has_finding(s, Code::GroupsUnavailable.as_str());
+
+    // Falling-through group policies, then a matching user policy.
+    let falling = format!(
+        "[[policy]]\nname = \"svc\"\nscope = \"local\"\nunit = \"{svc}\"\nuplink = \"b\"\n\
+         [[policy]]\nname = \"web\"\nscope = \"local\"\nlauncher = \"web\"\nuplink = \"c\"\n\
+         [[policy]]\nname = \"u1\"\nscope = \"local\"\nuser = 1001\nuplink = \"a\"\n"
+    );
+    // An accepted configuration: check-config passes with the warning.
+    let accepted = |f: &Polywan, what: &str| -> Result<()> {
+        let check = f.cli_config(&["check-config"])?;
+        let text = polywan::output_text(&check);
+        assert!(
+            check.status.success() && text.contains("warning groups_unavailable"),
+            "{what}: check-config {}: {}",
+            check.status,
+            last_lines(&text, 30)
+        );
+        Ok(())
+    };
+    let f = &mut prepare(&falling)?;
+    accepted(f, "falling-through group policies")?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_status(&t, "groups unavailable", Duration::from_secs(15), |s| {
+        unavailable(s) && s["status"]["state"] == "degraded"
+    })?;
+    let s = f.status()?;
+    assert!(group_pins(&t).is_empty(), "pins without CAP_BPF: {:?}", pins(&t));
+    assert!(
+        attached(&s, &format!("unit:{svc}")).is_empty(),
+        "attached without CAP_BPF"
+    );
+    let local = Local {
+        uid: 1001,
+        gid: 1001,
+        cgroup: Some(cg.clone()),
+    };
+    let r = t.connect_as(
+        Node::Router,
+        &local,
+        &servers(Family::V4, 1, 10, plan::TCP_PORT),
+        10,
+        false,
+        Duration::from_secs(2),
+        &Default::default(),
+    )?;
+    assert!(
+        r.iter().all(|c| c.uplink() == Some(Uplink::A)),
+        "the group's sockets to the user policy: {r:?}"
+    );
+    f.stop()?;
+
+    // A terminal policy on a registered service: the running one shown
+    // unattached, a start with its handshake refused.
+    let new = t.service_name("new");
+    let f = &mut prepare(&format!(
+        "{}{}",
+        unit_policy("svc", &svc, "b"),
+        unit_policy("new", &new, "b")
+    ))?;
+    accepted(f, "a terminal registered service")?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_status(&t, "groups unavailable", Duration::from_secs(15), unavailable)?;
+    wait_service(&t, f, &svc, "unattached")?;
+    let refused = t.start_service_with("new", None, &[handshake(f, &new, false)?]);
+    let said = journal(&new);
+    anyhow::ensure!(
+        refused.is_err() && (said.contains("groups_unavailable") || said.contains("groups are unavailable")),
+        "{new} started without its group, or failed for another reason: {said}"
+    );
+    f.stop()?;
+
+    // Terminal `application` and slice policies: refused.
+    let slice = t.slice_name("s");
+    for (what, named, policy) in [
+        (
+            "application",
+            "the application org.example.App".to_owned(),
+            app_policy("app", "org.example.App", "b"),
+        ),
+        (
+            "slice",
+            slice.clone(),
+            format!(
+                "[[policy]]\nname = \"slice\"\nscope = \"local\"\nunit = \"{slice}\"\nuplink = \"b\"\nfallback = \"block\"\n"
+            ),
+        ),
+    ] {
+        let f = prepare(&policy)?;
+        succeeded(f.cli_config(&["cleanup"])?)?;
+        let check = f.cli_config(&["check-config"])?;
+        let text = polywan::output_text(&check);
+        let out = f.run_refused(&[])?;
+        let started = polywan::output_text(&out);
+        let names = |t: &str| t.contains(named.as_str()) && t.contains("CAP_BPF");
+        assert!(
+            !check.status.success()
+                && names(&text)
+                && out.status.code() == Some(78)
+                && started.contains("need groups (FR-CFG-15)")
+                && names(&started),
+            "{what}: check-config {}, startup {:?}\ncheck-config: {}\nstartup: {}",
+            check.status,
+            out.status.code(),
+            last_lines(&text, 30),
+            last_lines(&started, 30)
+        );
+        expect_code_in_log(&text, Code::GroupsUnavailable);
+        expect_code_in_log(&started, Code::GroupsUnavailable);
+    }
+    Ok(())
+}
+
 /// AS-88: `forget group` online and offline removes the group's pins
 /// before it releases the number; a policy removed while another policy of
 /// the same group stays keeps the attachment.
@@ -766,6 +970,367 @@ fn as62c_a_terminal_group_policy_keeps_off_other_lines() -> Result<()> {
     eprintln!("selection empty ({fam}): {seen:?}");
     assert!(seen.iter().any(|(_, f)| *f), "no retry met the filter: {seen:?}");
     assert_eq!(reached()?, 0, "{fam}: nothing of the retries reaches A or C");
+    Ok(())
+}
+
+/// The number of the group `key` in the status.
+fn group_number(s: &serde_json::Value, key: &str) -> Option<u8> {
+    s["groups"]["groups"]
+        .as_array()?
+        .iter()
+        .find(|g| g["key"] == key)
+        .and_then(|g| g["number"].as_u64())
+        .and_then(|n| u8::try_from(n).ok())
+}
+
+/// AS-61 (FR-POL-4, FR-POL-5, INV-2, INV-4), non-terminal group policies
+/// with destination, protocol and port selectors, over A, B and the
+/// point-to-point C, both families: a registered service's group (a
+/// transient service with its handshake) to B and a launcher group to C,
+/// then a `user` policy of user 1001 to A.
+/// Root's connections from each group to servers 160–175 on the echo port
+/// take its uplink; from neither group, they are balanced over more than
+/// one member. Then in each family: each selector left unmatched (another port,
+/// another destination; UDP to the same destinations and port, counted at
+/// the providers) leaves a group's connections balanced, and user 1001's
+/// to the later `user` policy; bound to A's address or to wana, a group's
+/// connections take their binding. An established connection of the
+/// service's group keeps B while a reload moves its policies to C, whose
+/// new connections take C. A forwarded connection whose packets carry the
+/// service's group value, written by a foreign rule before PolyWAN's
+/// prerouting, never matches the group's policy: balanced. The service's
+/// policies removed by reload: sockets of user 1001 created in its group
+/// before the reload and connected after it follow the later `user`
+/// policy (A), and with that policy removed too the default stage
+/// (balanced), each of the 16 sockets seen carrying the value in the
+/// router's output; new sockets in the former group carry no value. The 39
+/// slots and the 40th policy are as61a's references.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as61b_group_policies_with_selectors_route_what_they_match() -> Result<()> {
+    use testbed::agent::Binding;
+    use testbed::traffic::{ConnResult, tally};
+    if skip_without_group_links() {
+        return Ok(());
+    }
+    let families = Family::ALL;
+    let t = build();
+    let svc = t.service_name("svc");
+    let svc_key = format!("unit:{svc}");
+    let prefix = |fam: Family| match fam {
+        Family::V4 => format!("{}/28", plan::server(fam, 160)),
+        Family::V6 => format!("{}/124", plan::server(fam, 160)),
+    };
+    // One policy per family for each group: a destination implies its
+    // family.
+    let selected = |name: &str, who: &str, uplink: &str| -> String {
+        families
+            .iter()
+            .map(|fam| {
+                format!(
+                    "[[policy]]\nname = \"{name}-{fam}\"\nscope = \"local\"\n{who}\ndestination = \"{}\"\nprotocol = \"tcp\"\ndestination_port = {}\nuplink = \"{uplink}\"\n",
+                    prefix(*fam),
+                    plan::TCP_PORT
+                )
+            })
+            .collect()
+    };
+    let svc_policies = |uplink: &str| selected("svc", &format!("unit = \"{svc}\""), uplink);
+    let web_policies = selected("web", "launcher = \"web\"", "c");
+    let user_policy = "[[policy]]\nname = \"u1\"\nscope = \"local\"\nuser = 1001\nuplink = \"a\"\n";
+    let base = |policies: &str| polywan::config(&abc(), &families, &HealthSpec::fast(), "", policies);
+    let f = &mut start_launchers(
+        &t,
+        &base(&format!("{}{web_policies}{user_policy}", svc_policies("b"))),
+        "root",
+    )?;
+    let api = f.api_table("root", None);
+    let reload = |f: &Polywan, policies: &str| f.reload_with(&format!("{}{api}", base(policies)));
+    // A registered service: started with its handshake, as the generator
+    // writes it (without it, every reload reports `handshake_mismatch`).
+    let cg = traced(
+        f,
+        &svc,
+        t.start_service_with("svc", None, &[handshake(f, &svc, false)?]),
+    )?;
+    wait_attached(&t, f, &svc_key, &cg)?;
+    let (_sleeper, scope) = launch_sleeper(&t, f, None, "web")?;
+    wait_attached(&t, f, "launcher:web", &scope)?;
+    for fam in families {
+        wait_members(&t, fam, &["ppp0", "wana", "wanb"], Duration::from_secs(10))?;
+    }
+
+    let local = |uid: u32, cgroup: Option<&str>| Local {
+        uid,
+        gid: uid,
+        cgroup: cgroup.map(str::to_owned),
+    };
+    let unbound = Binding::default();
+    let conns = |who: &Local, dsts: &[String], udp: bool, b: &Binding| {
+        t.connect_as(Node::Router, who, dsts, dsts.len(), udp, Duration::from_secs(2), b)
+    };
+    let all_through = |r: &[ConnResult], u: Uplink| {
+        !r.is_empty()
+            && r.iter()
+                .all(|c| c.outcome == testbed::Outcome::Ok && c.uplink() == Some(u))
+    };
+    // Balanced: every connection succeeds through a member, and more than
+    // one member carries them (ten or more destinations over three
+    // members: all on one by chance is 3 × 3^-10).
+    let all = [Uplink::A, Uplink::B, Uplink::C];
+    let spread = |r: &[ConnResult]| {
+        let used: std::collections::BTreeSet<Uplink> = r.iter().filter_map(|c| c.uplink()).collect();
+        r.iter()
+            .all(|c| c.outcome == testbed::Outcome::Ok && c.uplink().is_some_and(|u| all.contains(&u)))
+            && used.len() > 1
+    };
+    let matching = |fam: Family| servers(fam, 160, 10, plan::TCP_PORT);
+    let in_svc = local(0, Some(&cg));
+    let in_web = local(0, Some(&scope));
+
+    // Matching connections through each group's selection; root outside
+    // the groups balanced.
+    for fam in families {
+        let r = conns(&in_svc, &matching(fam), false, &unbound)?;
+        assert!(
+            all_through(&r, Uplink::B),
+            "{fam}: the service's group through B: {:?}",
+            tally(&r)
+        );
+        let r = conns(&in_web, &matching(fam), false, &unbound)?;
+        assert!(
+            all_through(&r, Uplink::C),
+            "{fam}: the launcher group through C: {:?}",
+            tally(&r)
+        );
+        let r = conns(&local(0, None), &matching(fam), false, &unbound)?;
+        assert!(spread(&r), "{fam}: outside the groups balanced: {:?}", tally(&r));
+    }
+
+    // The rest in each family, from the starting policies.
+    let number = group_number(&f.status()?, &svc_key).context("the service's group number")?;
+    let mask = polywan::mask();
+    let value = polywan::encode(0xa0 | number);
+    for fam in families {
+        reload(f, &format!("{}{web_policies}{user_policy}", svc_policies("b")))?;
+        wait_attached(&t, f, &svc_key, &cg)?;
+        let ipf = ip(fam);
+        let table = format!("t_as61_{fam}");
+
+        // Each selector unmatched.
+        let unmatched = [
+            ("another port", servers(fam, 160, 10, plan::TCP_PORT_HTTPS)),
+            ("another destination", servers(fam, 180, 10, plan::TCP_PORT)),
+        ];
+        for (what, dsts) in &unmatched {
+            for (group, who) in [("service", &in_svc), ("launcher", &in_web)] {
+                let r = conns(who, dsts, false, &unbound)?;
+                assert!(
+                    spread(&r),
+                    "{fam}, {what}: the {group}'s group balanced: {:?}",
+                    tally(&r)
+                );
+            }
+            let r = conns(&local(1001, Some(&cg)), dsts, false, &unbound)?;
+            assert!(
+                all_through(&r, Uplink::A),
+                "{fam}, {what}: user 1001 in the service's group to the later user policy: {:?}",
+                tally(&r)
+            );
+        }
+        // UDP to the policies' destinations and port, where no server
+        // answers: counted where each provider receives them.
+        let providers = [Node::IspA, Node::IspB, Node::IspC];
+        for p in providers {
+            t.ns(p).nft(&format!(
+                "table inet {table} {{\n  counter c {{}}\n  chain pre {{\n    type filter hook prerouting priority -500; policy accept;\n    {ipf} daddr {} udp dport {} counter name c\n  }}\n}}\n",
+                prefix(fam),
+                plan::TCP_PORT
+            ))?;
+        }
+        for (group, who) in [("service", &in_svc), ("launcher", &in_web)] {
+            let before: Vec<u64> = providers
+                .iter()
+                .map(|p| t.ns(*p).counter("inet", &table, "c"))
+                .collect::<Result<_>>()?;
+            let _ = conns(who, &matching(fam), true, &unbound)?;
+            let udp: Vec<u64> = providers
+                .iter()
+                .zip(&before)
+                .map(|(p, b)| Ok(t.ns(*p).counter("inet", &table, "c")? - b))
+                .collect::<Result<_>>()?;
+            assert!(
+                udp.iter().sum::<u64>() >= 10 && udp.iter().filter(|n| **n > 0).count() > 1,
+                "{fam}: UDP from the {group}'s group: balanced, per provider A, B, C: {udp:?}"
+            );
+        }
+
+        // Bound connections take their binding.
+        let a_addr: std::net::IpAddr = address(&t, fam, Uplink::A)?.parse()?;
+        for (what, b) in [
+            (
+                "A's address",
+                Binding {
+                    source: Some(a_addr),
+                    device: None,
+                },
+            ),
+            (
+                "wana",
+                Binding {
+                    source: None,
+                    device: Some("wana".to_owned()),
+                },
+            ),
+        ] {
+            for (group, who) in [("service", &in_svc), ("launcher", &in_web)] {
+                let r = conns(who, &matching(fam), false, &b)?;
+                assert!(
+                    all_through(&r, Uplink::A),
+                    "{fam}: the {group}'s group bound to {what}: {:?}",
+                    tally(&r)
+                );
+            }
+        }
+
+        // An established connection keeps its path while the selection
+        // moves.
+        let established = t.start_flow_as(
+            Node::Router,
+            &in_svc,
+            std::net::SocketAddr::new(plan::server(fam, 165), plan::TCP_PORT),
+            Duration::from_millis(50),
+        )?;
+        reload(f, &format!("{}{web_policies}{user_policy}", svc_policies("c")))?;
+        t.wait_for(
+            &format!("{fam}: the service's new connections through C"),
+            Duration::from_secs(10),
+            || {
+                Ok(all_through(
+                    &conns(&in_svc, &matching(fam), false, &unbound)?,
+                    Uplink::C,
+                ))
+            },
+        )?;
+        std::thread::sleep(Duration::from_secs(2));
+        let report = established.stop()?;
+        assert_eq!(
+            report.uplink(),
+            Some(Uplink::B),
+            "{fam}: the established connection kept B: {report:?}"
+        );
+        assert!(report.continuous(Duration::from_secs(1)), "{fam}: {report:?}");
+
+        // A forwarded packet carrying the service's group value, written by
+        // a foreign rule before PolyWAN's prerouting chain (−150): no local
+        // policy matches it.
+        t.router().nft(&format!(
+            "table inet {table} {{\n  chain pre {{\n    type filter hook prerouting priority -300; policy accept;\n    iifname \"lan\" meta mark set meta mark & {:#x} | {value:#x} counter\n  }}\n}}\n",
+            !mask
+        ))?;
+        let r = t.connect_to(
+            Node::Client,
+            &servers(fam, 160, 16, plan::TCP_PORT),
+            16,
+            false,
+            Duration::from_secs(2),
+        )?;
+        let marked = t.router().run("nft", ["list", "table", "inet", &table])?;
+        assert!(
+            counters(&marked).first().is_some_and(|n| *n > 0),
+            "{fam}: the foreign rule marked the forwarded packets: {marked}"
+        );
+        assert!(
+            spread(&r),
+            "{fam}: forwarded with the group's value: balanced: {:?}",
+            tally(&r)
+        );
+        t.router().run("nft", ["delete", "table", "inet", &table])?;
+
+        // The service's policies removed with sockets of its group open:
+        // they keep its value (FR-POL-4) and follow the later user policy,
+        // then, with it removed too, the default stage.
+        let removed = |f: &Polywan, policies: &str| -> Result<()> {
+            reload(f, policies)?;
+            f.wait_status(&t, "the service's group detached", Duration::from_secs(10), |s| {
+                attached(s, &svc_key).is_empty()
+            })
+            .map(drop)
+        };
+        // In the router's output, before PolyWAN's chains, the first packets
+        // to the policies' servers: the destinations of those carrying the
+        // group's value, and the count of those carrying any value.
+        t.router().nft(&format!(
+            "table inet {table} {{\n  counter other {{}}\n  set carried {{\n    type {};\n    flags dynamic;\n  }}\n  chain out {{\n    type filter hook output priority -300; policy accept;\n    {ipf} daddr {} tcp flags & (syn | ack) == syn meta mark & {mask:#x} == {value:#x} update @carried {{ {ipf} daddr }}\n    {ipf} daddr {} tcp flags & (syn | ack) == syn meta mark & {mask:#x} != 0 counter name other\n  }}\n}}\n",
+            addr_type(fam),
+            prefix(fam),
+            prefix(fam)
+        ))?;
+        let carried = || -> Result<usize> {
+            let set = t.router().run("nft", ["list", "set", "inet", &table, "carried"])?;
+            Ok(set.split_once("elements = {").map_or(0, |(_, e)| {
+                e.split(',')
+                    .filter(|x| !x.trim().trim_end_matches('}').trim().is_empty())
+                    .count()
+            }))
+        };
+        let other = || t.router().counter("inet", &table, "other");
+        for (later_policies, expect) in [(user_policy, Some(Uplink::A)), ("", None)] {
+            reload(f, &format!("{}{web_policies}{user_policy}", svc_policies("c")))?;
+            wait_attached(&t, f, &svc_key, &cg)?;
+            assert_eq!(
+                group_number(&f.status()?, &svc_key),
+                Some(number),
+                "the key comes back to its number"
+            );
+            let opened = t.connect_as_later(
+                Node::Router,
+                &local(1001, Some(&cg)),
+                &servers(fam, 160, 16, plan::TCP_PORT),
+                16,
+                false,
+                Duration::from_secs(2),
+                &unbound,
+            )?;
+            let r = conns(&local(1001, Some(&cg)), &matching(fam), false, &unbound)?;
+            assert!(
+                all_through(&r, Uplink::C),
+                "{fam}: user 1001 in the service's group through C: {:?}",
+                tally(&r)
+            );
+            removed(f, &format!("{web_policies}{later_policies}"))?;
+            t.router().run("nft", ["flush", "set", "inet", &table, "carried"])?;
+            let r = opened.connect()?;
+            let n = carried()?;
+            assert_eq!(n, 16, "{fam}: the 16 sockets carried the removed group's value");
+            match expect {
+                Some(u) => assert!(
+                    all_through(&r, u),
+                    "{fam}: the removed group's sockets to the user policy: {:?}",
+                    tally(&r)
+                ),
+                None => assert!(
+                    spread(&r),
+                    "{fam}: the removed group's sockets to the default stage: {:?}",
+                    tally(&r)
+                ),
+            }
+            // New sockets in the former group carry no value.
+            let before = other()?;
+            let r = conns(&in_svc, &servers(fam, 160, 16, plan::TCP_PORT), false, &unbound)?;
+            assert!(
+                spread(&r),
+                "{fam}: new sockets in the former group balanced: {:?}",
+                tally(&r)
+            );
+            assert_eq!(
+                other()?,
+                before,
+                "{fam}: new sockets in the former group carry no value"
+            );
+        }
+        t.router().run("nft", ["delete", "table", "inet", &table])?;
+    }
     Ok(())
 }
 

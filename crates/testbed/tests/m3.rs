@@ -1208,8 +1208,9 @@ per_family!(as60_strategies_select_by_tier);
 /// and `"ready"` (the first tier's ready member); a connection opened
 /// before the failure stays on A; the status shows each selection's tier,
 /// members and reason (FR-SEL-1, FR-SEL-5, FR-CFG-14, INV-2, FR-API-6).
-/// The tier move within FR-HEALTH-5's bound. Pending: a member without IPv6
-/// in the first tier. The failed IPv6 update of a strategy table is
+/// The tier move within FR-HEALTH-5's bound. A member without IPv6 in the
+/// first tier is `as60b_an_ipv4_only_member_leaves_ipv6_to_the_next_tier`;
+/// the failed IPv6 update of a strategy table is
 /// `as36_strategy_table_updates_under_new_connections`.
 fn as60_strategies_select_by_tier(fam: Family) -> Result<()> {
     let t = build();
@@ -2820,6 +2821,164 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
     Ok(())
 }
 
+/// The selected members, tier and reason of selection `key` in `fam`.
+fn selection_of(
+    f: &polywan::Polywan,
+    key: &str,
+    fam: Family,
+) -> Result<(Vec<String>, serde_json::Value, serde_json::Value)> {
+    let s = f.status()?;
+    let sel = selected(&s, key, fam);
+    let mut m: Vec<String> = sel["members"]
+        .as_array()
+        .map(|m| m.iter().filter_map(|m| m.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    m.sort_unstable();
+    Ok((m, sel["tier"].clone(), sel["reason"].clone()))
+}
+
+/// Waits until selection `key` selects `members` in tier `tier` in `fam`.
+fn wait_tier(t: &Topology, f: &polywan::Polywan, key: &str, fam: Family, tier: u64, members: &[&str]) -> Result<()> {
+    t.wait_for(
+        &format!("{key} {fam}: tier {tier} {members:?}"),
+        Duration::from_secs(15),
+        || {
+            let (m, tr, reason) = selection_of(f, key, fam)?;
+            Ok(m == members && tr == tier && reason == "healthy")
+        },
+    )
+    .map(drop)
+    .with_context(|| format!("{key} {fam}: {:?}", selection_of(f, key, fam)))
+}
+
+/// AS-60 (FR-SEL-1, §4.4), a member without IPv6 in the first tier, both
+/// families: C enables IPv4 only. Strategy `c-first` (`[["c"], ["b"]]`):
+/// IPv4 selects C in the first tier, IPv6 has no candidate there and
+/// selects B in the second. Strategy `ac` (`[["a", "c"], ["b"]]`): IPv4
+/// balances over A and C, IPv6 selects A alone in the first tier. The
+/// forwarded policies naming them carry no `family` (both families) and
+/// connections of each family follow their family's selection.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as60b_an_ipv4_only_member_leaves_ipv6_to_the_next_tier() -> Result<()> {
+    let t = build();
+    let ups = [
+        polywan::UplinkSpec::new(Uplink::A),
+        polywan::UplinkSpec::new(Uplink::B),
+        polywan::UplinkSpec::new(Uplink::C).priority(None).ipv4_only(),
+    ];
+    let rules = format!(
+        "[[strategy]]\nname = \"c-first\"\ntiers = [[\"c\"], [\"b\"]]\n\
+         [[strategy]]\nname = \"ac\"\ntiers = [[\"a\", \"c\"], [\"b\"]]\n\
+         [[policy]]\nname = \"to-c-first\"\nprotocol = \"tcp\"\ndestination_port = {TCP_PORT}\nstrategy = \"c-first\"\n\
+         [[policy]]\nname = \"to-ac\"\nprotocol = \"tcp\"\ndestination_port = {TCP_PORT_HTTPS}\nstrategy = \"ac\"\n"
+    );
+    let f = t.start_polywan(&polywan::config(&ups, &Family::ALL, &HealthSpec::fast(), "", &rules))?;
+    f.wait_installed(&t)?;
+    for fam in Family::ALL {
+        wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    }
+    wait_tier(&t, &f, "c-first", Family::V4, 1, &["c"])?;
+    wait_tier(&t, &f, "c-first", Family::V6, 2, &["b"])?;
+    wait_tier(&t, &f, "ac", Family::V4, 1, &["a", "c"])?;
+    wait_tier(&t, &f, "ac", Family::V6, 1, &["a"])?;
+    let on = |fam: Family, port: u16| {
+        t.connect_to(
+            Node::Client,
+            &servers(fam, 1, 20, port),
+            20,
+            false,
+            Duration::from_secs(2),
+        )
+    };
+    let share = |r: &[testbed::traffic::ConnResult], u: Uplink| tally(r).get(&Some(u)).copied().unwrap_or(0);
+    let r = on(Family::V4, TCP_PORT)?;
+    assert_eq!(share(&r, Uplink::C), 20, "c-first, IPv4 on C: {:?}", tally(&r));
+    let r = on(Family::V6, TCP_PORT)?;
+    assert_eq!(
+        share(&r, Uplink::B),
+        20,
+        "c-first, IPv6 on the next tier's B: {:?}",
+        tally(&r)
+    );
+    let r = on(Family::V4, TCP_PORT_HTTPS)?;
+    assert!(
+        share(&r, Uplink::A) > 0 && share(&r, Uplink::C) > 0 && share(&r, Uplink::A) + share(&r, Uplink::C) == 20,
+        "ac, IPv4 over A and C: {:?}",
+        tally(&r)
+    );
+    let r = on(Family::V6, TCP_PORT_HTTPS)?;
+    assert_eq!(share(&r, Uplink::A), 20, "ac, IPv6 on A alone: {:?}", tally(&r));
+    Ok(())
+}
+
+/// AS-54 (FR-CFG-13, INV-3, INV-4), policy families with IPv6 managed
+/// through A and B: C enables IPv4 only, and two forwarded policies without
+/// `family` name it, a terminal one (TCP 443, `fallback = "block"`) and a
+/// falling-through one (the echo port). IPv4 connections of both leave
+/// through C. In IPv6 the selection has no member (status reason `empty`):
+/// the terminal policy's connections are rejected, nothing of them
+/// leaving through any uplink, and the falling-through policy's take the
+/// default stage (balanced over A and B). The contradictory and unsupported
+/// cases are refused by `config::tests::as54_*`.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as54_family_less_policies_over_an_ipv4_only_member() -> Result<()> {
+    let t = build();
+    let ups = [
+        polywan::UplinkSpec::new(Uplink::A),
+        polywan::UplinkSpec::new(Uplink::B),
+        polywan::UplinkSpec::new(Uplink::C).priority(None).ipv4_only(),
+    ];
+    let rules = format!(
+        "[[policy]]\nname = \"term\"\nprotocol = \"tcp\"\ndestination_port = {TCP_PORT_HTTPS}\nuplink = \"c\"\nfallback = \"block\"\n\
+         [[policy]]\nname = \"fall\"\nprotocol = \"tcp\"\ndestination_port = {TCP_PORT}\nuplink = \"c\"\n"
+    );
+    let f = t.start_polywan(&polywan::config(&ups, &Family::ALL, &HealthSpec::fast(), "", &rules))?;
+    f.wait_installed(&t)?;
+    for fam in Family::ALL {
+        wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    }
+    wait_tier(&t, &f, "uplink:c", Family::V4, 1, &["c"])?;
+    let (m, _, reason) = selection_of(&f, "uplink:c", Family::V6)?;
+    assert!(m.is_empty() && reason == "empty", "uplink:c in IPv6: {m:?} {reason}");
+    let on = |fam: Family, port: u16| {
+        t.connect_to(
+            Node::Client,
+            &servers(fam, 1, 20, port),
+            20,
+            false,
+            Duration::from_secs(2),
+        )
+    };
+    let share = |r: &[testbed::traffic::ConnResult], u: Uplink| tally(r).get(&Some(u)).copied().unwrap_or(0);
+    for port in [TCP_PORT_HTTPS, TCP_PORT] {
+        let r = on(Family::V4, port)?;
+        assert_eq!(share(&r, Uplink::C), 20, "IPv4, port {port}, on C: {:?}", tally(&r));
+    }
+    counter(
+        &t,
+        "term6",
+        &format!("meta nfproto ipv6 oifname {{ \"wana\", \"wanb\", \"ppp0\" }} tcp dport {TCP_PORT_HTTPS}"),
+    )?;
+    assert_rejected(&on(Family::V6, TCP_PORT_HTTPS)?);
+    assert_eq!(
+        counter_value(&t, "term6")?,
+        0,
+        "nothing of the terminal policy's IPv6 leaves"
+    );
+    let r = on(Family::V6, TCP_PORT)?;
+    assert!(
+        r.iter().all(|c| c.outcome == Outcome::Ok)
+            && share(&r, Uplink::A) > 0
+            && share(&r, Uplink::B) > 0
+            && share(&r, Uplink::A) + share(&r, Uplink::B) == 20,
+        "the falling-through policy's IPv6 balanced over A and B: {:?}",
+        tally(&r)
+    );
+    Ok(())
+}
+
 per_family!(as61a_a_user_policy_with_selectors_routes_what_it_matches);
 
 /// AS-61 (FR-POL-5, INV-2, INV-4), a non-terminal `user` policy with
@@ -3780,10 +3939,13 @@ fn ks_core_unmanaged_family_is_blocked() -> Result<()> {
 /// nothing reaches any provider) and `kill_switch_unmanaged_default` names
 /// ppp0. Then IPv6 is enabled on A and B by a reload: the managed family
 /// has no tail and still sends nothing through ppp0 (its final guard).
-/// AS-100's other cases (metric tie, site route, bound socket, overlay
-/// transport, foreign rule after the tail, the exception sweep, cleanup)
-/// are pending in the trace map; the unit tests cover the transitions,
-/// the teardown and the sweep's selection.
+/// AS-100's other cases: the metric tie, the site route, the bound socket,
+/// the foreign rule after the tail, the transitions and cleanup are
+/// `as100_ties_sites_bound_sockets_foreign_rules_and_transitions`, the
+/// overlay transport `as100_an_overlay_with_an_ipv6_endpoint_connects_through_an_uplink`,
+/// the exception sweep `as100_a_cached_exception_through_the_undeclared_line_is_deleted`;
+/// the unit tests cover the transitions, the teardown and the sweep's
+/// selection.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as100_an_unmanaged_family_is_blocked_on_undeclared_interfaces() -> Result<()> {
@@ -3936,6 +4098,329 @@ EOF"#
     f.wait_log(&t, "deleted the cached IPv6 routes to", 1, Duration::from_secs(5))?;
     let c = t.connect_to(Node::Router, &[server], 3, false, Duration::from_secs(2))?;
     assert!(all_blocked(&c), "the server once cached: {c:?}");
+    drop(f);
+    Ok(())
+}
+
+/// The metric of `dev`'s IPv6 default route in the router's main table.
+fn v6_default_metric(t: &Topology, dev: &str) -> Result<Option<u32>> {
+    let out = t.router().ip(&format!("-6 route show default dev {dev}"))?;
+    Ok(out.lines().find_map(|l| {
+        let mut w = l.split_whitespace();
+        w.find(|x| *x == "metric")?;
+        w.next()?.parse().ok()
+    }))
+}
+
+/// AS-100's other cases (FR-KS-6, FR-KS-7, FR-ROUTE-10), IPv4-only with the
+/// kill switch on, A and B and the undeclared PPPoE line C receiving IPv6
+/// defaults from their providers' advertisements. Before the first start,
+/// a priority-less IPv6 rule looking up a table whose default goes through
+/// ppp0: the kernel places it at 32765, reported as
+/// `foreign_rule_after_guard`. ppp0's default with the uplinks' metric (a
+/// tie): `kill_switch_unmanaged_default` names ppp0 and IPv6, and FR-KS-6's
+/// message names lines a and b; router and forwarded IPv6 traffic fails at
+/// once. A site network routed through ppp0 stays reachable and is listed
+/// in `unmanaged_egress_interface`; an IPv6 socket bound to ppp0 gets
+/// `ENETUNREACH`. ppp0's default withdrawn: `kill_switch_unmanaged_default`
+/// clears. The tail exists exactly while the kill switch is on and IPv6 is
+/// not managed: with A's and B's global IPv6 addresses removed (otherwise
+/// enabling the kill switch or removing IPv6 is a reload FR-KS-6 rejects),
+/// reloads turning the kill switch off and on, then enabling
+/// IPv6 and removing it again, sampled every 20 ms, never leave IPv6 without
+/// the tail's guard or its final guard while the kill switch stays on;
+/// stopped (`on_shutdown = "keep"`) it stays, `cleanup` removes it.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as100_ties_sites_bound_sockets_foreign_rules_and_transitions() -> Result<()> {
+    const ENETUNREACH: i32 = 101;
+    let t = build_with(testbed::topology::Options {
+        ipv6_leak_sink: false,
+        ..Default::default()
+    });
+    let r = t.router();
+    r.sysctl_set("net.ipv6.conf.all.forwarding", "1")?;
+    for u in [Uplink::A, Uplink::B, Uplink::C] {
+        t.wait_for("the IPv6 default route back", Duration::from_secs(30), || {
+            Ok(t.os_default_route(u, Family::V6)?.is_some())
+        })?;
+    }
+    // Before the first start: a rule without a priority.
+    r.ip("-6 route add default dev ppp0 table 300")?;
+    r.ip("-6 rule add lookup 300")?;
+    assert!(
+        r.ip("-6 rule show")?
+            .lines()
+            .any(|l| l.starts_with("32765:") && l.contains("lookup 300")),
+        "the kernel's priority for it: {}",
+        r.ip("-6 rule show")?
+    );
+    let v4 = ks_core_config(&[Family::V4]);
+    let mut f = ks_core_start(&t, &v4, &[Family::V4])?;
+    let finding_with = |code: ::polywan::doc::Code, needles: &[&str]| -> Result<bool> {
+        let s = f.status()?;
+        Ok(s["findings"]["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|x| x["code"] == code.as_str())
+            .any(|x| {
+                let x = x.to_string();
+                needles.iter().all(|n| x.contains(n))
+            }))
+    };
+    let wait_finding = |code: ::polywan::doc::Code, needles: &[&str]| -> Result<()> {
+        t.wait_for(
+            &format!("{} {needles:?}", code.as_str()),
+            Duration::from_secs(20),
+            || finding_with(code, needles),
+        )
+        .map(drop)
+        .with_context(|| f.status().map(|s| format!("{:#}", s["findings"])).unwrap_or_default())
+    };
+    wait_finding(::polywan::doc::Code::ForeignRuleAfterGuard, &["32765"])?;
+
+    // The tie.
+    let tie = v6_default_metric(&t, "wana")?;
+    assert!(
+        tie.is_some() && tie == v6_default_metric(&t, "ppp0")? && tie == v6_default_metric(&t, "wanb")?,
+        "a tie: {}",
+        r.ip("-6 route show default")?
+    );
+    wait_finding(::polywan::doc::Code::KillSwitchUnmanagedDefault, &["ppp0", "IPv6"])?;
+    for line in ["a/ipv6", "b/ipv6"] {
+        wait_finding(::polywan::doc::Code::KillSwitchUnmanagedFamily, &[line, "IPv6"])?;
+    }
+    let _router_servers = serve_in(&t, Node::Router)?;
+    let timeout = Duration::from_secs(2);
+    let dsts = servers(Family::V6, 1, 3, TCP_PORT);
+    // Rejected at routing (the router's own: `ENETUNREACH`), nothing
+    // reaching any provider, C's included.
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let c = t.connect_to(Node::Client, &dsts, 3, false, timeout)?;
+    assert!(all_blocked(&c), "the tie, forwarded: {c:?}");
+    let c = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
+    assert!(
+        all_blocked(&c) && c.iter().all(|c| c.errno == Some(ENETUNREACH)),
+        "the tie, the router's: {c:?}"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    no_server_traffic(&egress.since(&mark)?, "the tie");
+
+    // A site network through ppp0: reachable, and listed.
+    let _site_server = serve_in(&t, Node::IspC)?;
+    t.ns(Node::IspC).ip("-6 addr add 2001:db8:73::1/128 dev lo")?;
+    r.ip("-6 route add 2001:db8:73::/64 dev ppp0")?;
+    let c = t.connect_to(Node::Router, &[endpoint("2001:db8:73::1", TCP_PORT)], 2, false, timeout)?;
+    assert!(c.iter().all(|c| c.outcome == Outcome::Ok), "the site network: {c:?}");
+    wait_finding(
+        ::polywan::doc::Code::UnmanagedEgressInterface,
+        &["ppp0", "2001:db8:73::/64"],
+    )?;
+
+    // A socket bound to ppp0.
+    let c = t.connect_bound(
+        Node::Router,
+        &dsts,
+        3,
+        false,
+        timeout,
+        &testbed::agent::Binding {
+            source: None,
+            device: Some("ppp0".to_owned()),
+        },
+    )?;
+    assert!(
+        c.iter()
+            .all(|c| c.outcome != Outcome::Ok && c.errno == Some(ENETUNREACH)),
+        "bound to ppp0: {c:?}"
+    );
+
+    // ppp0's default withdrawn (its advertisements' defaults refused).
+    r.sysctl(&["net.ipv6.conf.ppp0.accept_ra_defrtr=0"])?;
+    r.ip("-6 route del default dev ppp0")?;
+    t.wait_for("kill_switch_unmanaged_default cleared", Duration::from_secs(20), || {
+        Ok(!finding_with(
+            ::polywan::doc::Code::KillSwitchUnmanagedDefault,
+            &["ppp0"],
+        )?)
+    })
+    .with_context(|| f.status().map(|s| format!("{:#}", s["findings"])).unwrap_or_default())?;
+
+    // The tail across the transitions. A reload that introduces the
+    // conflict itself (enabling the kill switch, removing IPv6) is rejected
+    // while a line holds global IPv6 addresses (FR-KS-6): A's and B's
+    // removed, their advertisements' defaults kept.
+    for wan in ["wana", "wanb"] {
+        r.sysctl(&[&format!("net.ipv6.conf.{wan}.autoconf=0")])?;
+        r.ip(&format!("-6 addr flush dev {wan} scope global"))?;
+    }
+    let tail = || -> Result<Vec<String>> {
+        Ok(polywan_rules(&t, Family::V6)?
+            .into_iter()
+            .filter(|l| l.starts_with("325"))
+            .collect())
+    };
+    // The tail: its anchor, its main-table lookup and its guard.
+    let has_tail = || -> Result<bool> {
+        let rules = tail()?;
+        Ok(rules.iter().any(|l| l.starts_with("32500:") && l.contains("nop"))
+            && rules
+                .iter()
+                .any(|l| l.starts_with("32502:") && l.contains("lookup main") && l.contains("suppress_prefixlength 7"))
+            && rules
+                .iter()
+                .any(|l| l.starts_with("32503:") && l.contains("unreachable")))
+    };
+    assert!(has_tail()?, "the tail with the kill switch on: {:?}", tail()?);
+    let off = v4.replace("overlay_kill_switch = true", "overlay_kill_switch = false");
+    let dual = ks_core_config(&[Family::V4, Family::V6]);
+    // A reload while the IPv6 rules are sampled: with the kill switch on
+    // throughout, every sample holds the tail's guard or IPv6's final guard.
+    let sampled = |config: &str, guarded: bool| -> Result<()> {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let bare = std::thread::scope(|sc| -> Result<Vec<String>> {
+            let sampler = sc.spawn(|| -> Result<Vec<String>> {
+                let mut bare = Vec::new();
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    // As fast as `ip` answers: the transitions' order is
+                    // `reconcile::tests::fr_ks_6_the_tail_follows_the_family_handoffs`.
+                    let rules = r.ip("-6 rule show")?;
+                    let guard = |l: &str| {
+                        (l.starts_with("32503:") || l.starts_with("1699:"))
+                            && l.contains("unreachable")
+                            && l.contains("proto 249")
+                    };
+                    if !rules.lines().any(guard) {
+                        bare.push(rules);
+                    }
+                }
+                Ok(bare)
+            });
+            let reloaded = f.reload_with(config);
+            std::thread::sleep(Duration::from_secs(2));
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let bare = sampler.join().expect("the sampler")?;
+            reloaded?;
+            Ok(bare)
+        })?;
+        if guarded {
+            assert!(
+                bare.is_empty(),
+                "IPv6 without a guard during the reload: {:?}",
+                bare.first()
+            );
+        }
+        Ok(())
+    };
+    sampled(&off, false)?;
+    t.wait_for(
+        "the tail removed with the kill switch off",
+        Duration::from_secs(10),
+        || Ok(tail()?.is_empty()),
+    )?;
+    sampled(&v4, false)?;
+    t.wait_for(
+        "the tail back with the kill switch on",
+        Duration::from_secs(10),
+        has_tail,
+    )?;
+    // The handoffs in the kernel's own order: the incoming guard added
+    // before the outgoing one is deleted (IPv4's rules do not change here,
+    // and only IPv6 has a tail).
+    let guard_added =
+        |pref: &'static str| move |l: &str| !l.contains("Deleted") && l.contains(pref) && l.contains("unreachable");
+    let guard_deleted = |pref: &'static str| move |l: &str| l.contains("Deleted") && l.contains(pref);
+    let ordered = |m: &testbed::netns::Monitor, added: &'static str, deleted: &'static str| -> Result<()> {
+        // Both notifications read first: the monitor's reader may lag.
+        t.wait_for(
+            &format!("{added} added and {deleted} deleted"),
+            Duration::from_secs(5),
+            || Ok(m.position(guard_added(added)).is_some() && m.position(guard_deleted(deleted)).is_some()),
+        )?;
+        let (a, d) = (m.position(guard_added(added)), m.position(guard_deleted(deleted)));
+        assert!(
+            a < d,
+            "{added} added (notification {a:?}) before {deleted} deleted ({d:?})"
+        );
+        Ok(())
+    };
+    let monitor = r.monitor_routing()?;
+    sampled(&dual, true)?;
+    t.wait_for("the tail removed with IPv6 managed", Duration::from_secs(30), || {
+        Ok(tail()?.is_empty())
+    })?;
+    ordered(&monitor, "1699:", "32503:")?;
+    let monitor = r.monitor_routing()?;
+    sampled(&v4, true)?;
+    t.wait_for("the tail back with IPv6 unmanaged", Duration::from_secs(30), has_tail)?;
+    ordered(&monitor, "32503:", "1699:")?;
+
+    // Stopped, it stays (`on_shutdown = "keep"`); cleanup removes it.
+    f.stop()?;
+    assert!(has_tail()?, "the tail stays while PolyWAN is stopped");
+    polywan::succeeded(f.cli_config(&["cleanup"])?)?;
+    assert!(tail()?.is_empty(), "cleanup removes the tail: {:?}", tail()?);
+    Ok(())
+}
+
+/// AS-100's overlay case (FR-KS-6, FR-ROUTE-7), IPv4-only with the kill
+/// switch on: wg0 (wg-quick), brought up after PolyWAN started, reaches its
+/// server over IPv6, a family no line enables, the uplinks' and ppp0's
+/// defaults chosen by the main table (an uplink for the endpoint). The
+/// tail answers the declared transport with the main table's choice: the
+/// handshake completes and the router's IPv4 traffic runs in the tunnel,
+/// the transport leaving through an uplink and never through ppp0.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as100_an_overlay_with_an_ipv6_endpoint_connects_through_an_uplink() -> Result<()> {
+    let t = build_with(testbed::topology::Options {
+        ipv6_leak_sink: false,
+        ..Default::default()
+    });
+    for u in [Uplink::A, Uplink::B, Uplink::C] {
+        t.wait_for("the IPv6 default route", Duration::from_secs(30), || {
+            Ok(t.os_default_route(u, Family::V6)?.is_some())
+        })?;
+    }
+    let endpoint = testbed::plan::wg_endpoint(1, Family::V6);
+    for (name, devs) in [("wg_up", "\"wana\", \"wanb\""), ("wg_ppp", "\"ppp0\"")] {
+        counter(
+            &t,
+            name,
+            &format!("oifname {{ {devs} }} ip6 daddr {endpoint} meta l4proto udp"),
+        )?;
+    }
+    // ppp0 keeps an IPv6 default, behind the uplinks' (their metric ties
+    // with its advertised one).
+    let r = t.router();
+    r.sysctl(&["net.ipv6.conf.ppp0.accept_ra_defrtr=0"])?;
+    r.ip("-6 route del default dev ppp0")?;
+    r.ip("-6 route add default dev ppp0 metric 2048")?;
+    // The main table's choice for the endpoint, before the tail exists
+    // (after, an unmarked lookup meets its guard).
+    let route = r.ip(&format!("-6 route get {endpoint}"))?;
+    assert!(
+        route.contains("dev wana") || route.contains("dev wanb"),
+        "the main table's choice for the endpoint is an uplink: {route}"
+    );
+    // PolyWAN first (wg0 declared and absent), so that every handshake of
+    // the tunnel happens under the kill switch and the tail.
+    let f = ks_core_start(&t, &ks_core_config(&[Family::V4]), &[Family::V4])?;
+    wg_quick(&t, Family::V6, Some(1))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(20))
+        .with_context(|| f.status().map(|s| format!("{:#}", s["overlays"])).unwrap_or_default())?;
+    let r = t.connect_to(
+        Node::Router,
+        &servers(Family::V4, 1, 4, TCP_PORT),
+        4,
+        false,
+        Duration::from_secs(3),
+    )?;
+    assert!(through_tunnel(&r), "the router's IPv4 traffic in wg0: {r:?}");
+    assert!(counter_value(&t, "wg_up")? > 0, "the transport through an uplink");
+    assert_eq!(counter_value(&t, "wg_ppp")?, 0, "nothing of the transport through ppp0");
     drop(f);
     Ok(())
 }

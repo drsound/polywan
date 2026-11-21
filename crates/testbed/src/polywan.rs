@@ -38,6 +38,8 @@ pub struct UplinkSpec {
     /// Settings appended to the IPv4 section and to the IPv6 section.
     ipv4_settings: String,
     ipv6_settings: String,
+    /// Whether the uplink enables IPv6 when the configuration manages it.
+    ipv6: bool,
 }
 
 impl UplinkSpec {
@@ -51,7 +53,15 @@ impl UplinkSpec {
             ipv6_nat: Some("masquerade"),
             ipv4_settings: String::new(),
             ipv6_settings: String::new(),
+            ipv6: true,
         }
+    }
+
+    /// No IPv6 section: the uplink enables IPv4 only, whatever families
+    /// the configuration manages through other uplinks.
+    pub fn ipv4_only(mut self) -> UplinkSpec {
+        self.ipv6 = false;
+        self
     }
 
     pub fn priority(mut self, p: Option<u16>) -> UplinkSpec {
@@ -186,6 +196,7 @@ pub fn config(uplinks: &[UplinkSpec], families: &[Family], health: &HealthSpec, 
                     s += "[uplink.ipv4]\n";
                     s += &u.ipv4_settings;
                 }
+                Family::V6 if !u.ipv6 => {}
                 Family::V6 => {
                     s += "[uplink.ipv6]\n";
                     if let Some(nat) = u.ipv6_nat {
@@ -380,6 +391,22 @@ impl Polywan {
     /// and the host sees them. The daemon runs as a child of the test: the
     /// sandbox's own cases run under the unit.
     pub fn use_groups(&mut self, t: &Topology) -> Result<()> {
+        self.groups_wrapper(t, "")
+    }
+
+    /// [`Polywan::use_groups`], the daemon and its CLI then running with
+    /// the packaged unit's capabilities except `CAP_BPF` (and without
+    /// `CAP_SYS_ADMIN`, which the unit does not have either and which would
+    /// allow `bpf(2)` too): a system where groups are unavailable for a
+    /// missing feature (AS-56).
+    pub fn use_groups_without_bpf(&mut self, t: &Topology) -> Result<()> {
+        self.groups_wrapper(
+            t,
+            "setpriv --inh-caps=-all --bounding-set=-all,+net_admin,+net_raw,+setuid,+setgid,+kill,+chown -- ",
+        )
+    }
+
+    fn groups_wrapper(&mut self, t: &Topology, prefix: &str) -> Result<()> {
         self.direct();
         self.set_env("POLYWAN_TEST_PIN_DIR", &t.pin_dir().display().to_string());
         // The host's manager is shared: never reloaded by a run.
@@ -387,7 +414,7 @@ impl Polywan {
         let base = t.host_mounts()?;
         let wrapper = t.exec_dir()?.join("polywan-groups.sh");
         let script = format!(
-            "#!/bin/sh\nset -e\nfor d in cgroup bpf; do\n  mount --bind '{}'/$d /sys/fs/$d\ndone\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nset -e\nfor d in cgroup bpf; do\n  mount --bind '{}'/$d /sys/fs/$d\ndone\nexec {prefix}'{}' \"$@\"\n",
             base.display(),
             self.bin.display()
         );

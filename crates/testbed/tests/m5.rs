@@ -270,6 +270,319 @@ fn as62d_a_terminal_policy_reaches_an_overlay(fam: Family) -> Result<()> {
     Ok(())
 }
 
+per_family!(as61c_a_falling_through_policy_reaches_the_overlay);
+
+/// AS-61 (FR-POL-5), a falling-through local policy with a usable overlay:
+/// user 1001 to B (`fallback = "balance"`) and wg0 (wg-quick, table 51820,
+/// the overlay default). While B is healthy, user 1001's connections stay
+/// on B, the policy keeping precedence over the overlay, and root's go into
+/// wg0; with B's probes failing the selection is empty and user 1001's
+/// connections reach the overlay, nothing of them leaving in clear through
+/// an uplink. Without an overlay the policy falls through to balancing
+/// (as61a).
+fn as61c_a_falling_through_policy_reaches_the_overlay(fam: Family) -> Result<()> {
+    let t = build();
+    wg_quick(&t, fam, Some(1))?;
+    let policy = "[[policy]]\nname = \"u1\"\nscope = \"local\"\nuser = 1001\nuplink = \"b\"\n";
+    let f = t.start_polywan(&overlay_config(&[fam], &["wg0"], "", policy))?;
+    f.wait_installed(&t)?;
+    wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(10))?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    let user = testbed::Local {
+        uid: 1001,
+        gid: 1001,
+        cgroup: None,
+    };
+    let timeout = Duration::from_secs(3);
+    let dsts = servers(fam, 160, 6, TCP_PORT);
+    let r = t.connect_as(Node::Router, &user, &dsts, 6, false, timeout, &Default::default())?;
+    assert!(
+        r.iter()
+            .all(|c| c.outcome == Outcome::Ok && c.uplink() == Some(Uplink::B)),
+        "{fam}: user 1001 on B while it is healthy: {r:?}"
+    );
+    let r = t.connect_to(Node::Router, &dsts, 6, false, timeout)?;
+    assert!(through_tunnel(&r), "{fam}: root into wg0: {r:?}");
+
+    t.drop_probe_echoes(Uplink::B, 1)?;
+    wait_members(&t, fam, &["wana"], Duration::from_secs(10))?;
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let r = t.connect_as(Node::Router, &user, &dsts, 6, false, timeout, &Default::default())?;
+    assert!(
+        through_tunnel(&r),
+        "{fam}: the selection empty, user 1001 into wg0: {r:?}"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let prefix: testbed::plan::Prefix = match fam {
+        Family::V4 => "198.18.100.160/28",
+        Family::V6 => "2001:db8:ff00::a0/124",
+    }
+    .parse()?;
+    let clear: Vec<_> = egress
+        .since(&mark)?
+        .into_iter()
+        .filter(|(_, p)| p.to(&prefix))
+        .collect();
+    no_server_traffic(&clear, &format!("{fam}: user 1001's connections in clear"));
+    Ok(())
+}
+
+per_family!(as19_reordered_overlays_keep_their_ids);
+
+/// AS-19 (FR-MARK-4), overlays among the blocks reordered: wg0 and wg1
+/// declared after the uplinks take ids 3 and 4; a reload that lists wg1
+/// before wg0, and both before the uplinks' blocks, moves no id, and flows
+/// through A and B continue across it.
+fn as19_reordered_overlays_keep_their_ids(fam: Family) -> Result<()> {
+    let t = build();
+    for wg in ["wg0", "wg1"] {
+        t.router().ip(&format!("link add {wg} type wireguard"))?;
+    }
+    let f = t.start_polywan(&overlay_config(&[fam], &["wg0", "wg1"], "", ""))?;
+    f.wait_installed(&t)?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    let expected = |what: &str| -> Result<()> {
+        assert_eq!(
+            bindings(&f, "uplink")?,
+            [("a".into(), 1, true), ("b".into(), 2, true)],
+            "{what}: uplinks"
+        );
+        assert_eq!(
+            bindings(&f, "overlay")?,
+            [("wg0".into(), 3, true), ("wg1".into(), 4, true)],
+            "{what}: overlays"
+        );
+        Ok(())
+    };
+    expected("at the start")?;
+    let flows = start_flows(&t, fam, 20, 10)?;
+    std::thread::sleep(Duration::from_millis(500));
+    // The overlays' blocks first, wg1 before wg0.
+    let config = overlay_config(&[fam], &[], "", "");
+    let (head, uplinks) = config.split_at(config.find("[[uplink]]").context("an uplink block")?);
+    f.reload_with(&format!(
+        "{head}[[overlay]]\ninterface = \"wg1\"\n[[overlay]]\ninterface = \"wg0\"\n{uplinks}"
+    ))?;
+    expected("after the reload")?;
+    std::thread::sleep(Duration::from_secs(1));
+    flows_on_continuous(flows, &[Uplink::A, Uplink::B])?;
+    Ok(())
+}
+
+/// The kill switch's chains of PolyWAN's table and the chains that jump to
+/// its stages, their counters left out.
+fn stage_chains(t: &Topology) -> Result<String> {
+    let table = t.router().run("nft", ["list", "table", "inet", "polywan"])?;
+    let mut out = String::new();
+    let mut inside = false;
+    for line in table.lines() {
+        let l = line.trim();
+        if l.starts_with("chain ") {
+            inside = ["chain ks_", "chain forward_filter ", "chain output_filter "]
+                .iter()
+                .any(|c| l.starts_with(c));
+        }
+        if inside {
+            let l = match l.find("counter packets") {
+                Some(i) => {
+                    let rest = &l[i..];
+                    let end = rest.find(" bytes ").map_or(rest.len(), |b| {
+                        let after = &rest[b + 7..];
+                        b + 7 + after.find(' ').unwrap_or(after.len())
+                    });
+                    format!("{}counter{}", &l[..i], &rest[end..])
+                }
+                None => l.to_owned(),
+            };
+            out += &l;
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+per_family!(as47_partial_artifacts_of_each_2_1_kind_are_repaired);
+
+/// AS-47 (FR-REC-8, FR-REC-1), partial artifacts of 2.1's kinds with live
+/// marks and a recent checkpoint, per family: wg0 (wg-quick) with the kill switch
+/// on, a forwarded policy (TCP 443 to A) and a local one (user 1001 to B).
+/// Killed, then each kind removed in turn before the restart: the
+/// selection rules, the `nop` landings, the local policy pairs, the overlay
+/// rules (bypass, pinned, default), the overlay's pinned rule alone, the
+/// kill switch's stages, the jump to its forward stage alone, its final
+/// stage's hook alone (the chain and its jump kept). Each start
+/// is `repaired`, with the rules and the stages as before; a connection of
+/// user 1001 pinned to B, whose artifacts stay intact, runs uninterrupted
+/// across the eight restarts; after each repair, new connections are routed
+/// as configured (user 1001 on B, 443 from the LAN on A, the router's own
+/// into wg0); a LAN flow pinned to wg0 across the overlay rules' removal,
+/// a damaged path, resumes once repaired.
+fn as47_partial_artifacts_of_each_2_1_kind_are_repaired(fam: Family) -> Result<()> {
+    let t = build();
+    wg_quick(&t, fam, Some(1))?;
+    let policies = format!(
+        "[[policy]]\nname = \"https-a\"\nprotocol = \"tcp\"\ndestination_port = {TCP_PORT_HTTPS}\nuplink = \"a\"\n\
+         [[policy]]\nname = \"u1\"\nscope = \"local\"\nuser = 1001\nuplink = \"b\"\n"
+    );
+    let mut f = t.start_polywan(&overlay_config(
+        &[fam],
+        &["wg0"],
+        "overlay_kill_switch = true",
+        &policies,
+    ))?;
+    f.wait_installed(&t)?;
+    wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(10))?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    t.wait_for("the kill switch's stages", Duration::from_secs(10), || {
+        Ok(stages_installed(&t))
+    })?;
+    let rules = polywan_rules(&t, fam)?;
+    let stages = stage_chains(&t)?;
+    let pref = |r: &str| r.split(':').next().and_then(|p| p.trim().parse::<u32>().ok());
+    let user = testbed::Local {
+        uid: 1001,
+        gid: 1001,
+        cgroup: None,
+    };
+    let timeout = Duration::from_secs(3);
+    let routed = |when: &str| -> Result<()> {
+        let r = t.connect_as(
+            Node::Router,
+            &user,
+            &servers(fam, 60, 4, TCP_PORT),
+            4,
+            false,
+            timeout,
+            &Default::default(),
+        )?;
+        assert!(
+            r.iter()
+                .all(|c| c.outcome == Outcome::Ok && c.uplink() == Some(Uplink::B)),
+            "{when}: user 1001 on B: {r:?}"
+        );
+        let r = t.connect_to(Node::Client, &servers(fam, 70, 4, TCP_PORT_HTTPS), 4, false, timeout)?;
+        assert!(
+            r.iter()
+                .all(|c| c.outcome == Outcome::Ok && c.uplink() == Some(Uplink::A)),
+            "{when}: 443 from the LAN on A: {r:?}"
+        );
+        let r = t.connect_to(Node::Router, &servers(fam, 80, 4, TCP_PORT), 4, false, timeout)?;
+        assert!(through_tunnel(&r), "{when}: the router's own into wg0: {r:?}");
+        Ok(())
+    };
+    routed("at the start")?;
+    let pinned = t.start_flow_as(
+        Node::Router,
+        &user,
+        std::net::SocketAddr::new(testbed::plan::server(fam, 90), TCP_PORT),
+        Duration::from_millis(50),
+    )?;
+    std::thread::sleep(Duration::from_millis(500));
+
+    type Damage<'a> = Box<dyn Fn() -> Result<()> + 'a>;
+    // Inclusive ranges of priorities.
+    let delete_rules = |range: &'static [(u32, u32)]| -> Damage<'_> {
+        let rules = &rules;
+        let t = &t;
+        Box::new(move || {
+            let mut n = 0;
+            for r in rules {
+                if let Some(p) = pref(r)
+                    && range.iter().any(|(a, b)| (*a..=*b).contains(&p))
+                {
+                    t.router().ip(&format!("{} rule del pref {p}", fam.flag()))?;
+                    n += 1;
+                }
+            }
+            anyhow::ensure!(n > 0, "no rule in {range:?}");
+            Ok(())
+        })
+    };
+    let kinds: Vec<(&str, Damage<'_>)> = vec![
+        ("selection rules", delete_rules(&[(1401, 1431)])),
+        (
+            "landings",
+            delete_rules(&[(1104, 1104), (1199, 1199), (1578, 1578), (1583, 1583), (1601, 1601)]),
+        ),
+        ("local policy pairs", delete_rules(&[(1500, 1577)])),
+        (
+            "overlay rules",
+            delete_rules(&[(1105, 1120), (1203, 1203), (1584, 1599)]),
+        ),
+        ("overlay's pinned rule alone", delete_rules(&[(1203, 1203)])),
+        (
+            "kill switch stages",
+            Box::new(|| {
+                t.router().nft(
+                    "flush chain inet polywan ks_post\nflush chain inet polywan ks_output\n\
+                     flush chain inet polywan ks_forward\ndelete chain inet polywan ks_final\n",
+                )
+            }),
+        ),
+        // The forward stage intact but unreached.
+        (
+            "forward stage's jump alone",
+            Box::new(|| t.router().nft("flush chain inet polywan forward_filter\n")),
+        ),
+        // The final stage's chain and jump kept, its hook gone.
+        (
+            "final stage's hook alone",
+            Box::new(|| {
+                t.router().nft(
+                    "delete chain inet polywan ks_final\nadd chain inet polywan ks_final\n\
+                     add rule inet polywan ks_final jump ks_post\n",
+                )
+            }),
+        ),
+    ];
+    for (kind, damage) in &kinds {
+        let tunnelled = if *kind == "overlay rules" {
+            let flow = t.start_flow(Node::Client, testbed::plan::server(fam, 95), Duration::from_millis(50))?;
+            std::thread::sleep(Duration::from_millis(500));
+            Some(flow)
+        } else {
+            None
+        };
+        f.kill()?;
+        damage().with_context(|| format!("removing the {kind}"))?;
+        std::thread::sleep(Duration::from_secs(1));
+        f.start(&t)?;
+        f.wait_installed(&t)?;
+        t.wait_for(&format!("{kind}: the layout repaired"), Duration::from_secs(5), || {
+            Ok(polywan_rules(&t, fam)? == rules && stage_chains(&t)? == stages)
+        })
+        .with_context(|| {
+            format!(
+                "rules {:?}\nstages {}",
+                polywan_rules(&t, fam).unwrap_or_default(),
+                stage_chains(&t).unwrap_or_default()
+            )
+        })?;
+        assert_eq!(f.started()?, "repaired", "{kind}");
+        wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(5))?;
+        routed(kind)?;
+        if let Some(flow) = tunnelled {
+            std::thread::sleep(Duration::from_secs(1));
+            let r = flow.stop()?;
+            assert!(
+                r.observed.map(|o| tunnel_of(o.ip())) == Some(Some(Tunnel::Wireguard(1)))
+                    && r.error.is_none()
+                    && r.received > 0,
+                "{kind}: the flow pinned to wg0 resumed once repaired: {r:?}"
+            );
+        }
+    }
+    let r = pinned.stop()?;
+    assert!(
+        r.uplink() == Some(Uplink::B) && r.continuous(Duration::from_secs(1)),
+        "the connection pinned to B, its artifacts intact, uninterrupted: {r:?}"
+    );
+    Ok(())
+}
+
 /// AS-64's derivation refusals, IPv4 (the family plays no part): each with
 /// FR-ROUTE-7's remedy, its finding only after half a second (PK9-D14),
 /// the rules withdrawn at once; zero mark, mark inside the field, no

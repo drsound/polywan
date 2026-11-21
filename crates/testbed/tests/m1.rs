@@ -1597,8 +1597,8 @@ per_family!(as19_reload_adds_removes_reorders_and_protects_ids);
 /// every binding; `forget uplink` records
 /// its label clear and stays `incomplete`, the id reserved, until the
 /// clear exists (implementation package 10); a fresh state directory
-/// started twice with the same file gives the same ids. Pending here:
-/// overlays among the blocks reordered (package 9).
+/// started twice with the same file gives the same ids. Overlays among
+/// the blocks reordered: m5 `as19_reordered_overlays_keep_their_ids`.
 fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()> {
     let t = build();
     let mut f = t.prepare_polywan(&polywan::family(&ab(), fam))?;
@@ -1794,26 +1794,7 @@ fn as19_forget_uplink_is_repeated_after_a_crash() -> Result<()> {
 
 /// The uplink bindings `status` shows: key, number, in use.
 fn uplink_bindings(f: &polywan::Polywan) -> Result<Vec<(String, u64, bool)>> {
-    let status = f.status()?;
-    let kinds = status["bindings"]["kinds"].as_array().context("bindings")?;
-    let uplinks = kinds
-        .iter()
-        .find(|k| k["kind"] == "uplink")
-        .context("uplink bindings")?;
-    let mut v: Vec<(String, u64, bool)> = uplinks["keys"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|b| {
-            (
-                b["key"].as_str().unwrap_or_default().to_owned(),
-                b["number"].as_u64().unwrap_or(0),
-                b["in_use"] == true,
-            )
-        })
-        .collect();
-    v.sort_by_key(|b| b.1);
-    Ok(v)
+    bindings(f, "uplink")
 }
 
 /// The bindings recorded in the manifest: kind, key, number.
