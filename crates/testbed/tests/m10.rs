@@ -232,15 +232,17 @@ fn as86_legitimate_waits_keep_the_keepalives() -> Result<()> {
     let three = polywan::config(&abc(), &[Family::V4], &health, "", &more);
     std::fs::write(&flag, "")?;
     let began = Instant::now();
-    // Its answer may come before the application ends (FR-API-3).
-    let _ = f.reload_with(&three);
+    // Its answer may come before the application ends (FR-API-3): the
+    // raw CLI, whose busy answer is not followed.
+    f.write_config(&three)?;
+    let _ = f.reload_cli();
     t.wait_for("the slow transaction", Duration::from_secs(5), || Ok(slow.exists()))?;
     std::fs::remove_file(&flag)?;
     std::thread::sleep((began + Duration::from_secs(11)).saturating_duration_since(Instant::now()));
     let gap = r.longest_gap(began, Instant::now());
     assert!(gap <= EVERY + SLACK, "9 s transaction: longest gap {gap:?}");
     f.wait_installed(&t)?;
-    polywan::succeeded(f.reload_with(&two)?)?;
+    f.reload_with(&two)?;
     // A slow line: B's attempts wait for their deadline.
     t.netem(Uplink::B, "delay 900ms")?;
     let began = Instant::now();
@@ -260,9 +262,9 @@ fn as86_legitimate_waits_keep_the_keepalives() -> Result<()> {
     assert!(gap <= EVERY + SLACK, "flapping carrier: longest gap {gap:?}");
     // An uplink added and removed: its Probers join and leave.
     let began = Instant::now();
-    polywan::succeeded(f.reload_with(&three)?)?;
+    f.reload_with(&three)?;
     std::thread::sleep(Duration::from_secs(2));
-    polywan::succeeded(f.reload_with(&two)?)?;
+    f.reload_with(&two)?;
     std::thread::sleep(Duration::from_secs(2));
     let gap = r.longest_gap(began, Instant::now());
     assert!(gap <= EVERY + SLACK, "reloads: longest gap {gap:?}");

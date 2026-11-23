@@ -735,10 +735,83 @@ impl Polywan {
     }
 
     /// Replaces the configuration with `config` and reloads it through the
-    /// control socket, which must succeed.
-    pub fn reload_with(&self, config: &str) -> Result<Output> {
+    /// control socket; the reload must be applied. Under the gate's load on
+    /// min a reload's application outlasted the daemon's 8 s command wait
+    /// (the candidate's group checks waiting 3 s for a slow system manager,
+    /// then two-phase offload changes of 1 to 2 s per nft transaction: AS-67
+    /// and AS-88 at dbcd8e1), and the CLI answered `busy` with the request
+    /// taken, as FR-API allows. That answer is followed to the reload's own
+    /// outcome (Codex QG-1, QG-2): among the events after a cursor taken
+    /// before the call, read on the control socket (a reload can remove the
+    /// status socket, AS-51), the `config_reloaded` whose `new` is the
+    /// digest of the file written, `applied` within [`RELOAD_APPLIED`] of
+    /// the answer, with a `MEASURE` line; `partial`, `superseded`, a
+    /// `reload_failed` with that digest or a restarted daemon fail at once.
+    /// An earlier reload of the same bytes whose event comes after the call
+    /// can end the wait: it applied the same content. The bound is a polling
+    /// deadline: the last read may start or finish after it and still end
+    /// the wait. A test of the CLI's
+    /// own answer calls [`Polywan::reload_cli`].
+    pub fn reload_with(&self, config: &str) -> Result<()> {
         self.write_config(config)?;
-        succeeded(self.reload_cli()?).with_context(|| self.log())
+        let digest = file_digest(&self.config)?;
+        let first = self.control_get("/v1/events?limit=1")?;
+        let instance = first["instance"].as_str().unwrap_or_default().to_owned();
+        let mut after = first["latest"].as_u64().unwrap_or(0);
+        let out = self.reload_cli()?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let start = std::time::Instant::now();
+        let answer = output_text(&out);
+        anyhow::ensure!(answer.contains("taken, not yet applied"), "{answer}\n{}", self.log());
+        loop {
+            self.ensure_running()?;
+            let page = self.control_get(&format!("/v1/events?instance={instance}&after={after}"))?;
+            anyhow::ensure!(
+                page["reset"] != true,
+                "the daemon restarted while its reload was followed: {answer}\n{}",
+                self.log()
+            );
+            let events = page["events"].as_array().cloned().unwrap_or_default();
+            for e in &events {
+                after = e["seq"].as_u64().unwrap_or(after);
+                let ours = |key: &str| e[key].as_str() == Some(digest.as_str());
+                if e["type"] == "config_reloaded" && ours("new") {
+                    anyhow::ensure!(
+                        e["reason"] == "applied",
+                        "the reload answered busy ended {}: {e}\n{}",
+                        e["reason"],
+                        self.log()
+                    );
+                    eprintln!(
+                        "MEASURE reload answered busy, applied {:?} after the answer",
+                        start.elapsed()
+                    );
+                    return Ok(());
+                }
+                anyhow::ensure!(
+                    !(e["type"] == "reload_failed" && ours("digest")),
+                    "the reload answered busy failed: {e}\n{}",
+                    self.log()
+                );
+            }
+            anyhow::ensure!(
+                start.elapsed() < RELOAD_APPLIED,
+                "the reload answered busy was not applied within {RELOAD_APPLIED:?}: {answer}\n{}",
+                self.log()
+            );
+            if events.is_empty() {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+
+    /// `GET path` on the control socket, which also serves reads.
+    fn control_get(&self, path: &str) -> Result<serde_json::Value> {
+        let (code, body) = crate::agent::http(&self.control_socket(), "GET", path, "")?;
+        anyhow::ensure!(code == 200, "GET {path}: {code} {body}");
+        Ok(serde_json::from_str(&body)?)
     }
 
     /// `polywan notify-test` on the control socket.
@@ -1004,6 +1077,19 @@ pub fn output_text(out: &Output) -> String {
 
 /// The output of a command that must have succeeded; otherwise an error
 /// with its [`output_text`].
+/// The SHA-256 digest of a file, lowercase hexadecimal: the configuration
+/// digest of FR-CFG-8's events (`sha256sum`, which the suite's machines
+/// have).
+fn file_digest(path: &Path) -> Result<String> {
+    let out = std::process::Command::new("sha256sum").arg(path).output()?;
+    anyhow::ensure!(out.status.success(), "sha256sum: {}", output_text(&out));
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .map(str::to_owned)
+        .context("sha256sum printed nothing")
+}
+
 pub fn succeeded(out: Output) -> Result<Output> {
     anyhow::ensure!(out.status.success(), "{}", output_text(&out));
     Ok(out)

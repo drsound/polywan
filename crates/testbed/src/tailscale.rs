@@ -200,7 +200,10 @@ impl Topology {
             &log,
         )?;
         let daemon = Daemon { child, log };
-        self.wait_for("tailscaled's socket", Duration::from_secs(15), || Ok(socket.exists()))?;
+        // A timeout gives tailscaled's log (seen under load on min: no
+        // socket within 15 s, its log not kept).
+        self.wait_for("tailscaled's socket", Duration::from_secs(15), || Ok(socket.exists()))
+            .with_context(|| fs::read_to_string(&daemon.log).unwrap_or_default())?;
         Ok(Tailscaled { daemon, socket, node })
     }
 

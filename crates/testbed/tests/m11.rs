@@ -608,12 +608,12 @@ fn as88_forget_group_online_and_offline() -> Result<()> {
     wait_attached(&t, f, &k2, &cg2)?;
     let program = assert_one_program(&cg1, "attached")?;
     // One of the shared group's two policies removed: kept.
-    succeeded(f.reload_with(&config(&[unit_policy("one", &one, "b"), unit_policy("two", &two, "c")]))?)?;
+    f.reload_with(&config(&[unit_policy("one", &one, "b"), unit_policy("two", &two, "c")]))?;
     assert_eq!(assert_one_program(&cg1, "a shared policy removed")?, program);
 
     // Online: the group of `one` leaves the configuration, its
     // attachment goes, its number stays reserved until `forget`.
-    succeeded(f.reload_with(&config(&[unit_policy("two", &two, "c")]))?)?;
+    f.reload_with(&config(&[unit_policy("two", &two, "c")]))?;
     f.wait_status(&t, "the removed group detached", Duration::from_secs(10), |s| {
         attached(s, &k1).is_empty()
     })?;
@@ -782,7 +782,7 @@ fn as88_31_group_numbers() -> Result<()> {
     };
     let f = &mut start_groups(&t, &config(&policies(0..31)))?;
     f.wait_settled(&t)?;
-    succeeded(f.reload_with(&config(&policies(1..31)))?)?;
+    f.reload_with(&config(&policies(1..31)))?;
     f.write_config(&config(&policies(1..32)))?;
     let out = f.reload_cli()?;
     let text = polywan::output_text(&out);
@@ -793,7 +793,7 @@ fn as88_31_group_numbers() -> Result<()> {
     );
     let socket = f.control_socket().display().to_string();
     succeeded(f.cli_config(&["forget", "group", &reserved, "--socket", &socket])?)?;
-    succeeded(f.reload_with(&config(&policies(1..32)))?)?;
+    f.reload_with(&config(&policies(1..32)))?;
     Ok(())
 }
 

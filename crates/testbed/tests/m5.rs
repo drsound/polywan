@@ -1413,11 +1413,13 @@ fn as69_tailscaleds_port_443_fallback_leaves_as_its_transport() -> Result<()> {
     ))?;
     let socket = t.dir().join("tailscaled-tailscale0").join("sock");
     f.set_env("POLYWAN_TEST_TAILSCALE_SOCKET", &socket.display().to_string());
+    // A report gives the reads of tailscaled's state (debug lines).
+    f.set_env("POLYWAN_LOG", "debug");
     f.start(&t)?;
     f.wait_installed(&t)?;
     let after = f.latest_event()?;
     t.router().nft(&format!(
-        "table inet tb_syn443 {{\n  counter unmarked {{}}\n  counter marked {{}}\n  chain out {{\n    type filter hook output priority -400; policy accept;\n    ip daddr {ctrl} tcp dport 443 tcp flags syn meta mark & {TAILSCALE:#x} == 0 counter name unmarked\n    ip daddr {ctrl} tcp dport 443 tcp flags syn meta mark & {TAILSCALE:#x} != 0 counter name marked\n  }}\n}}\n"
+        "table inet tb_syn443 {{\n  counter unmarked {{}}\n  counter marked {{}}\n  counter not_transport {{}}\n  counter unmarked_rst {{}}\n  counter unmarked_other {{}}\n  chain out {{\n    type filter hook output priority -400; policy accept;\n    ip daddr {ctrl} tcp dport 443 tcp flags syn meta mark & {TAILSCALE:#x} == 0 counter name unmarked\n    ip daddr {ctrl} tcp dport 443 tcp flags syn meta mark & {TAILSCALE:#x} != 0 counter name marked\n    ip daddr {ctrl} tcp dport 443 tcp flags syn meta mark & {TAILSCALE:#x} != 0x80000 counter name not_transport\n    ip daddr {ctrl} tcp dport 443 tcp flags & rst == rst meta mark & {TAILSCALE:#x} == 0 counter name unmarked_rst\n    ip daddr {ctrl} tcp dport 443 tcp flags & (syn | rst) == 0 meta mark & {TAILSCALE:#x} == 0 counter name unmarked_other\n  }}\n}}\n"
     ))?;
     t.inet().nft(
         "table inet tb_slow8080 {\n  counter arrived443 {}\n  set seen {\n    type ipv4_addr\n    flags dynamic\n  }\n  chain in {\n    type filter hook input priority -400; policy accept;\n    iifname != \"lo\" tcp dport 443 tcp flags syn counter name arrived443\n    iifname != \"lo\" ip daddr @seen tcp dport 8080 ct state new drop\n    iifname != \"lo\" tcp dport 8080 ct state new add @seen { ip daddr }\n  }\n}\n",
@@ -1446,16 +1448,38 @@ fn as69_tailscaleds_port_443_fallback_leaves_as_its_transport() -> Result<()> {
         "{}",
         std::fs::read_to_string(&up.log).unwrap_or_default()
     );
-    let (unmarked, marked) = (syns("unmarked")?, syns("marked")?);
-    assert_eq!(
-        unmarked,
-        0,
-        "tailscaled's port-443 SYNs without its mark ({marked} with it)\n== tailscaled's dials\n{}",
-        tailscaled_dials(&ts.daemon.log)
-    );
     // The record is read about every 10 s.
     std::thread::sleep(Duration::from_secs(12));
-    no_tailscale_reports(&f, after, &tailscaled_dials(&ts.daemon.log))
+    let (unmarked, marked) = (syns("unmarked")?, syns("marked")?);
+    assert_eq!(
+        (unmarked, syns("not_transport")?),
+        (0, 0),
+        "tailscaled's port-443 SYNs: (without its mark, without the transport's value 0x80000), {marked} with a Tailscale mark\n== tailscaled's dials\n{}",
+        tailscaled_dials(&ts.daemon.log)
+    );
+    // A report gives the router's SYNs to port 443 with the transport's
+    // exact value, its unmarked non-SYN packets there (a kernel reset for a
+    // socket tailscaled closed carries no mark), PolyWAN's log lines about
+    // tailscaled and the record, and the kill switch's status (gate at
+    // dbcd8e1 on min: a `kill_switch_blocked` for port 443 with every SYN
+    // marked; hypothesis: an unmarked packet classified before tailscaled's
+    // control address was known).
+    let lines: Vec<_> = f
+        .log()
+        .lines()
+        .filter(|l| l.contains("tailscale") || l.contains("kill_switch_blocked") || l.contains("record"))
+        .map(str::to_owned)
+        .collect();
+    let context = format!(
+        "{}\n== SYNs to {ctrl}:443 without the transport's value {}, with any Tailscale mark {marked}\n== unmarked packets there other than SYNs: resets {}, others {}\n== PolyWAN's lines about tailscaled and the record (last 60)\n{}\n== the kill switch: {}",
+        tailscaled_dials(&ts.daemon.log),
+        syns("not_transport")?,
+        syns("unmarked_rst")?,
+        syns("unmarked_other")?,
+        lines[lines.len().saturating_sub(60)..].join("\n"),
+        f.status().unwrap_or_default()["kill_switch"]
+    );
+    no_tailscale_reports(&f, after, &context)
 }
 
 /// Whether `prefix` is listed in `list` (an array of strings, or of
@@ -5600,7 +5624,7 @@ fn as64_the_next_overlay_takes_the_traffic_while_the_first_waits() -> Result<()>
         &WgClient {
             ifname: "wg1".into(),
             endpoint: fam,
-            fwmark: Some(transport_mark() | 1),
+            fwmark: Some(free_mark(transport_mark() + 1)),
             table: Some(TABLE + 1),
             keepalive: Some(1),
             ..WgClient::default()
@@ -5609,6 +5633,14 @@ fn as64_the_next_overlay_takes_the_traffic_while_the_first_waits() -> Result<()>
     f.wait_status(&t, "wg0 waits, wg1 derived", Duration::from_secs(10), |s| {
         let o = |i: usize| &s["overlays"][i];
         o(0)["waiting"] == "waiting_for_endpoint" && o(1)["derivation"] == "derived" && o(1)["waiting"].is_null()
+    })
+    .with_context(|| {
+        format!(
+            "overlays: {}
+{}",
+            f.status().unwrap_or_default()["overlays"],
+            f.log()
+        )
     })?;
     // wg1's default lookup (B + 585) once its transport's element is in.
     t.wait_for("wg1's overlay default", Duration::from_secs(5), || {

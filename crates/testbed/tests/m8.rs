@@ -969,8 +969,7 @@ fn as83_a_vpn_started_before_polywan(fam: Family) -> Result<()> {
     );
     // A static gateway.
     let a = UplinkSpec::new(Uplink::A).path(fam, &format!("gateway = \"{gw}\""));
-    let out = f.reload_with(&config(fam, &[a, UplinkSpec::new(Uplink::B)], ""))?;
-    anyhow::ensure!(out.status.success(), "reload: {}", polywan::output_text(&out));
+    f.reload_with(&config(fam, &[a, UplinkSpec::new(Uplink::B)], ""))?;
     wait_ready(&t, &f, fam, "configured", Duration::from_secs(3))?;
     let s = f.status()?;
     assert!(
@@ -1249,8 +1248,7 @@ fn as98_a_family_offered_but_not_enabled() -> Result<()> {
             .map(|(_, r)| format!("[[uplink]]{r}"))
             .unwrap_or_default()
     );
-    let out = f.reload_with(&text)?;
-    anyhow::ensure!(out.status.success(), "reload: {}\n{text}", polywan::output_text(&out));
+    f.reload_with(&text)?;
     f.wait_status(&t, "line_family_unused for a only", Duration::from_secs(3), |s| {
         ipv6(s, "a", Code::LineFamilyUnused)
             && !ipv6(s, "b", Code::LineFamilyUnused)
@@ -1330,16 +1328,14 @@ fn as98_ipv4_only_through_translation() -> Result<()> {
     // IPv6 only: no family_not_enabled for A's IPv4 (B still holds its
     // IPv4 address and is reported).
     let v6 = polywan::config(&ab(), &[Family::V6], &HealthSpec::fast(), "", "");
-    let out = f.reload_with(&v6)?;
-    anyhow::ensure!(out.status.success(), "reload: {}", polywan::output_text(&out));
+    f.reload_with(&v6)?;
     f.wait_status(&t, "b's IPv4 reported, not a's", Duration::from_secs(3), |s| {
         let named = |n: &str| of_family(s, Code::FamilyNotEnabled, n, Family::V4);
         named("b") && !named("a") && finding(s, code).is_none()
     })
     .with_context(|| format!("status: {}", f.status().unwrap_or_default()))?;
     // Both families again, A's native default back: cleared.
-    let out = f.reload_with(&polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
-    anyhow::ensure!(out.status.success(), "reload: {}", polywan::output_text(&out));
+    f.reload_with(&polywan::config(&ab(), &Family::ALL, &HealthSpec::fast(), "", ""))?;
     t.dhcp_resume(Uplink::A)?;
     t.dhcp_resume(Uplink::B)?;
     // Resumed, A's client waits for its renewal time (a minute after the

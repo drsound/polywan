@@ -1753,7 +1753,7 @@ fn as19_forget_uplink_is_repeated_after_a_crash() -> Result<()> {
     let faults = Faults::new(&mut f);
     f.start(&t)?;
     f.wait_installed(&t)?;
-    polywan::succeeded(f.reload_with(&polywan::ipv4(&ab()[1..]))?)?;
+    f.reload_with(&polywan::ipv4(&ab()[1..]))?;
     faults.arm_crash("forget: clear labels")?;
     let socket = f.control_socket().display().to_string();
     let out = f.cli_config(&["forget", "uplink", "a", "--socket", &socket])?;

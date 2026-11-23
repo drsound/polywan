@@ -764,8 +764,15 @@ pub const TABLE: u32 = 51820;
 /// the PolyWAN field and Tailscale's byte, the one FR-ROUTE-7's remedy
 /// proposes first (`0xca6c` with the default field).
 pub fn transport_mark() -> u32 {
+    free_mark(51820)
+}
+
+/// The lowest mark from `from` outside the PolyWAN field and Tailscale's
+/// byte: another overlay's transport mark is `free_mark(transport_mark() +
+/// 1)` (with the field 0x000000ff, `transport_mark() | 1` is in it).
+pub fn free_mark(from: u32) -> u32 {
     let forbidden = polywan::mask() | ::polywan::overlay::TAILSCALE_MASK;
-    let mut v: u32 = 51820;
+    let mut v = from;
     while v & forbidden != 0 {
         let b = 31 - (v & forbidden).leading_zeros();
         v = ((v >> b) + 1) << b;

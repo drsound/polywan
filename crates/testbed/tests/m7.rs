@@ -4893,8 +4893,7 @@ fn as74_each_cause_suspends_and_resumes() -> Result<()> {
     for c in &causes {
         suspends_and_resumes(&t, &f, c, false, true)?;
     }
-    let out = f.reload_with(&config("on"))?;
-    anyhow::ensure!(out.status.success(), "{}", polywan::output_text(&out));
+    f.reload_with(&config("on"))?;
     for c in &causes {
         suspends_and_resumes(&t, &f, c, true, false)?;
     }
@@ -4925,8 +4924,7 @@ fn as74_bridge_filtering_suspends_its_bridge() -> Result<()> {
     let row = |s: &serde_json::Value| status_row(s, "downlinks", "interface", "lan")["offload"].clone();
     for mode in ["auto", "on"] {
         if mode == "on" {
-            let out = f.reload_with(&config("on"))?;
-            anyhow::ensure!(out.status.success(), "{}", polywan::output_text(&out));
+            f.reload_with(&config("on"))?;
         }
         t.router().sh("nft add table bridge t && nft add chain bridge t f '{ type filter hook forward priority 0; }' && nft add rule bridge t f ether type ip udp dport 9 drop")?;
         let mut last = serde_json::Value::Null;
@@ -5572,8 +5570,7 @@ fn as87_offload_changed_is_damped() -> Result<()> {
         events += &format!(", \"{kind}\"");
     }
     events += "]\n";
-    let out = f.reload_with(&config(&events))?;
-    anyhow::ensure!(out.status.success(), "{}", polywan::output_text(&out));
+    f.reload_with(&config(&events))?;
     let cursor = f.latest_event()?;
     let mut toggle = Toggle::start(&t, cause.add, cause.remove, 15)?;
     settle_after(&f, &mut toggle, 15)?;

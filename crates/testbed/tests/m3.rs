@@ -1521,6 +1521,44 @@ fn a_reload_signal_keeps_a_drain_being_written() -> Result<()> {
     Ok(())
 }
 
+/// The testbed's `reload_with` follows a `busy` answer (FR-API) to the
+/// reload's own `config_reloaded`: a 9 s table application (an `nft`
+/// wrapper, its first `-f` only) outlasts the daemon's 8 s command wait,
+/// as the gate's load on min did (AS-67, AS-88 at dbcd8e1).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn testbed_reload_with_follows_a_busy_answer() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
+    let armed = f.dir.join("nft-armed");
+    let (wrapper, flag) = nft_wrapper(&t, &f, &["-f"], &format!("rm -f {}; sleep 9", armed.display()))?;
+    let health = HealthSpec::fast();
+    let more = format!("[firewall]\nnft_path = \"{}\"\n", wrapper.display());
+    f.write_config(&polywan::config(&ab(), &[Family::V4], &health, "", &more))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let applied = |s: &serde_json::Value| s["daemon"]["generation"]["applied"].as_u64().unwrap_or(0);
+    let before = applied(&f.status()?);
+    std::fs::write(&flag, "")?;
+    let began = Instant::now();
+    f.reload_with(&polywan::config(&abc(), &[Family::V4], &health, "", &more))?;
+    let took = began.elapsed();
+    assert!(!flag.exists(), "the slow transaction ran");
+    assert!(
+        took >= Duration::from_secs(9),
+        "returned after {took:?}, before the application"
+    );
+    // Another generation may follow C's addition (Codex QG-7): the reload's
+    // own application advanced the applied one, and C is configured.
+    let s = f.status()?;
+    assert!(applied(&s) > before, "{s}");
+    assert!(
+        s["uplinks"].as_array().into_iter().flatten().any(|u| u["name"] == "c"),
+        "{s}"
+    );
+    Ok(())
+}
+
 /// FR-API-3, FR-MARK-4, FR-CFG-3: `reload` through the control socket
 /// reports success with the applied generation, or the validation errors
 /// (only to the client and the log: the public `reload_failed` event has a
@@ -1534,10 +1572,12 @@ fn api_reload_and_forget() -> Result<()> {
     f.wait_installed(&t)?;
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(10))?;
     let before = f.status()?["daemon"]["generation"]["applied"].as_u64().unwrap_or(0);
-    let out = f.reload_with(&polywan::ipv4(&[
+    // The CLI's own answer (its text): the raw command.
+    f.write_config(&polywan::ipv4(&[
         polywan::UplinkSpec::new(Uplink::A).weight(3),
         polywan::UplinkSpec::new(Uplink::B),
     ]))?;
+    let out = succeeded(f.reload_cli()?)?;
     let text = polywan::output_text(&out);
     assert!(text.contains("configuration reloaded"), "{text}");
     assert!(f.status()?["daemon"]["generation"]["applied"].as_u64().unwrap_or(0) > before);
@@ -1557,7 +1597,7 @@ fn api_reload_and_forget() -> Result<()> {
     let socket = f.control_socket().display().to_string();
     let forget = |kind: &str, name: &str| f.cli_config(&["forget", kind, name, "--json", "--socket", &socket]);
     let policy = "[[policy]]\nname = \"p\"\ndestination = \"198.18.0.0/15\"\nuplink = \"a\"\n";
-    succeeded(f.reload_with(&format!("{}{policy}", polywan::ipv4(&ab())))?)?;
+    f.reload_with(&format!("{}{policy}", polywan::ipv4(&ab())))?;
     for (kind, name, code) in [
         ("uplink", "a", "in_use"),
         ("selection", "uplink:a", "in_use"),
@@ -1568,7 +1608,7 @@ fn api_reload_and_forget() -> Result<()> {
         let text = polywan::output_text(&out);
         assert!(!out.status.success() && text.contains(code), "{kind} {name}: {text}");
     }
-    succeeded(f.reload_with(&polywan::ipv4(&ab()[1..]))?)?;
+    f.reload_with(&polywan::ipv4(&ab()[1..]))?;
     let out = succeeded(forget("selection", "uplink:a")?)?;
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     assert_eq!(
@@ -1588,7 +1628,7 @@ fn api_reload_and_forget() -> Result<()> {
     );
     // A renamed uplink is a new key: it takes the lowest free id, a's.
     let reuse = polywan::ipv4(&ab()).replace("name = \"a\"", "name = \"fiber\"");
-    succeeded(f.reload_with(&reuse)?)?;
+    f.reload_with(&reuse)?;
     wait_members(&t, Family::V4, &["wana", "wanb"], Duration::from_secs(15))?;
     let fiber = f.status()?["uplinks"]
         .as_array()
@@ -2640,7 +2680,7 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
     };
 
     // The rewrite under continuous traffic of both users.
-    under_traffic(&[1001, 1002], &|| f.reload_with(&after).map(|_| ()), &|_| {
+    under_traffic(&[1001, 1002], &|| f.reload_with(&after), &|_| {
         vec![Uplink::A, Uplink::B]
     })?;
     let steps = faults.steps();
@@ -2682,9 +2722,9 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
     };
     faults.disarm()?;
     let _ = std::fs::remove_file(faults.steps_path());
-    under_traffic(&[1001, 1004], &|| f.reload_with(&appended).map(|_| ()), &kept_or_any)?;
+    under_traffic(&[1001, 1004], &|| f.reload_with(&appended), &kept_or_any)?;
     assert!(local(1004)?.iter().all(|c| c.uplink() == Some(Uplink::C)), "u4 on C");
-    under_traffic(&[1001, 1004], &|| f.reload_with(&after).map(|_| ()), &kept_or_any)?;
+    under_traffic(&[1001, 1004], &|| f.reload_with(&after), &kept_or_any)?;
     let steps = faults.steps();
     assert!(
         !steps.iter().any(|s| s.contains("(TransitionGuard)")),
@@ -2808,7 +2848,7 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
     assert!(local(2001)?.iter().all(|c| c.uplink() == Some(Uplink::A)), "p1 on A");
     assert!(local(2039)?.iter().all(|c| c.uplink() == Some(Uplink::A)), "p39 on A");
     assert!(local(2038)?.iter().all(|c| c.uplink() == Some(Uplink::B)), "p38 on B");
-    under_traffic(&[2001, 2038, 2039], &|| f.reload_with(&all(true)).map(|_| ()), &|_| {
+    under_traffic(&[2001, 2038, 2039], &|| f.reload_with(&all(true)), &|_| {
         vec![Uplink::A, Uplink::B]
     })?;
     assert!(local(2001)?.iter().all(|c| c.uplink() == Some(Uplink::B)), "p1 on B");
