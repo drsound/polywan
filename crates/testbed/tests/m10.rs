@@ -1015,8 +1015,10 @@ fn as85_the_shutdown_flush_fails_and_the_state_survives_a_restart() -> Result<()
     // The first failure and the retry at 1 s: the next is 4 s away.
     f.wait_log(&t, "email submission failed", 2, Duration::from_secs(15))
         .with_context(|| evidence(&stub, &f))?;
-    let before = stub.calls()?.len();
+    // The log first: a retry counted in the calls logs its failure after
+    // this offset (Codex SF-4).
     let since = f.log().len();
+    let before = stub.calls()?.len();
     let status = f.stop()?;
     assert!(status.success(), "{status:?}\n{}", evidence(&stub, &f));
     let calls = stub.calls()?;

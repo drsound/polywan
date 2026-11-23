@@ -3865,11 +3865,14 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
     // and its immediate retry puts the table back (the load reproduction
     // on min, 2026-11-23: 1.2 s after its nft returned). Either way the
     // deletion is repaired.
-    // An own nft transaction failing on the missing table: one log line
-    // with both (Codex SF-5).
+    // An own nft transaction (not a read) failing on the missing table:
+    // the offload installation's or an application's failure line, with
+    // the missing object (Codex SF-5).
     let own_failed = |log: &str| {
-        log.lines()
-            .any(|l| l.contains("nft failed") && l.contains("No such file or directory"))
+        log.lines().any(|l| {
+            l.contains("No such file or directory")
+                && (l.contains("could not be installed") || l.contains("apply_failed"))
+        })
     };
     t.wait_for(
         "the deletion read as another's, or repaired by a failed own transaction",

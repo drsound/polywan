@@ -1095,7 +1095,9 @@ async fn flush(mail: &mut Mail, notify: &Notify, running: Option<Running>, pendi
             }
             let m = mail.message(&out, email);
             // A test tells this attempt from an ordinary retry still
-            // running at the stop (AS-85).
+            // running at the stop (AS-85); test builds only, so that the
+            // release's log is unchanged.
+            #[cfg(feature = "test-hooks")]
             tracing::debug!(
                 "the shutdown flush submits {}",
                 if backlog { "the backlog" } else { "a waiting message" }
