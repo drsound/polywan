@@ -852,7 +852,7 @@ fn as69_the_kill_switch_waits_for_the_transport_then_the_tunnel() -> Result<()> 
     let f = t.start_polywan(&config)?;
     f.wait_installed(&t)?;
     f.wait_status(&t, "waiting for the derivation", Duration::from_secs(5), |s| {
-        overlay(s)["derivation"] == "interface_absent" && overlay(s)["kill_switch"] == "waiting_for_derivation"
+        overlay(s)["derivation"] == "interface_absent" && overlay(s)["waiting"] == "waiting_for_derivation"
     })?;
     let mut egress = t.capture_uplinks()?;
     let mark = egress.mark()?;
@@ -866,7 +866,7 @@ fn as69_the_kill_switch_waits_for_the_transport_then_the_tunnel() -> Result<()> 
         testbed::plan::wg_port(1)
     ))?;
     f.wait_status(&t, "waiting for the tunnel", Duration::from_secs(10), |s| {
-        overlay(s)["derivation"] == "derived" && overlay(s)["kill_switch"] == "waiting_for_tunnel"
+        overlay(s)["derivation"] == "derived" && overlay(s)["waiting"] == "waiting_for_tunnel"
     })?;
     let dsts = servers(fam, 1, 3, TCP_PORT);
     let r = t.connect_to(Node::Client, &dsts, 3, false, Duration::from_secs(2))?;
@@ -896,7 +896,7 @@ fn as69_the_kill_switch_waits_for_the_transport_then_the_tunnel() -> Result<()> 
     t.router_wg(&format!("set wg0 peer {} endpoint {real}", peer.server.public))?;
     t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
     f.wait_status(&t, "the tunnel up", Duration::from_secs(12), |s| {
-        overlay(s)["kill_switch"].is_null() && !has(s, Code::OverlayNotConnecting, "wg0")
+        overlay(s)["waiting"].is_null() && !has(s, Code::OverlayNotConnecting, "wg0")
     })?;
     let r = t.connect_to(Node::Client, &dsts, 3, false, Duration::from_secs(3))?;
     assert!(through_tunnel(&r), "through the tunnel under the kill switch: {r:?}");
@@ -5083,5 +5083,590 @@ fn as102_the_transport_moves_under_the_kill_switch() -> Result<()> {
     let mark = egress.mark()?;
     c.expect_moved(Failure::ZeroRouterLifetime, Duration::from_secs(5))?;
     no_server_traffic(&egress.since(&mark)?, "the transport's move under the kill switch");
+    Ok(())
+}
+
+per_family!(as64_an_overlay_waiting_for_its_endpoint_takes_no_default_traffic);
+
+/// AS-64 (FR-ROUTE-7), kill switch off: a WireGuard overlay whose only
+/// peer has no endpoint, its routes installed first (NetworkManager's
+/// order when the server's name does not resolve yet). The overlay waits:
+/// no overlay default (B + 584), the bypass kept; router and forwarded
+/// traffic and DNS to a resolver beyond the lines' networks leave through
+/// the lines; `polywan_overlay_usable` 0; `overlay_waiting_for_endpoint`
+/// after 30 s, a warning. Once the endpoint is set, the overlay default
+/// appears within 2 s and new connections enter the tunnel, while a flow
+/// opened during the wait stays on its uplink.
+fn as64_an_overlay_waiting_for_its_endpoint_takes_no_default_traffic(fam: Family) -> Result<()> {
+    let t = build();
+    let peer = t.start_wireguard_peer(1)?;
+    let _dns = t.start_dns(&[("wg.vpn.test", testbed::plan::wg_endpoint(1, fam))])?;
+    let config = overlay_config(&[fam], &["wg0"], "", "[metrics]\nlisten = \"127.0.0.1:9770\"\n");
+    let mut f = t.prepare_polywan(&config)?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let client = WgClient {
+        endpoint: fam,
+        fwmark: Some(transport_mark()),
+        table: Some(TABLE),
+        keepalive: Some(1),
+        ..WgClient::default()
+    };
+    let started = Instant::now();
+    t.wireguard_client_without_endpoint(&peer, &client)?;
+    t.wg_finish(&peer, &client)?;
+    f.wait_status(&t, "waiting for its endpoint", Duration::from_secs(5), |s| {
+        overlay(s)["derivation"] == "derived" && overlay(s)["waiting"] == "waiting_for_endpoint"
+    })?;
+    // overlay_changed reports the wait at once (FR-EV-1).
+    let wait_changed = |after: u64, old: bool, new: bool| -> Result<bool> {
+        Ok(f.events_json(after)?.iter().any(|e| {
+            e["type"] == "overlay_changed"
+                && e["object"]["name"] == "wg0"
+                && (e["old"]["waiting_for_endpoint"] == true) == old
+                && e["new"]["waiting_for_endpoint"] == new
+        }))
+    };
+    assert!(
+        wait_changed(0, false, true)?,
+        "{fam}: overlay_changed at the wait's start"
+    );
+    // The escapes and the bypass follow the transport's element.
+    t.wait_for("the overlay's bypass", Duration::from_secs(3), || {
+        Ok(polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1105:")))
+    })?;
+    let rules = polywan_rules(&t, fam)?;
+    assert!(
+        !rules.iter().any(|r| r.starts_with("1584:")),
+        "{fam}: no overlay default: {rules:#?}"
+    );
+    let (code, metrics) = t.http(std::path::Path::new("tcp:127.0.0.1:9770"), "GET", "/metrics")?;
+    let usable = format!("polywan_overlay_usable{{overlay=\"wg0\",family=\"{fam}\"}} 0");
+    assert!(
+        code == 200 && metrics.contains(&usable),
+        "{fam}: {usable}\n{code} {metrics}"
+    );
+    let timeout = Duration::from_secs(3);
+    let dsts = servers(fam, 1, 6, TCP_PORT);
+    let on_lines = |r: &[testbed::traffic::ConnResult]| {
+        !r.is_empty() && r.iter().all(|c| c.outcome == Outcome::Ok && c.uplink().is_some())
+    };
+    let r = t.connect_to(Node::Client, &dsts, 6, false, timeout)?;
+    assert!(on_lines(&r), "{fam}: forwarded traffic through the lines: {r:?}");
+    let r = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
+    assert!(on_lines(&r), "{fam}: router traffic through the lines: {r:?}");
+    let server = testbed::plan::dns_server(fam).to_string();
+    let dns = t.router().output(
+        "host",
+        [
+            "-W",
+            "2",
+            "-t",
+            if fam == Family::V4 { "A" } else { "AAAA" },
+            "wg.vpn.test",
+            &server,
+        ],
+    )?;
+    assert!(
+        dns.status.success(),
+        "{fam}: the router's DNS: {}",
+        polywan::output_text(&dns)
+    );
+    let flows = t.start_flows(
+        Node::Client,
+        [testbed::plan::server(fam, 11)],
+        Duration::from_millis(50),
+    )?;
+    let mut shown = serde_json::Value::Null;
+    f.wait_status(&t, "the finding of the wait", Duration::from_secs(40), |s| {
+        let found = has(s, Code::OverlayWaitingForEndpoint, "wg0");
+        if found {
+            shown = s.clone();
+        }
+        found
+    })?;
+    assert!(started.elapsed() >= Duration::from_secs(30), "{fam}: after 30 s");
+    ::polywan::doc::testing::expect_code(&shown, Code::OverlayWaitingForEndpoint);
+    let entry = shown["findings"]["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| e["code"] == Code::OverlayWaitingForEndpoint.as_str())
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(entry["severity"], "warning", "{fam}: {entry}");
+
+    // The endpoint set: the overlay default within 2 s, timed by the
+    // notification of the rule.
+    let cursor = f.latest_event()?;
+    let monitor = t.router().monitor_routing()?;
+    let set = Instant::now();
+    t.wg_set_endpoint(&peer, &client)?;
+    t.router_wg(&format!("set wg0 peer {} persistent-keepalive 1", peer.server.public))?;
+    let rule = monitor.wait_first(&["1584:", &format!("lookup {TABLE}")], Duration::from_secs(10))?;
+    let took = rule.saturating_duration_since(set);
+    eprintln!("{fam}: the overlay default {took:?} after the endpoint");
+    assert!(
+        took < Duration::from_secs(2),
+        "{fam}: installed after {took:?}\n{}",
+        f.log()
+    );
+    f.wait_status(&t, "no longer waiting", Duration::from_secs(5), |s| {
+        overlay(s)["waiting"].is_null() && !has(s, Code::OverlayWaitingForEndpoint, "wg0")
+    })?;
+    t.wait_for("overlay_changed at the wait's end", Duration::from_secs(5), || {
+        wait_changed(cursor, true, false)
+    })?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(10))?;
+    // The router's new connections enter the tunnel (the server routes only
+    // the router's tunnel address back).
+    let r = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
+    assert!(through_tunnel(&r), "{fam}: router traffic into wg0: {r:?}");
+    for r in flows.into_iter().map(|f| f.stop()).collect::<Result<Vec<_>>>()? {
+        assert!(
+            r.error.is_none() && r.observed.is_some_and(|o| tunnel_of(o.ip()).is_none()),
+            "{fam}: the flow opened during the wait stayed on its uplink: {r:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A WireGuard public key no device holds, for peers added by hand.
+fn spare_key(byte: u8) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode([byte; 32])
+}
+
+/// AS-64 (FR-ROUTE-7), IPv4, kill switch off: two peers without an
+/// endpoint wait like one; a device with one endpointed peer beside a
+/// passive one does not; a device without peers waits; a failed read of
+/// the peers ends the wait (unknown) and the next complete read restores
+/// it; the passive peer gets its endpoint from the remote side's handshake;
+/// a peer replaced by one without endpoint withdraws the overlay default at
+/// the next read, a pinned inner flow rejected, never moved; a start with
+/// the device waiting never installs the overlay default, and one after a
+/// run that stopped while it did not removes it.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as64_the_wait_for_an_endpoint_follows_the_peers() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let peer = t.start_wireguard_peer(1)?;
+    let config = overlay_config(&[fam], &["wg0"], "", "");
+    let mut f = t.prepare_polywan(&config)?;
+    let faults = f.dir.join("faults");
+    f.set_env("POLYWAN_TEST_FAULTS", &faults.display().to_string());
+    std::fs::write(&faults, "")?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let client = WgClient {
+        endpoint: fam,
+        fwmark: Some(transport_mark()),
+        table: Some(TABLE),
+        ..WgClient::default()
+    };
+    t.wireguard_client_without_endpoint(&peer, &client)?;
+    t.wg_finish(&peer, &client)?;
+    let default = |t: &Topology| -> Result<bool> { Ok(polywan_rules(t, fam)?.iter().any(|r| r.starts_with("1584:"))) };
+    let waits = |f: &polywan::Polywan, what: &str, yes: bool| {
+        f.wait_status(&t, what, Duration::from_secs(5), |s| {
+            (overlay(s)["waiting"] == "waiting_for_endpoint") == yes
+        })?;
+        t.wait_for(what, Duration::from_secs(3), || Ok(default(&t)? != yes))
+    };
+    waits(&f, "one peer without endpoint", true)?;
+    // AS-64's bound, repeated with the endpoint set at different points of
+    // the once-a-second read: the overlay default within 2 s.
+    for k in 0..5u64 {
+        if k > 0 {
+            t.router_wg(&format!("set wg0 peer {} remove", peer.server.public))?;
+            t.router_wg(&format!(
+                "set wg0 peer {} allowed-ips 0.0.0.0/0,::/0",
+                peer.server.public
+            ))?;
+            t.router()
+                .ip(&format!("route add 10.123.0.0/24 dev wg0 table {TABLE}"))?;
+            t.router()
+                .ip(&format!("route del 10.123.0.0/24 dev wg0 table {TABLE}"))?;
+            waits(&f, "waiting again", true)?;
+        }
+        std::thread::sleep(Duration::from_millis(k * 230));
+        let monitor = t.router().monitor_routing()?;
+        let set = Instant::now();
+        t.router_wg(&format!(
+            "set wg0 peer {} endpoint 192.0.2.79:51820",
+            peer.server.public
+        ))?;
+        let rule = monitor.wait_first(&["1584:", &format!("lookup {TABLE}")], Duration::from_secs(10))?;
+        let took = rule.saturating_duration_since(set);
+        eprintln!("round {k}: the overlay default {took:?} after the endpoint");
+        assert!(took < Duration::from_secs(2), "round {k}: {took:?}");
+    }
+    t.router_wg(&format!("set wg0 peer {} remove", peer.server.public))?;
+    t.router_wg(&format!(
+        "set wg0 peer {} allowed-ips 0.0.0.0/0,::/0",
+        peer.server.public
+    ))?;
+    // A route notification in the overlay's table: the device is read again.
+    let touch = |t: &Topology| -> Result<()> {
+        t.router()
+            .ip(&format!("route add 10.123.0.0/24 dev wg0 table {TABLE}"))?;
+        t.router()
+            .ip(&format!("route del 10.123.0.0/24 dev wg0 table {TABLE}"))?;
+        Ok(())
+    };
+    let (two, live) = (spare_key(7), spare_key(8));
+    t.router_wg(&format!("set wg0 peer {two} allowed-ips 10.97.0.0/24"))?;
+    touch(&t)?;
+    std::thread::sleep(Duration::from_secs(2));
+    waits(&f, "two peers without endpoint", true)?;
+    t.router_wg(&format!(
+        "set wg0 peer {live} endpoint 192.0.2.77:51820 allowed-ips 10.98.0.0/24"
+    ))?;
+    touch(&t)?;
+    waits(&f, "an endpointed peer beside the passive one", false)?;
+    // A failed read while it does not wait changes nothing.
+    std::fs::write(&faults, "match:read the WireGuard peers")?;
+    touch(&t)?;
+    std::thread::sleep(Duration::from_secs(2));
+    waits(&f, "a failed read while not waiting", false)?;
+    std::fs::write(&faults, "")?;
+    t.router_wg(&format!(
+        "set wg0 peer {live} remove peer {two} remove peer {} remove",
+        peer.server.public
+    ))?;
+    touch(&t)?;
+    waits(&f, "no peer at all", true)?;
+    // A failed read of the peers: unknown, not waiting; then read again.
+    std::fs::write(&faults, "match:read the WireGuard peers")?;
+    touch(&t)?;
+    waits(&f, "the peers unknown", false)?;
+    std::fs::write(&faults, "")?;
+    waits(&f, "read again", true)?;
+
+    // The passive peer: the remote side connects, its handshake gives the
+    // peer its endpoint and the overlay default appears.
+    t.router_wg(&format!(
+        "set wg0 listen-port 51999 peer {} allowed-ips 0.0.0.0/0,::/0",
+        peer.server.public
+    ))?;
+    let router = t.uplink_address(Uplink::A, fam)?.context("A's address")?;
+    t.inet_wg(&format!(
+        "set {} peer {} endpoint {router}:51999 persistent-keepalive 1",
+        peer.ifname, peer.router.public
+    ))?;
+    waits(&f, "the remote side connected", false)?;
+    // A flow pinned to the overlay, then the peer replaced by one without
+    // endpoint: withdrawn at the next read, the flow rejected, never moved.
+    let flows = t.start_flows(
+        Node::Router,
+        [testbed::plan::server(fam, 12)],
+        Duration::from_millis(50),
+    )?;
+    std::thread::sleep(Duration::from_secs(1));
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    t.inet_wg(&format!("set {} peer {} remove", peer.ifname, peer.router.public))?;
+    t.router_wg(&format!("set wg0 peer {} remove", peer.server.public))?;
+    t.router_wg(&format!(
+        "set wg0 peer {} allowed-ips 0.0.0.0/0,::/0",
+        peer.server.public
+    ))?;
+    touch(&t)?;
+    waits(&f, "the replaced peer", true)?;
+    std::thread::sleep(Duration::from_secs(2));
+    let seen = egress.since(&mark)?;
+    no_server_traffic(&seen, "the pinned flow after the replacement");
+    for r in flows.into_iter().map(|f| f.stop()).collect::<Result<Vec<_>>>()? {
+        assert!(
+            r.observed.is_some_and(|o| tunnel_of(o.ip()).is_some()),
+            "the flow ran in wg0 and was never moved: {r:?}"
+        );
+    }
+
+    // A start with the peers unreadable: derived, not waiting, the overlay
+    // default in place; once the peers are read, the wait withdraws it.
+    f.stop()?;
+    std::fs::write(&faults, "match:read the WireGuard peers")?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_status(&t, "derived with its peers unknown", Duration::from_secs(5), |s| {
+        overlay(s)["derivation"] == "derived" && overlay(s)["waiting"].is_null()
+    })?;
+    t.wait_for(
+        "the overlay default with the peers unknown",
+        Duration::from_secs(3),
+        || default(&t),
+    )?;
+    std::fs::write(&faults, "")?;
+    // The next complete read comes after the failed reads' backoff (at most
+    // 30 s).
+    f.wait_status(&t, "the peers read after the start", Duration::from_secs(35), |s| {
+        overlay(s)["waiting"] == "waiting_for_endpoint"
+    })?;
+    waits(&f, "the peers read after the start", true)?;
+    // Starts: the device waiting, the overlay default never installed.
+    f.stop()?;
+    let monitor = t.router().monitor_routing()?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    waits(&f, "waiting at the start", true)?;
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        monitor.wait_first(&["1584:"], Duration::from_millis(100)).is_err(),
+        "the overlay default installed at a start while waiting"
+    );
+    // The endpoint set on the device found waiting at the start, with no
+    // other notification: the once-a-second read finds it.
+    let quiet = Instant::now();
+    t.router_wg(&format!(
+        "set wg0 peer {} endpoint 192.0.2.78:51820",
+        peer.server.public
+    ))?;
+    t.wait_for(
+        "the overlay default after a quiet endpoint",
+        Duration::from_secs(3),
+        || default(&t),
+    )?;
+    eprintln!("the overlay default {:?} after a quiet endpoint", quiet.elapsed());
+    // A run that stopped while it did not wait, the device waiting at the
+    // next start: the overlay default left by the old run is removed.
+    f.stop()?;
+    assert!(default(&t)?, "kept by the stop");
+    t.router_wg(&format!("set wg0 peer {} remove", peer.server.public))?;
+    t.router_wg(&format!(
+        "set wg0 peer {} allowed-ips 0.0.0.0/0,::/0",
+        peer.server.public
+    ))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    waits(&f, "waiting after the restart", true)?;
+    // Only routes longer than /1: the wait is reported as information.
+    t.router().ip(&format!("route del default dev wg0 table {TABLE}"))?;
+    t.router().ip(&format!("-6 route del default dev wg0 table {TABLE}"))?;
+    t.router()
+        .ip(&format!("route add 10.66.0.0/24 dev wg0 table {TABLE}"))?;
+    let mut shown = serde_json::Value::Null;
+    f.wait_status(
+        &t,
+        "the information of a wait without default-stage routes",
+        Duration::from_secs(40),
+        |s| {
+            let found = has(s, Code::OverlayWaitingForEndpoint, "wg0");
+            if found {
+                shown = s.clone();
+            }
+            found
+        },
+    )?;
+    let entry = shown["findings"]["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| e["code"] == Code::OverlayWaitingForEndpoint.as_str())
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(entry["severity"], "info", "{entry}");
+    Ok(())
+}
+
+/// AS-70 (FR-KS-10, FR-ROUTE-7), kill switch on: a tunnel whose routes
+/// come before its endpoint (NetworkManager's order when the server's name
+/// does not resolve yet). The overlay waits for its endpoint, so with
+/// `bootstrap_dns` the router's DNS leaves through the window instead of
+/// entering the tunnel, and the window closes at the endpoint; without it
+/// the DNS is blocked, and `overlay_waiting_for_endpoint` is info.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as70_the_window_serves_a_tunnel_whose_routes_come_first() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let peer = t.start_wireguard_peer(1)?;
+    let _dns = t.start_dns(&[("wg.vpn.test", testbed::plan::wg_endpoint(1, fam))])?;
+    let config = |bootstrap: bool| {
+        overlay_config(
+            &[fam],
+            &[],
+            "overlay_kill_switch = true",
+            &format!(
+                "[[overlay]]\ninterface = \"wg0\"\n{}",
+                if bootstrap { "bootstrap_dns = true\n" } else { "" }
+            ),
+        )
+    };
+    let mut f = t.prepare_polywan(&config(true))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let client = WgClient {
+        endpoint: fam,
+        fwmark: Some(transport_mark()),
+        table: Some(TABLE),
+        ..WgClient::default()
+    };
+    let routes_first = |t: &Topology| -> Result<()> {
+        t.wireguard_client_without_endpoint(&peer, &client)?;
+        t.wg_finish(&peer, &client)
+    };
+    routes_first(&t)?;
+    t.wait_for("the window", Duration::from_secs(10), || Ok(window_left(&t)?.is_some()))?;
+    f.wait_status(&t, "waiting for its endpoint", Duration::from_secs(5), |s| {
+        overlay(s)["waiting"] == "waiting_for_endpoint"
+    })?;
+    let server = testbed::plan::dns_server(fam).to_string();
+    let lookup = |t: &Topology| {
+        t.router()
+            .output("host", ["-W", "2", "-t", "A", "wg.vpn.test", &server])
+    };
+    let dns = lookup(&t)?;
+    assert!(
+        dns.status.success(),
+        "the router's DNS through the window: {}\n{}",
+        polywan::output_text(&dns),
+        t.router()
+            .sh("ip rule; ip route show table all | grep wg0")
+            .unwrap_or_default()
+    );
+    let after = f.latest_event()?;
+    t.wg_set_endpoint(&peer, &client)?;
+    f.wait_event(
+        after,
+        "bootstrap_window_changed",
+        "closed (complete)",
+        1,
+        Duration::from_secs(10),
+    )?;
+
+    // Strict mode: the same order blocks the DNS; the wait is info.
+    f.write_config(&config(false))?;
+    let out = f.reload_cli()?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    t.router().ip("link del wg0")?;
+    routes_first(&t)?;
+    f.wait_status(&t, "waiting for its endpoint again", Duration::from_secs(5), |s| {
+        overlay(s)["waiting"] == "waiting_for_endpoint"
+    })?;
+    // A protected state (AS-68): nothing of the router's or the downlink's
+    // ordinary traffic leaves through the lines while the overlay waits.
+    let mut egress = t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let dsts = servers(fam, 1, 3, TCP_PORT);
+    t.connect_to(Node::Router, &dsts, 3, false, Duration::from_secs(2))?;
+    t.connect_to(Node::Client, &dsts, 3, false, Duration::from_secs(2))?;
+    let dns = lookup(&t)?;
+    assert!(!dns.status.success(), "strict mode: {}", polywan::output_text(&dns));
+    std::thread::sleep(Duration::from_millis(300));
+    no_server_traffic(&egress.since(&mark)?, "strict mode while the overlay waits");
+    let mut shown = serde_json::Value::Null;
+    f.wait_status(&t, "the finding of the wait", Duration::from_secs(40), |s| {
+        let found = has(s, Code::OverlayWaitingForEndpoint, "wg0");
+        if found {
+            shown = s.clone();
+        }
+        found
+    })?;
+    let entry = shown["findings"]["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| e["code"] == Code::OverlayWaitingForEndpoint.as_str())
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(entry["severity"], "info", "{entry}");
+    Ok(())
+}
+
+/// AS-64 (FR-ROUTE-7), IPv4, kill switch off: two overlays, the first
+/// waiting for its endpoint (its routes installed first), the second
+/// usable: the router's new connections enter the second.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as64_the_next_overlay_takes_the_traffic_while_the_first_waits() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let (one, two) = (t.start_wireguard_peer(1)?, t.start_wireguard_peer(2)?);
+    let mut f = t.prepare_polywan(&overlay_config(&[fam], &["wg0", "wg1"], "", ""))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let waiting = WgClient {
+        endpoint: fam,
+        fwmark: Some(transport_mark()),
+        table: Some(TABLE),
+        ..WgClient::default()
+    };
+    t.wireguard_client_without_endpoint(&one, &waiting)?;
+    t.wg_finish(&one, &waiting)?;
+    t.wireguard_client(
+        &two,
+        &WgClient {
+            ifname: "wg1".into(),
+            endpoint: fam,
+            fwmark: Some(transport_mark() | 1),
+            table: Some(TABLE + 1),
+            keepalive: Some(1),
+            ..WgClient::default()
+        },
+    )?;
+    f.wait_status(&t, "wg0 waits, wg1 derived", Duration::from_secs(10), |s| {
+        let o = |i: usize| &s["overlays"][i];
+        o(0)["waiting"] == "waiting_for_endpoint" && o(1)["derivation"] == "derived" && o(1)["waiting"].is_null()
+    })?;
+    // wg1's default lookup (B + 585) once its transport's element is in.
+    t.wait_for("wg1's overlay default", Duration::from_secs(5), || {
+        Ok(polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1585:")))
+    })?;
+    t.wait_wireguard_handshake("wg1", Duration::from_secs(10))?;
+    let dsts = servers(fam, 1, 6, TCP_PORT);
+    let r = t.connect_to(Node::Router, &dsts, 3, false, Duration::from_secs(3))?;
+    assert!(
+        r.iter()
+            .all(|c| c.outcome == Outcome::Ok
+                && c.observed.map(|o| tunnel_of(o.ip())) == Some(Some(Tunnel::Wireguard(2)))),
+        "the router's connections into wg1: {r:?}"
+    );
+    Ok(())
+}
+
+/// AS-70 (FR-KS-10, Codex NM-I11): the kill switch turned on by a reload
+/// while the peers read before (with the kill switch off) show an
+/// endpoint, the peer since replaced by one without, with no notification:
+/// the window's trigger waits for a fresh read and the window opens.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as70_turning_the_kill_switch_on_reads_the_peers_again() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    let peer = t.start_wireguard_peer(1)?;
+    let config = |kill_switch: &str| {
+        overlay_config(
+            &[Family::V4, Family::V6],
+            &[],
+            kill_switch,
+            "[[overlay]]\ninterface = \"wg0\"\nbootstrap_dns = true\n",
+        )
+    };
+    let mut f = t.prepare_polywan(&config(""))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let client = WgClient {
+        endpoint: fam,
+        fwmark: Some(transport_mark()),
+        table: Some(TABLE),
+        ..WgClient::default()
+    };
+    t.wireguard_client(&peer, &client)?;
+    f.wait_status(&t, "derived with its endpoint", Duration::from_secs(5), |s| {
+        overlay(s)["derivation"] == "derived" && overlay(s)["waiting"].is_null()
+    })?;
+    std::thread::sleep(Duration::from_secs(1));
+    t.router_wg(&format!("set wg0 peer {} remove", peer.server.public))?;
+    t.router_wg(&format!(
+        "set wg0 peer {} allowed-ips 0.0.0.0/0,::/0",
+        peer.server.public
+    ))?;
+    f.write_config(&config("overlay_kill_switch = true"))?;
+    let out = f.reload_cli()?;
+    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    t.wait_for("the window", Duration::from_secs(10), || Ok(window_left(&t)?.is_some()))
+        .with_context(|| f.log())?;
     Ok(())
 }

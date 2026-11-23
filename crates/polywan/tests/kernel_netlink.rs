@@ -209,6 +209,7 @@ fn full_input(cfg: &config::Resolved, d1: u32, d2: u32) -> Input {
         }
     }
     input.overlays = vec![plan::OverlayInput {
+        waits: false,
         id: id(3),
         derived: Some(plan::Derivation {
             transport: (0xca6c, 0x00ff_ffff),

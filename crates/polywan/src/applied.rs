@@ -225,6 +225,7 @@ mod tests {
         let selection = cfg.selections[0].number;
         input.selected.insert((selection, Family::V4), ids(&[2]));
         input.overlays = vec![OverlayInput {
+            waits: false,
             id: UplinkId::new(6).unwrap(),
             derived: Some(Derivation {
                 transport: (0xca6c, 0xff00_ffff),

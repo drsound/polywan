@@ -81,6 +81,13 @@ type Words = &'static [&'static str];
 /// followed by `; error`: (code, cell, runtime, check-config, reload).
 const SEVERITY_CELLS: &[(&str, &str, Words, Words, Words)] = &[
     (
+        "overlay_waiting_for_endpoint",
+        "warning while the kill switch is off and the overlay's routes cover destinations of a managed family at the default stage; info otherwise",
+        &["warning", "info"],
+        &[],
+        &[],
+    ),
+    (
         "config_invalid",
         "degraded in the status, for a `unit` group whose control group holds PolyWAN (FR-GRP-1); error",
         &["degraded"],

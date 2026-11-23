@@ -434,6 +434,7 @@
         "provider_resolver_unpinned",
         "overlay_not_derived",
         "overlay_mtu_missing",
+        "overlay_waiting_for_endpoint",
         "policy_bypasses_overlay",
         "vpn_default_in_use",
         "vpn_default_not_chosen",
@@ -2519,6 +2520,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "overlay_waiting_for_endpoint": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "ownership_conflict": {
               "format": "uint64",
               "minimum": 0,
@@ -3647,6 +3653,11 @@
               "type": "integer"
             },
             "overlay_type_unsupported": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "overlay_waiting_for_endpoint": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
@@ -5102,13 +5113,6 @@
         "interface": {
           "type": "string"
         },
-        "kill_switch": {
-          "description": "With the kill switch on: `waiting_for_derivation` or\n`waiting_for_tunnel` while it applies.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "reason": {
           "description": "The sub-reason of a refusal (FR-API-8).",
           "type": [
@@ -5133,6 +5137,18 @@
         },
         "type": {
           "description": "`wireguard` or `tailscale`, once the system shows which.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "waiting": {
+          "description": "The first waiting state that applies (FR-API-6):\n`waiting_for_derivation` (kill switch on), `waiting_for_endpoint`\n(either mode), `waiting_for_tunnel` (kill switch on).",
+          "enum": [
+            "waiting_for_derivation",
+            "waiting_for_endpoint",
+            "waiting_for_tunnel"
+          ],
           "type": [
             "string",
             "null"

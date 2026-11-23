@@ -4831,6 +4831,40 @@ fn as70_a_networkmanager_wireguard_profile_resolves_through_the_window() {
                     },
                 )?;
                 ensure!(!wg_endpoints_set(m, ifc)?, "{order}: {ifc} still without an endpoint");
+                // The overlay waits for its endpoint (FR-ROUTE-7): the
+                // router's DNS is not routed into it.
+                let waiting = m.wait_for(
+                    &format!("{order}: {ifc} waits for its endpoint"),
+                    Duration::from_secs(15),
+                    Duration::from_millis(500),
+                    || {
+                        let s = guest_status(m)?;
+                        Ok(s["overlays"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|o| o["interface"] == ifc && o["waiting"] == "waiting_for_endpoint")
+                            .then(Instant::now))
+                    },
+                )?;
+                let wait_finding = |s: &serde_json::Value| {
+                    findings_with(s, ::polywan::doc::Code::OverlayWaitingForEndpoint.as_str())
+                        .into_iter()
+                        .find(|f| f["object"]["name"] == ifc)
+                };
+                if polywan_first {
+                    // The name held unresolved for 40 s after the wait was
+                    // seen: the information 30 s after the wait began.
+                    let shown = m.wait_for(
+                        &format!("{order}: {ifc}'s wait reported"),
+                        Duration::from_secs(40),
+                        Duration::from_secs(1),
+                        || Ok(wait_finding(&guest_status(m)?)),
+                    )?;
+                    ensure!(shown["severity"] == "info", "{order}: {shown}");
+                    let left = Duration::from_secs(40).saturating_sub(waiting.elapsed());
+                    m.sleep(left);
+                }
                 // What routes the router's DNS while the window is open:
                 // the overlay's table (NetworkManager's peer routes, if it
                 // installs them before resolving) and the lookup itself.
@@ -4873,6 +4907,36 @@ fn as70_a_networkmanager_wireguard_profile_resolves_through_the_window() {
                     closed["reason"] == "complete",
                     "{order}: closed by the endpoint: {closed}"
                 );
+                // The wait's report cleared at the endpoint; a wait shorter
+                // than 30 s never reported.
+                m.wait_for(
+                    &format!("{order}: {ifc}'s wait no longer reported"),
+                    Duration::from_secs(5),
+                    Duration::from_millis(500),
+                    || Ok(wait_finding(&guest_status(m)?).is_none().then_some(())),
+                )?;
+                // The wait as the daemon timed it: reported 30 s after it
+                // began, never when it ended sooner.
+                let (began, reported, ended) = endpoint_wait(m, ifc, cursor)?;
+                let (began, ended) = (
+                    began.context("the wait's beginning in overlay_changed")?,
+                    ended.context("the wait's end in overlay_changed")?,
+                );
+                let lasted = ended.duration_since(began).unwrap_or_default();
+                match reported {
+                    Some(at) => ensure!(
+                        at.duration_since(began).unwrap_or_default() >= Duration::from_millis(29_500),
+                        "{order}: reported {:?} after the wait began",
+                        at.duration_since(began)
+                    ),
+                    None => ensure!(
+                        lasted < Duration::from_secs(30),
+                        "{order}: a wait of {lasted:?} not reported"
+                    ),
+                }
+                if lasted < Duration::from_secs(30) {
+                    ensure!(reported.is_none(), "{order}: a wait of {lasted:?} reported");
+                }
                 ensure!(wg_endpoints_set(m, ifc)?, "{order}: {ifc}'s endpoint set");
                 // Traffic through the tunnel, so that it handshakes (the
                 // profile has no keepalive).
@@ -4916,6 +4980,146 @@ fn as70_a_networkmanager_wireguard_profile_resolves_through_the_window() {
             Ok(())
         },
     );
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as64_a_networkmanager_profile_waiting_for_its_endpoint_keeps_the_lines() {
+    // AS-64's NetworkManager cell (FR-ROUTE-7), the release build with the
+    // kill switch off: a NetworkManager WireGuard profile (the derivable
+    // settings FR-ROUTE-7's remedy gives), its server given by name, the
+    // name refused by the resolver at activation (as at boot before the
+    // lines are up): NetworkManager configures the peer without an endpoint
+    // and installs the peer routes in the overlay's table at once. The
+    // overlay waits for its endpoint: the router's connections and a fresh
+    // name use the lines (without systemd-resolved too, where the router's
+    // DNS used to go into the tunnel for good); once the name is served,
+    // NetworkManager's own retry sets the endpoint and the router's new
+    // connections enter the tunnel. The time from the name being served to
+    // the endpoint is printed.
+    each_where(
+        "as64_a_networkmanager_profile_waiting_for_its_endpoint_keeps_the_lines",
+        |c| c.lines == Manager::Nm,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            let probe = plan::server(Family::V4, 1);
+            let server = "wg0.polywan.test";
+            let names = |extra: &[&str], served: bool| testbed::machine::case::DnsNames {
+                names: extra
+                    .iter()
+                    .map(|n| ((*n).to_owned(), probe))
+                    .chain(served.then(|| (server.to_owned(), plan::wg_endpoint(1, Family::V4))))
+                    .collect(),
+            };
+            m.op::<_, ()>("fixture.dns", &names(&["probe.polywan.test"], false))?;
+            use_internet_resolver(m, c, "probe.polywan.test", probe)?;
+            let peer: testbed::vpn::WgPeer = m.op("fixture.wg_peer", &())?;
+            let config =
+                polywan_config_routing(&[Uplink::A, Uplink::B], spec.host, "") + "\n[[overlay]]\ninterface = \"wg0\"\n";
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            m.op::<_, ()>("fixture.dns", &names(&[], false))?;
+            nm_wireguard_profile(m, "wg0", &peer, server)?;
+            m.sh("nmcli connection up wg0")?;
+            let waits = |want: bool| {
+                m.wait_for(
+                    if want {
+                        "wg0 waits for its endpoint"
+                    } else {
+                        "wg0 no longer waits"
+                    },
+                    Duration::from_secs(20),
+                    Duration::from_millis(500),
+                    || {
+                        let s = guest_status(m)?;
+                        let waiting = s["overlays"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|o| o["interface"] == "wg0" && o["waiting"] == "waiting_for_endpoint");
+                        Ok((waiting == want).then_some(()))
+                    },
+                )
+            };
+            waits(true)?;
+            ensure!(!wg_endpoints_set(m, "wg0")?, "wg0 without an endpoint");
+            let routing = m.sh(&format!(
+                "echo '# table {WG_TABLE}:'; ip -4 route show table {WG_TABLE}; echo '# route get:'; ip route get {probe}"
+            ))?;
+            let conns = ordinary_connections(m, &[std::net::SocketAddr::new(probe, plan::TCP_PORT)], 2)?;
+            ensure!(
+                conns
+                    .iter()
+                    .all(|c| c.outcome == Outcome::Ok && matches!(c.uplink(), Some(Uplink::A | Uplink::B))),
+                "the router's connections through the lines: {}\n{routing}",
+                connections_text(&conns)
+            );
+            m.op::<_, ()>("fixture.dns", &names(&["fresh.polywan.test"], false))?;
+            let fresh = m.wait_for(
+                "a fresh name through the lines",
+                Duration::from_secs(15),
+                Duration::from_secs(1),
+                || resolves(m, "fresh.polywan.test"),
+            )?;
+            ensure!(fresh == probe, "fresh.polywan.test: {fresh}");
+            let served = Instant::now();
+            m.op::<_, ()>("fixture.dns", &names(&[], true))?;
+            m.wait_for(
+                "NetworkManager sets the endpoint",
+                Duration::from_secs(150),
+                Duration::from_secs(1),
+                || Ok(wg_endpoints_set(m, "wg0")?.then_some(())),
+            )?;
+            let retried = served.elapsed();
+            waits(false)?;
+            // Traffic through the tunnel, so that it handshakes (the profile
+            // has no keepalive), then the router's new connections there.
+            m.sh(&format!(
+                "ping -c 3 -i 0.5 -W 1 -I wg0 {} >/dev/null 2>&1 || true",
+                plan::wg_server_addr(1, Family::V4)
+            ))?;
+            let route = m.sh(&format!("ip route get {probe}"))?;
+            ensure!(route.contains("dev wg0"), "new connections into wg0: {route}");
+            eprintln!(
+                "{}: NetworkManager set the endpoint {:.1} s after the name was served",
+                m.name(),
+                retried.as_secs_f64()
+            );
+            m.sh("nmcli connection down wg0")?;
+            Ok(())
+        },
+    );
+}
+
+/// The wait for an endpoint of `ifc` in the guest's `overlay_changed`
+/// events after `cursor` (FR-ROUTE-7), on the daemon's clock: when it
+/// began, when `overlay_waiting_for_endpoint` first appeared, when it
+/// ended.
+type Instants = (
+    Option<std::time::SystemTime>,
+    Option<std::time::SystemTime>,
+    Option<std::time::SystemTime>,
+);
+fn endpoint_wait(m: &Machine, ifc: &str, cursor: u64) -> Result<Instants> {
+    let (events, _) = guest_events(m, "overlay_changed", cursor)?;
+    let code = ::polywan::doc::Code::OverlayWaitingForEndpoint.as_str();
+    let (mut began, mut reported, mut ended) = (None, None, None);
+    for e in events.iter().filter(|e| e["object"]["name"] == ifc) {
+        let at = e["time"].as_str().and_then(::polywan::events::parse_rfc3339);
+        let (was, is) = (
+            e["old"]["waiting_for_endpoint"] == true,
+            e["new"]["waiting_for_endpoint"] == true,
+        );
+        if is && !was && began.is_none() {
+            began = at;
+        }
+        if was && !is && began.is_some() && ended.is_none() {
+            ended = at;
+        }
+        if reported.is_none() && e["findings"].to_string().contains(code) {
+            reported = at;
+        }
+    }
+    Ok((began, reported, ended))
 }
 
 /// The router's own connections (`count` a family, unbound) to the

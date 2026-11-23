@@ -147,12 +147,40 @@ impl Tunnel {
     }
 }
 
-/// A complete read's peers: how many, and whether each has an endpoint.
+/// What the last complete read of each declared WireGuard device showed of
+/// its peers, by interface, with the index it was read on.
+pub type PeerReads = BTreeMap<String, (u32, Peers)>;
+
+/// A complete read's peers: how many, and how many have an endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Peers {
     pub count: usize,
-    pub endpointed: bool,
+    pub endpointed: usize,
 }
+
+impl Peers {
+    pub fn of(peers: &[wireguard::Peer]) -> Peers {
+        Peers {
+            count: peers.len(),
+            endpointed: peers.iter().filter(|p| p.endpoint.is_some()).count(),
+        }
+    }
+
+    /// At least one peer, each with an endpoint (FR-KS-10's closing).
+    pub fn all_endpointed(self) -> bool {
+        self.count > 0 && self.endpointed == self.count
+    }
+
+    /// No peer has an endpoint, a device without peers included: it cannot
+    /// send anything (FR-ROUTE-7's wait for an endpoint).
+    pub fn cannot_send(self) -> bool {
+        self.endpointed == 0
+    }
+}
+
+/// How long an overlay waits for an endpoint before
+/// `overlay_waiting_for_endpoint` (FR-ROUTE-7).
+pub const ENDPOINT_GRACE: Duration = Duration::from_secs(30);
 
 /// FR-API-6's state of an overlay in a family.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -180,6 +208,8 @@ pub struct Published {
     pub selector: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<u32>,
+    /// No peer of its device has an endpoint (FR-ROUTE-7).
+    pub waiting_for_endpoint: bool,
     pub families: BTreeMap<&'static str, FamilyState>,
 }
 
@@ -201,15 +231,28 @@ pub struct Tracker {
     had_default: BTreeSet<(UplinkId, Family)>,
     tunnels: BTreeMap<String, Tunnel>,
     /// What the last complete read of each device showed of its peers, by
-    /// the index it was read on (FR-KS-10).
-    peers: BTreeMap<String, (u32, Peers)>,
-    /// The devices read once a second (open bootstrap windows).
+    /// the index it was read on (FR-ROUTE-7, FR-KS-10); a failed read
+    /// removes it (unknown).
+    peers: PeerReads,
+    /// The devices of open bootstrap windows, read once a second, as are
+    /// the overlays that wait for an endpoint.
     fast: BTreeSet<String>,
+    /// The devices whose latest read was not complete: their entry in
+    /// `peers` is the last complete read's, which no longer decides the
+    /// wait for an endpoint.
+    stale: BTreeSet<String>,
+    /// Since when each overlay waits for an endpoint, on both clocks.
+    endpoint_since: BTreeMap<String, (Instant, SystemTime)>,
+    /// Devices whose peers only a read asked for from now on may decide
+    /// (a bootstrap window newly possible): with the read in flight then,
+    /// whose answer does not count.
+    refresh: BTreeMap<String, Option<u64>>,
     /// Since when each overlay is derived, on the wall clock (its
     /// derivation epoch, PK9-D20).
     derived: BTreeMap<String, SystemTime>,
     published: BTreeMap<String, Published>,
-    /// The `overlay_not_derived` findings.
+    /// The `overlay_not_derived` and `overlay_waiting_for_endpoint`
+    /// findings.
     pub findings: Vec<Finding>,
 }
 
@@ -220,6 +263,13 @@ impl Tracker {
             devices,
             ..Tracker::default()
         }
+    }
+
+    /// With what the reads before the first pass showed of the declared
+    /// devices' peers (FR-ROUTE-7).
+    pub fn with_peers(mut self, peers: PeerReads) -> Tracker {
+        self.peers = peers;
+        self
     }
 
     /// Derives every overlay from the view (the producers' snapshot of a
@@ -238,16 +288,15 @@ impl Tracker {
         self.peers.retain(|i, _| configured.contains(i.as_str()));
         // A device not read on its current incarnation, or whose reads
         // gave nothing yet (at startup too), is read, unless one is in
-        // flight or waits for its retry (PK9-R1); with the kill switch on,
-        // also a declared one whose peers were never read (read before the
-        // first pass or while it was off: the bootstrap window needs them,
-        // PK9-F50, PK9-F55).
-        let peers = cfg.routing.overlay_kill_switch;
+        // flight or waits for its retry (PK9-R1); also a declared one whose
+        // peers are not known (never read, or the last read failed: the
+        // wait for an endpoint and the bootstrap window need them, PK9-F50,
+        // PK9-F55).
         let present = self
             .current
             .iter()
             .filter(|o| o.is_wireguard())
-            .filter_map(|o| Some((o.interface.as_str(), o.ifindex?, peers)))
+            .filter_map(|o| Some((o.interface.as_str(), o.ifindex?, true)))
             .chain(self.undeclared.iter().map(|(n, i)| (n.as_str(), *i, false)));
         for (interface, i, peers) in present {
             let read = matches!(self.devices.get(interface), Some((at, Device::Read(_))) if *at == i);
@@ -259,17 +308,22 @@ impl Tracker {
                 }
             }
         }
+        self.stale.retain(|i| self.peers.contains_key(i));
+        self.refresh.retain(|i, _| configured.contains(i.as_str()));
+        super::mark_waiting(&mut self.current, &self.peers, &self.stale);
+        // A waiting overlay is read once a second; a device seeded at
+        // startup, which no read of this run has seen, is read at once.
+        for o in self.current.iter().filter(|o| o.waiting) {
+            let r = self.reads.entry(o.interface.clone()).or_default();
+            if r.last.is_none() && r.flight.is_none() && r.retry.is_none() {
+                r.wanted = true;
+            }
+        }
     }
 
     /// The planner's overlays (FR-ROUTE-7).
     pub fn inputs(&self) -> Vec<OverlayInput> {
-        self.current
-            .iter()
-            .map(|o| OverlayInput {
-                id: o.id,
-                derived: o.outcome.derived(),
-            })
-            .collect()
+        self.current.iter().map(Overlay::input).collect()
     }
 
     /// The derived transport selectors.
@@ -328,6 +382,9 @@ impl Tracker {
             self.devices.remove(&name);
             self.tunnels.remove(&name);
             self.peers.remove(&name);
+            self.stale.remove(&name);
+            self.refresh.remove(&name);
+            self.endpoint_since.remove(&name);
             let r = self.reads.entry(name).or_default();
             r.incarnation += 1;
             r.flight = None;
@@ -376,17 +433,19 @@ impl Tracker {
 
     /// The reads to start now: owed ones, failed ones due for their retry,
     /// tunnels due for their poll; `seq` numbers them.
-    pub fn jobs(&mut self, now: Instant, kill_switch: bool, mut seq: impl FnMut() -> u64) -> Vec<Job> {
+    pub fn jobs(&mut self, now: Instant, mut seq: impl FnMut() -> u64) -> Vec<Job> {
         let mut out = Vec::new();
-        // The overlays' devices, with their peers under the kill switch;
-        // the undeclared ones' first part only.
+        // The overlays' devices, with their peers; the undeclared ones'
+        // first part only.
         let devices = self
             .current
             .iter()
-            .filter_map(|o| Some((o.interface.clone(), o.ifindex?, kill_switch)))
+            .filter(|o| o.is_wireguard())
+            .filter_map(|o| Some((o.interface.clone(), o.ifindex?, true)))
             .chain(self.undeclared.iter().map(|(n, i)| (n.clone(), *i, false)))
             .collect::<Vec<_>>();
         for (interface, ifindex, peers) in devices {
+            let polled_fast = self.is_fast(&interface);
             let Some(r) = self.reads.get_mut(&interface) else {
                 continue;
             };
@@ -396,7 +455,7 @@ impl Tracker {
             // An owed read and a poll wait for a failure's retry (PK9-F35,
             // PK9-R8).
             let retry_due = r.retry.is_none_or(|(at, _)| now >= at);
-            let fast = self.fast.contains(&interface) && r.last.is_none_or(|l| now >= l + FAST);
+            let fast = polled_fast && r.last.is_none_or(|l| now >= l + FAST);
             let due = retry_due && (r.wanted || r.retry.is_some() || fast || r.poll.is_some_and(|at| now >= at));
             if !due {
                 continue;
@@ -414,6 +473,45 @@ impl Tracker {
             });
         }
         out
+    }
+}
+
+/// The peers of `interface` are unknown until its next complete read: an
+/// unknown state never waits for an endpoint, and a wait seen again
+/// afterwards starts its 30 s anew (FR-ROUTE-7). The last complete read
+/// stays for the bootstrap window, whose opening a failed read must not
+/// cancel. Whether a pass is due. (A function of the fields: the read's
+/// entry is borrowed meanwhile.)
+fn peers_unknown(
+    peers: &PeerReads,
+    stale: &mut BTreeSet<String>,
+    endpoint_since: &mut BTreeMap<String, (Instant, SystemTime)>,
+    interface: &str,
+) -> bool {
+    endpoint_since.remove(interface);
+    peers.contains_key(interface) && stale.insert(interface.to_owned())
+}
+
+impl Tracker {
+    /// The bootstrap windows of `interfaces` are to be decided by a read
+    /// of their peers asked for from now on: a window became possible (the
+    /// kill switch or `bootstrap_dns` turned on), whose trigger the peers
+    /// read before must not consume (FR-KS-10, Codex NM-I11). Meanwhile
+    /// [`Tracker::peers`] answers nothing for them; the wait for an endpoint
+    /// keeps what was read (NM-I17). WireGuard devices only (NM-I18).
+    pub fn read_peers_again(&mut self, interfaces: &[String]) {
+        for i in interfaces {
+            if !self
+                .current
+                .iter()
+                .any(|o| &o.interface == i && o.is_wireguard() && o.ifindex.is_some())
+            {
+                continue;
+            }
+            let r = self.reads.entry(i.clone()).or_default();
+            r.wanted = true;
+            self.refresh.insert(i.clone(), r.flight);
+        }
     }
 
     /// A read the lane could not queue: owed again.
@@ -443,17 +541,45 @@ impl Tracker {
         let mut came_up = false;
         match result {
             Ok(d) => {
-                r.retry = None;
+                // The backoff ends only with the read asked for: a
+                // settings-only answer to a peers job keeps doubling it.
+                if d.peers.is_some() || !job.peers {
+                    r.retry = None;
+                }
                 self.devices
                     .insert(interface.to_owned(), (ifindex, Device::Read(d.header)));
-                if let Some(peers) = &d.peers {
-                    let p = Peers {
-                        count: peers.len(),
-                        endpointed: peers.iter().all(|p| p.endpoint.is_some()),
-                    };
-                    if self.peers.insert(interface.to_owned(), (ifindex, p)) != Some((ifindex, p)) {
+                // A read in flight when a window became possible decides
+                // nothing for the window; the owed read does (NM-I11).
+                match self.refresh.get(interface) {
+                    Some(Some(seq)) if *seq == job.seq => {
+                        self.refresh.insert(interface.to_owned(), None);
+                    }
+                    Some(_) if d.peers.is_some() => {
+                        // The window's input known again: a pass is due.
+                        self.refresh.remove(interface);
                         came_up = true;
                     }
+                    _ => {}
+                }
+                if let Some(peers) = &d.peers {
+                    let p = Peers::of(peers);
+                    // A device that can send ends any wait, so that a later
+                    // wait starts its 30 s anew even when no pass observed
+                    // this read (FR-ROUTE-7).
+                    if !p.cannot_send() {
+                        self.endpoint_since.remove(interface);
+                    }
+                    let fresh = self.stale.remove(interface);
+                    if self.peers.insert(interface.to_owned(), (ifindex, p)) != Some((ifindex, p)) || fresh {
+                        came_up = true;
+                    }
+                } else if job.peers {
+                    // The settings alone: the peers could not be read. They
+                    // are unknown (FR-ROUTE-7) and read again after the
+                    // retry's delay.
+                    let backoff = r.retry.map_or(RETRY_FIRST, |(_, b)| (b * 2).min(RETRY_MAX));
+                    r.retry = Some((now + backoff, backoff));
+                    came_up |= peers_unknown(&self.peers, &mut self.stale, &mut self.endpoint_since, interface);
                 }
                 if let (Some(t), Some(peers)) = (self.tunnels.get_mut(interface), d.peers)
                     && t.ifindex == ifindex
@@ -518,8 +644,10 @@ impl Tracker {
                 let backoff = r.retry.map_or(RETRY_FIRST, |(_, b)| (b * 2).min(RETRY_MAX));
                 r.retry = Some((now + backoff, backoff));
                 self.devices.insert(interface.to_owned(), (ifindex, Device::Unread));
+                came_up |= peers_unknown(&self.peers, &mut self.stale, &mut self.endpoint_since, interface);
             }
             Err(e) => {
+                came_up |= peers_unknown(&self.peers, &mut self.stale, &mut self.endpoint_since, interface);
                 tracing::warn!(overlay = interface, "reading the WireGuard device: {e}");
                 let backoff = r.retry.map_or(RETRY_FIRST, |(_, b)| (b * 2).min(RETRY_MAX));
                 r.retry = Some((now + backoff, backoff));
@@ -549,6 +677,7 @@ impl Tracker {
         self.had_default.retain(|(id, _)| ids.contains(id));
         self.tunnels.retain(|i, _| configured.contains(i.as_str()));
         self.derived.retain(|i, _| configured.contains(i.as_str()));
+        self.endpoint_since.retain(|i, _| configured.contains(i.as_str()));
         let mut events = Vec::new();
         // An overlay removed while a finding about it was active: the
         // finding's end is its lifecycle event's (FR-EV-1), `new` absent.
@@ -626,6 +755,39 @@ impl Tracker {
                 self.derived.entry(i.clone()).or_insert(wall);
             } else {
                 self.derived.remove(i);
+            }
+            // FR-ROUTE-7: the wait for an endpoint, reported after 30 s; a
+            // warning while new connections may leave outside the VPN.
+            if o.waiting {
+                let (s, at) = *self.endpoint_since.entry(i.clone()).or_insert((now, wall));
+                if now.duration_since(s) >= ENDPOINT_GRACE {
+                    let covers = o
+                        .offers
+                        .iter()
+                        .any(|(f, offer)| cfg.manages(*f) && offer.coverage != Coverage::None);
+                    let report = if kill_switch {
+                        WaitReport::KillSwitch
+                    } else if covers {
+                        WaitReport::Outside
+                    } else {
+                        WaitReport::Specific
+                    };
+                    let (summary, detail) = waiting_texts(i, report);
+                    findings.extend(logged(Finding::new(
+                        Code::OverlayWaitingForEndpoint,
+                        if report == WaitReport::Outside {
+                            Severity::Warning
+                        } else {
+                            Severity::Info
+                        },
+                        crate::doc::Object::new(ObjectKind::Overlay, i),
+                        summary,
+                        detail,
+                        crate::events::rfc3339(at),
+                    )));
+                }
+            } else {
+                self.endpoint_since.remove(i);
             }
             // The authorisation and the tunnel's first traffic (FR-KS-5).
             match (o.outcome.derived(), o.ifindex) {
@@ -715,6 +877,7 @@ impl Tracker {
             reason,
             selector: d.map(|d| format!("{:#x}/{:#010x}", d.transport.0, d.transport.1)),
             table: d.map(|d| d.table),
+            waiting_for_endpoint: o.waiting,
             families: Family::ALL
                 .into_iter()
                 .filter(|f| cfg.manages(*f))
@@ -744,24 +907,38 @@ impl Tracker {
         self.published.get(interface)
     }
 
-    /// FR-KS-5's waiting state of the overlay on `interface` while the
-    /// kill switch is on: `waiting_for_derivation` until its transport's
-    /// element is applied, `waiting_for_tunnel` until a WireGuard tunnel
-    /// first carries traffic after that.
+    /// The waiting state of the overlay on `interface` (FR-API-6), the
+    /// first that applies: with the kill switch on,
+    /// `waiting_for_derivation` until its transport's element is applied
+    /// (FR-KS-5); in either mode, `waiting_for_endpoint` while no peer of
+    /// its device has an endpoint (FR-ROUTE-7); with the kill switch on,
+    /// `waiting_for_tunnel` until a WireGuard tunnel first carries traffic.
     pub fn waiting(&self, cfg: &Resolved, interface: &str) -> Option<&'static str> {
-        if !cfg.routing.overlay_kill_switch {
-            return None;
+        let kill_switch = cfg.routing.overlay_kill_switch;
+        let tunnel = self.tunnels.get(interface);
+        if kill_switch && tunnel.is_none_or(|t| t.authorised.is_none()) {
+            Some("waiting_for_derivation")
+        } else if self.waits_for_endpoint(interface) {
+            Some("waiting_for_endpoint")
+        } else if kill_switch && tunnel.is_some_and(Tunnel::waiting) {
+            Some("waiting_for_tunnel")
+        } else {
+            None
         }
-        match self.tunnels.get(interface) {
-            None | Some(Tunnel { authorised: None, .. }) => Some("waiting_for_derivation"),
-            Some(t) if t.waiting() => Some("waiting_for_tunnel"),
-            Some(_) => None,
-        }
+    }
+
+    /// Whether the overlay on `interface` waits for an endpoint
+    /// (FR-ROUTE-7), whatever the status shows first.
+    pub fn waits_for_endpoint(&self, interface: &str) -> bool {
+        self.current.iter().any(|o| o.waiting && o.interface == interface)
     }
 
     /// What the last complete read of the device on `interface`, still on
     /// index `ifindex`, showed of its peers.
     pub fn peers(&self, interface: &str, ifindex: u32) -> Option<Peers> {
+        if self.refresh.contains_key(interface) {
+            return None;
+        }
         self.peers
             .get(interface)
             .filter(|(i, _)| *i == ifindex)
@@ -834,12 +1011,40 @@ impl Tracker {
         self.derived.get(interface).copied()
     }
 
-    /// The devices to read once a second.
+    /// The devices of the open bootstrap windows, read once a second.
     pub fn poll_fast(&mut self, interfaces: BTreeSet<String>) {
         self.fast = interfaces;
     }
 
-    /// When a read's retry or poll, or a refusal's grace, is due.
+    /// Whether the device on `interface` is read once a second: its
+    /// bootstrap window is open, or its overlay waits for an endpoint
+    /// (FR-ROUTE-7, FR-KS-10).
+    fn is_fast(&self, interface: &str) -> bool {
+        self.fast.contains(interface) || self.current.iter().any(|o| o.waiting && o.interface == interface)
+    }
+
+    /// When the once-a-second read of an overlay that waits for an
+    /// endpoint is due: a deadline of the State's loop only, which
+    /// dispatches the reads (a read that changes something asks for a pass
+    /// itself), so that a long wait reads once a second without a pass
+    /// every second (Fable NM-F7). One already due wakes the loop shortly
+    /// (Codex NM-I22).
+    pub fn next_read(&self) -> Option<Instant> {
+        let now = Instant::now();
+        self.reads
+            .iter()
+            .filter(|(i, r)| r.flight.is_none() && r.retry.is_none() && !self.fast.contains(*i))
+            .filter(|(i, _)| self.waits_for_endpoint(i))
+            .filter_map(|(_, r)| r.last.map(|l| l + FAST))
+            .map(|at| at.max(now + Duration::from_millis(100)))
+            .min()
+    }
+
+    /// When a read's retry or poll (a tunnel's, an open window's), a
+    /// refusal's grace, a not-connecting observation or a wait's report is
+    /// due: deadlines of a pass. The wait's report stays due until a pass
+    /// has evaluated it (the State drops deadlines before its last pass,
+    /// Codex NM-I21).
     pub fn next_wake(&self) -> Option<Instant> {
         let reads = self
             .reads
@@ -863,7 +1068,19 @@ impl Tracker {
             .values()
             .filter_map(|t| t.failing_since().map(|s| s + NOT_CONNECTING))
             .filter(|at| *at > Instant::now());
-        reads.chain(graces).chain(connecting).min()
+        // Only reports not published yet: a published one's past deadline
+        // would hide another's (Codex NM-I24).
+        let endpoints = self
+            .endpoint_since
+            .iter()
+            .filter(|(i, _)| {
+                !self
+                    .findings
+                    .iter()
+                    .any(|f| f.code() == Code::OverlayWaitingForEndpoint && f.object().name.as_str() == i.as_str())
+            })
+            .map(|(_, (s, _))| *s + ENDPOINT_GRACE);
+        reads.chain(graces).chain(connecting).chain(endpoints).min()
     }
 }
 
@@ -875,6 +1092,47 @@ pub struct NotConnecting {
     pub interface: String,
     pub listen_port: Option<u16>,
     pub endpoints: Vec<std::net::SocketAddr>,
+}
+
+/// Which text of `overlay_waiting_for_endpoint` applies (FR-ROUTE-7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitReport {
+    /// A warning: the kill switch off, the overlay covering the default
+    /// stage, so that new connections may leave outside the VPN.
+    Outside,
+    /// Information with the kill switch on.
+    KillSwitch,
+    /// Information with the kill switch off, the overlay covering nothing
+    /// at the default stage.
+    Specific,
+}
+
+/// `overlay_waiting_for_endpoint`'s summary and detail for `overlay`
+/// (FR-ROUTE-7).
+pub fn waiting_texts(overlay: &str, report: WaitReport) -> (String, String) {
+    let o = overlay;
+    let fine = "if the other side is the one that connects to this machine, nothing is wrong.";
+    let why = format!("Why: {o} has no server address (Endpoint), so it cannot send anything");
+    match report {
+        WaitReport::Outside => (
+            format!("{o} has no server address yet: new connections that would use it may leave outside the VPN"),
+            format!(
+                "If {o}'s server is given by name, check that this machine can resolve it; {fine} To block those connections instead, turn the kill switch on (routing.overlay_kill_switch = true). {why}; until it has one, PolyWAN sends the new connections that would use {o} as their default route through your other VPNs or through the lines, and those sent through the lines stay there until they close, also after {o} starts."
+            ),
+        ),
+        WaitReport::KillSwitch => (
+            format!("{o} has no server address yet and carries no traffic until it has one"),
+            format!(
+                "If {o}'s server is given by name, give it as an IP address in Endpoint, or set bootstrap_dns = true in {o}'s [[overlay]] block if it is not set yet; {fine} {why}: connections to the networks routed specifically through {o} fail until it has one, and with the kill switch on, new connections that would use {o} as their default route are blocked or use your other VPNs meanwhile."
+            ),
+        ),
+        WaitReport::Specific => (
+            format!("{o} has no server address yet and carries no traffic until it has one"),
+            format!(
+                "If {o}'s server is given by name, check that this machine can resolve it; {fine} {why}, and connections to the networks routed through {o} fail until it has one."
+            ),
+        ),
+    }
 }
 
 /// `overlay_not_connecting`'s summary and detail for `overlay` (FR-KS-13),
@@ -916,6 +1174,9 @@ fn event_message(interface: &str, s: &Published) -> String {
     }
     if let (Some(sel), Some(t)) = (&s.selector, s.table) {
         m += &format!(", transport {sel}, table {t}");
+    }
+    if s.waiting_for_endpoint {
+        m += ", waiting for an endpoint";
     }
     for (f, st) in &s.families {
         m += &format!("; {f} {} (default route {})", st.coverage, st.default_route);

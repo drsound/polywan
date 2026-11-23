@@ -242,7 +242,7 @@ pub fn texts(n: &Named) -> (String, String) {
     (
         format!("{o}'s server {h} is given by name, which the kill switch keeps from resolving"),
         format!(
-            "Give {o}'s server as an IP address in Endpoint ({file}), or set bootstrap_dns = true in {o}'s [[overlay]] block, which lets the router resolve names for up to 2 minutes while {o} starts. Why: with the kill switch on, nothing leaves the lines before the VPN is up, so the name {h} cannot be resolved and {o} cannot connect."
+            "Give {o}'s server as an IP address in Endpoint ({file}), or set bootstrap_dns = true in {o}'s [[overlay]] block, which lets the router's own DNS queries out through the lines for up to 2 minutes while {o} starts. Why: with the kill switch on, nothing leaves the lines before the VPN is up, so the name {h} cannot be resolved and {o} cannot connect."
         ),
     )
 }
@@ -253,7 +253,7 @@ pub fn dns_texts(o: &str) -> (String, String) {
     (
         format!("{o} may be waiting for its server's name, which the kill switch keeps from resolving"),
         format!(
-            "If {o}'s server is given by name, give it as an IP address, or set bootstrap_dns = true in {o}'s [[overlay]] block, which lets the router resolve names for up to 2 minutes while {o} starts. Why: the kill switch rejected the router's DNS queries while {o} waited for its tunnel."
+            "If {o}'s server is given by name, give it as an IP address, or set bootstrap_dns = true in {o}'s [[overlay]] block, which lets the router's own DNS queries out through the lines for up to 2 minutes while {o} starts. Why: the kill switch rejected the router's DNS queries while {o} waited for its tunnel."
         ),
     )
 }

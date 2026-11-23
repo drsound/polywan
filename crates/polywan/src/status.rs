@@ -937,10 +937,16 @@ pub struct OverlayStatus {
     pub table: Option<u32>,
     /// Per managed family.
     pub families: BTreeMap<&'static str, OverlayFamily>,
-    /// With the kill switch on: `waiting_for_derivation` or
-    /// `waiting_for_tunnel` while it applies.
+    /// The first waiting state that applies (FR-API-6):
+    /// `waiting_for_derivation` (kill switch on), `waiting_for_endpoint`
+    /// (either mode), `waiting_for_tunnel` (kill switch on).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub kill_switch: Option<&'static str>,
+    #[cfg_attr(feature = "schema", schemars(extend("enum" = ["waiting_for_derivation", "waiting_for_endpoint", "waiting_for_tunnel"])))]
+    pub waiting: Option<&'static str>,
+    /// It waits for an endpoint, whatever `waiting` shows first
+    /// (`polywan_overlay_usable`).
+    #[serde(skip)]
+    pub waits_for_endpoint: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

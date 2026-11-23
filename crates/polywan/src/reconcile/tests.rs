@@ -872,6 +872,7 @@ fn with_overlay(cfg: &Resolved, derived: bool) -> Desired {
     let mut i = input(&[1, 2]);
     i.interfaces = Input::configured_interfaces(cfg);
     i.overlays = vec![plan::OverlayInput {
+        waits: false,
         id: id(6),
         derived: derived.then_some(Derivation {
             transport: TRANSPORT,
@@ -1395,6 +1396,7 @@ fn orders_match_the_golden() {
     let mut i = input(&[1, 2]);
     i.interfaces = Input::configured_interfaces(&locals);
     i.overlays = vec![plan::OverlayInput {
+        waits: false,
         id: id(6),
         derived: Some(Derivation {
             transport: TRANSPORT,

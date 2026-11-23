@@ -1941,8 +1941,9 @@ pub async fn run(opts: Options) -> Result<()> {
         .map_err(|e| anyhow::anyhow!("initial dump: {e}"))?;
     // Design note 9: the WireGuard devices are read before the first pass,
     // whose table then carries their transports (CG-F2).
-    let devices = crate::overlay::read_devices(&cfg, &system).await;
+    let (mut devices, mut peers) = crate::overlay::read_devices(&cfg, &system).await;
     let mut derived = crate::overlay::derive(&cfg, &system, &devices);
+    crate::overlay::mark_waiting(&mut derived, &peers, &BTreeSet::new());
     // tailscaled installs its rules milliseconds after its tun device: one
     // more look before refusing a tun device as another VPN's (FR-CFG-16).
     if derived.iter().any(crate::overlay::Overlay::maybe_starting) {
@@ -1952,7 +1953,11 @@ pub async fn run(opts: Options) -> Result<()> {
             .await
             .map_err(|e| anyhow::anyhow!("initial dump: {e}"))?;
         (system, interrupted) = (again.system, again.interrupted);
+        // The WireGuard devices read again against this snapshot: one may
+        // have appeared, or been recreated, meanwhile (FR-ROUTE-7).
+        (devices, peers) = crate::overlay::read_devices(&cfg, &system).await;
         derived = crate::overlay::derive(&cfg, &system, &devices);
+        crate::overlay::mark_waiting(&mut derived, &peers, &BTreeSet::new());
     }
 
     // The State's scope follows the uplinks' indexes from the start (the
@@ -2248,7 +2253,7 @@ pub async fn run(opts: Options) -> Result<()> {
         overlay_record_retry: None,
         overlays_routing: BTreeSet::new(),
         overlay_allowed: BTreeMap::new(),
-        overlays: crate::overlay::track::Tracker::new(devices),
+        overlays: crate::overlay::track::Tracker::new(devices).with_peers(peers),
         vpn: crate::vpn::Tracker::default(),
         route_findings: Vec::new(),
         socket_findings: Vec::new(),
@@ -2491,13 +2496,7 @@ pub async fn run(opts: Options) -> Result<()> {
         (Ok(Some(l)), true) => Some(nftctl::Inventory::of(&l.structure)),
         _ => None,
     };
-    let overlays = derived
-        .iter()
-        .map(|o| crate::plan::OverlayInput {
-            id: o.id,
-            derived: o.outcome.derived(),
-        })
-        .collect();
+    let overlays = derived.iter().map(crate::overlay::Overlay::input).collect();
     let (phase, startup) = d.classify(table.as_ref(), overlays);
     d.phase = phase;
     d.check_nft(listing, None);
@@ -2870,7 +2869,7 @@ pub async fn observe_snapshot(cfg: &Resolved) -> Result<nft::Snapshot> {
         .await
         .map_err(|e| anyhow::anyhow!("dump: {e}"))?
         .system;
-    let devices = crate::overlay::read_devices(cfg, &system).await;
+    let (devices, _) = crate::overlay::read_devices(cfg, &system).await;
     let identification = crate::identify::identify(cfg, &system.links, &BTreeMap::new());
     Ok(observed_snapshot(
         cfg,
@@ -2928,7 +2927,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     let below = checks::below_configured(cfg, &identification, &ppp.inputs(&system.links, &system.bridge_vlans));
     let (found, ruleset, generation) = system_findings(&system, cfg, &identification, &below).await;
     f.extend(found);
-    let devices = crate::overlay::read_devices(cfg, &system).await;
+    let (devices, _) = crate::overlay::read_devices(cfg, &system).await;
     let derived = crate::overlay::derive(cfg, &system, &devices);
     f.extend(crate::overlay::checks(
         cfg,
@@ -7942,7 +7941,8 @@ impl Daemon {
                             )
                         })
                         .collect(),
-                    kill_switch: self.overlays.waiting(&self.cfg, &o.interface),
+                    waiting: self.overlays.waiting(&self.cfg, &o.interface),
+                    waits_for_endpoint: self.overlays.waits_for_endpoint(&o.interface),
                 })
             })
             .collect()
@@ -10563,7 +10563,7 @@ impl Daemon {
                         _ => Need::Unknown,
                     },
                     Some(i) => match self.overlays.peers(&o.interface, i) {
-                        Some(p) if p.count > 0 && p.endpointed => Need::Ready,
+                        Some(p) if p.all_endpointed() => Need::Ready,
                         Some(_) => Need::Bootstrap,
                         None => Need::Unknown,
                     },
@@ -10657,12 +10657,10 @@ impl Daemon {
 
     /// Hands the WireGuard reads due to their lane (design note 9 D3).
     fn dispatch_wireguard(&mut self) {
-        let jobs = self
-            .overlays
-            .jobs(std::time::Instant::now(), self.cfg.routing.overlay_kill_switch, || {
-                self.seq += 1;
-                self.seq
-            });
+        let jobs = self.overlays.jobs(std::time::Instant::now(), || {
+            self.seq += 1;
+            self.seq
+        });
         for job in jobs {
             match self.lanes.wireguard(job.clone()) {
                 Ok(()) => {}
@@ -12831,6 +12829,19 @@ impl Daemon {
         }
         self.recovery.reloaded();
         self.cancel_recovery();
+        // FR-KS-10: a window newly possible (the kill switch or the option
+        // turned on) is decided by a read from now on, not by the peers
+        // read before (Codex NM-I11).
+        let opted = |c: &Resolved, i: &str| {
+            c.routing.overlay_kill_switch && c.overlays.iter().any(|o| o.interface == i && o.bootstrap_dns)
+        };
+        let newly: Vec<String> = new
+            .overlays
+            .iter()
+            .filter(|o| opted(&new, &o.interface) && !opted(&self.cfg, &o.interface))
+            .map(|o| o.interface.clone())
+            .collect();
+        self.overlays.read_peers_again(&newly);
         self.cfg = new;
         // FR-KS-6: a reload may enable the kill switch.
         self.exceptions_due = true;
@@ -13263,6 +13274,13 @@ impl Daemon {
             // FR-PROBE-4: the next round's start, a deadline of the loop
             // only: it never makes a pass (PK12-D19).
             let wake_any = self.next_round().map_or(wake_any, |r| r.min(wake_any));
+            // The WireGuard reads due, likewise (Fable NM-F7): the loop
+            // dispatches them, a read that changes something asks for a pass.
+            let wake_any = self
+                .overlays
+                .next_read()
+                .map(Instant::from_std)
+                .map_or(wake_any, |r| r.min(wake_any));
             // FR-PROBE-4: the suspend offset, at least once per second.
             let wake_any = wake_any.min(self.next_suspend_check);
             // FR-EV-4: a damped event at its object's 10 s (no pass: the

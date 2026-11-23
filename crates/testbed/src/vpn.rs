@@ -475,6 +475,12 @@ impl Topology {
         self.wg_in(&self.router(), args)
     }
 
+    /// Runs the copied `wg` in the internet node's namespace, where the
+    /// servers of [`Topology::start_wireguard_peer`] run.
+    pub fn inet_wg(&self, args: &str) -> Result<String> {
+        self.wg_in(&self.inet(), args)
+    }
+
     /// Seconds since the epoch of the latest handshake on the router's
     /// interface `ifname`; `None` before the first one.
     pub fn wg_latest_handshake(&self, ifname: &str) -> Result<Option<u64>> {

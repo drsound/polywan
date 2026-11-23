@@ -371,6 +371,9 @@ pub struct OverlayInput {
     /// `None` while its derivation fails or its interface is absent: no
     /// rule is installed for it (FR-ROUTE-7).
     pub derived: Option<Derivation>,
+    /// It waits for an endpoint: its overlay default (B + 584 + i) is not
+    /// installed, its other rules are (FR-ROUTE-7).
+    pub waits: bool,
 }
 
 /// Everything the planner needs besides the configuration.
@@ -968,7 +971,11 @@ pub fn plan(config: &Resolved, input: &Input) -> Desired {
             let (Some(d), Ok(i)) = (o.derived, u8::try_from(i)) else {
                 continue;
             };
-            rules.extend(layout.overlay_rules(family, i, o.id, d));
+            let [bypass, pinned, default] = layout.overlay_rules(family, i, o.id, d);
+            rules.extend([bypass, pinned]);
+            if !o.waits {
+                rules.extend([default]);
+            }
             transports.insert(d.transport);
         }
         for t in transports {

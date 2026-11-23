@@ -47,6 +47,7 @@ const WGPEER_A_LAST_HANDSHAKE_TIME: u16 = 6;
 const WGPEER_A_RX_BYTES: u16 = 7;
 const WGPEER_A_TX_BYTES: u16 = 8;
 
+const AF_UNSPEC: u16 = 0;
 const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
 
@@ -155,7 +156,23 @@ impl Reader {
     /// Reads the device of index `ifindex`, with its peers when `peers`
     /// (otherwise the read stops after the first part), within
     /// [`DEADLINE`].
+    /// A complete read, or, when it fails for another reason than an
+    /// absent device, the settings alone (`peers` `None`) with the
+    /// complete read's error: a failure to read the peers never hides the
+    /// device's settings (FR-ROUTE-7).
+    pub async fn read_or_settings(&mut self, ifindex: u32) -> (Result<Device, ReadError>, Option<ReadError>) {
+        match self.read(ifindex, true).await {
+            Err(e) if e != ReadError::Absent => (self.read(ifindex, false).await, Some(e)),
+            r => (r, None),
+        }
+    }
+
     pub async fn read(&mut self, ifindex: u32, peers: bool) -> Result<Device, ReadError> {
+        // AS-64: a failed read of the peers, injected.
+        #[cfg(feature = "test-hooks")]
+        if peers && crate::test_hooks::step("read the WireGuard peers").is_err() {
+            return Err(ReadError::Io("failure injected".into()));
+        }
         match tokio::time::timeout(DEADLINE, self.read_unbounded(ifindex, peers)).await {
             Ok(r) => r,
             Err(_) => {
@@ -263,7 +280,10 @@ impl Reader {
             &attrs,
         );
         self.send(&request)?;
-        let mut dump = Dump::default();
+        let mut dump = Dump {
+            skip_peers: !peers,
+            ..Dump::default()
+        };
         let mut bytes = 0usize;
         loop {
             let mut datagram = self.recv().await?;
@@ -441,6 +461,11 @@ fn u64_of(v: &[u8]) -> Option<u64> {
 struct Dump {
     header: Option<Header>,
     peers: Vec<Peer>,
+    /// The keys of `peers`, for continuations.
+    keys: std::collections::BTreeSet<PeerKey>,
+    /// A read of the first part only: its peer entries are not parsed, so
+    /// that a malformed one cannot fail a read of the settings.
+    skip_peers: bool,
 }
 
 impl Dump {
@@ -459,7 +484,7 @@ impl Dump {
                 WGDEVICE_A_LISTEN_PORT if first => {
                     port = Some(u16_of(value).ok_or(ReadError::Malformed("listen port"))?)
                 }
-                WGDEVICE_A_PEERS => {
+                WGDEVICE_A_PEERS if !self.skip_peers => {
                     for p in attributes(value, 0) {
                         let (_, peer) = p.map_err(|_| ReadError::Malformed("peer"))?;
                         self.peer(peer)?;
@@ -489,7 +514,7 @@ impl Dump {
                 WGPEER_A_PUBLIC_KEY => {
                     key = Some(<[u8; 32]>::try_from(value).map_err(|_| ReadError::Malformed("public key"))?)
                 }
-                WGPEER_A_ENDPOINT => endpoint_at = endpoint(value),
+                WGPEER_A_ENDPOINT => endpoint_at = endpoint(value)?,
                 WGPEER_A_LAST_HANDSHAKE_TIME => last_handshake = handshake(value)?,
                 WGPEER_A_RX_BYTES => rx_bytes = u64_of(value).ok_or(ReadError::Malformed("rx bytes"))?,
                 WGPEER_A_TX_BYTES => tx_bytes = u64_of(value).ok_or(ReadError::Malformed("tx bytes"))?,
@@ -499,7 +524,7 @@ impl Dump {
             }
         }
         let key = PeerKey(key.ok_or(ReadError::Malformed("peer without a public key"))?);
-        if !self.peers.iter().any(|p| p.key == key) {
+        if self.keys.insert(key) {
             self.peers.push(Peer {
                 key,
                 endpoint: endpoint_at,
@@ -520,21 +545,36 @@ impl Dump {
 }
 
 /// `struct sockaddr_in` or `struct sockaddr_in6`; an unspecified family
-/// means no endpoint.
-fn endpoint(v: &[u8]) -> Option<SocketAddr> {
-    let family = u16::from_ne_bytes(v.get(..2)?.try_into().ok()?);
-    let port = u16::from_be_bytes(v.get(2..4)?.try_into().ok()?);
+/// means no endpoint; anything else is malformed, never taken for an
+/// absent endpoint (FR-ROUTE-7's wait would move traffic on it).
+fn endpoint(v: &[u8]) -> Result<Option<SocketAddr>, ReadError> {
+    let malformed = ReadError::Malformed("endpoint");
+    let family = u16::from_ne_bytes(v.get(..2).and_then(|b| b.try_into().ok()).ok_or(malformed.clone())?);
+    let port = || v.get(2..4).and_then(|b| b.try_into().ok()).map(u16::from_be_bytes);
     match family {
-        AF_INET if v.len() >= 8 => {
-            let a: [u8; 4] = v[4..8].try_into().ok()?;
-            Some(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(a), port)))
+        AF_UNSPEC => Ok(None),
+        AF_INET => {
+            let a: [u8; 4] = v.get(4..8).and_then(|b| b.try_into().ok()).ok_or(malformed.clone())?;
+            Ok(Some(SocketAddr::V4(SocketAddrV4::new(
+                Ipv4Addr::from(a),
+                port().ok_or(malformed)?,
+            ))))
         }
-        AF_INET6 if v.len() >= 28 => {
-            let a: [u8; 16] = v[8..24].try_into().ok()?;
-            let scope = u32::from_ne_bytes(v[24..28].try_into().ok()?);
-            Some(SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from(a), port, 0, scope)))
+        AF_INET6 => {
+            let a: [u8; 16] = v.get(8..24).and_then(|b| b.try_into().ok()).ok_or(malformed.clone())?;
+            let scope = v
+                .get(24..28)
+                .and_then(|b| b.try_into().ok())
+                .map(u32::from_ne_bytes)
+                .ok_or(malformed.clone())?;
+            Ok(Some(SocketAddr::V6(SocketAddrV6::new(
+                Ipv6Addr::from(a),
+                port().ok_or(malformed)?,
+                0,
+                scope,
+            ))))
         }
-        _ => None,
+        _ => Err(malformed),
     }
 }
 
@@ -724,15 +764,22 @@ mod tests {
     fn endpoints_of_both_families_and_none() {
         assert_eq!(
             endpoint(&sockaddr4([198, 51, 100, 1], 443)),
-            Some("198.51.100.1:443".parse().unwrap())
+            Ok(Some("198.51.100.1:443".parse().unwrap()))
         );
         let mut v6 = AF_INET6.to_ne_bytes().to_vec();
         v6.extend_from_slice(&51820u16.to_be_bytes());
         v6.extend_from_slice(&[0; 4]);
         v6.extend_from_slice(&"2001:db8::1".parse::<Ipv6Addr>().unwrap().octets());
         v6.extend_from_slice(&0u32.to_ne_bytes());
-        assert_eq!(endpoint(&v6), Some("[2001:db8::1]:51820".parse().unwrap()));
-        assert_eq!(endpoint(&[0; 16]), None, "AF_UNSPEC: no endpoint");
+        assert_eq!(endpoint(&v6), Ok(Some("[2001:db8::1]:51820".parse().unwrap())));
+        assert_eq!(endpoint(&[0; 16]), Ok(None), "AF_UNSPEC: no endpoint");
+        // Malformed, never taken for an absent endpoint (Codex NM-I3).
+        assert!(endpoint(&sockaddr4([198, 51, 100, 1], 443)[..6]).is_err(), "truncated");
+        assert!(endpoint(&v6[..20]).is_err(), "truncated IPv6");
+        let mut other = 99u16.to_ne_bytes().to_vec();
+        other.extend_from_slice(&[0; 14]);
+        assert!(endpoint(&other).is_err(), "an unknown family");
+        assert!(endpoint(&[2]).is_err(), "no family");
     }
 
     #[test]

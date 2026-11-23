@@ -276,8 +276,8 @@ fn overlays(o: &mut String, s: &Value) {
                 );
             }
         }
-        if let Some(k) = v["kill_switch"].as_str() {
-            let _ = write!(l, "; kill switch {}", k.replace('_', " "));
+        if let Some(k) = v["waiting"].as_str() {
+            let _ = write!(l, "; {}", k.replace('_', " "));
         }
         let _ = writeln!(o, "{l}");
     }

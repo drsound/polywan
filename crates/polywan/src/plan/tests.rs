@@ -133,14 +133,17 @@ fn layout_h_renders_every_producer_slot() {
     };
     i.overlays = vec![
         OverlayInput {
+            waits: false,
             id: id(4),
             derived: Some(wg),
         },
         OverlayInput {
+            waits: false,
             id: id(5),
             derived: None,
         },
         OverlayInput {
+            waits: false,
             id: id(6),
             derived: Some(Derivation { table: 52, ..wg }),
         },
@@ -294,6 +297,7 @@ fn derived_overlays_take_the_default_stage_and_transports_escape() {
         table: 51820,
     };
     i.overlays = vec![OverlayInput {
+        waits: false,
         id: id(4),
         derived: Some(wg),
     }];
@@ -328,6 +332,43 @@ fn derived_overlays_take_the_default_stage_and_transports_escape() {
     assert_eq!(walk(&d, Family::V4, a, true, no_a), End::Rejected(b + 265));
     // With its path's route, the pinned transport stays on it.
     assert_eq!(walk(&d, Family::V4, a | 0x0000_ca6c, true, overlay), End::Table(t + 1));
+}
+
+#[test]
+fn an_overlay_waiting_for_an_endpoint_loses_only_its_default_lookup() {
+    // FR-ROUTE-7: B + 584 + i alone goes, in each managed family; the
+    // bypass, the pinned rule and the escapes stay.
+    let cfg = config::resolved(ROUTER);
+    let mut i = all_up(&cfg);
+    let wg = Derivation {
+        transport: (0x0000_ca6c, 0xff00_ffff),
+        table: 51820,
+    };
+    i.overlays = vec![OverlayInput {
+        waits: false,
+        id: id(4),
+        derived: Some(wg),
+    }];
+    let ready = plan(&cfg, &i);
+    i.overlays[0].waits = true;
+    let waiting = plan(&cfg, &i);
+    let b = cfg.routing.rule_priority_base;
+    let gone: Vec<_> = ready.rules.difference(&waiting.rules).collect();
+    assert!(!gone.is_empty() && gone.iter().all(|r| r.priority == b + 584));
+    assert_eq!(
+        gone.iter().map(|r| r.family).collect::<BTreeSet<_>>(),
+        Family::ALL.into_iter().filter(|f| cfg.manages(*f)).collect()
+    );
+    assert!(waiting.rules.is_subset(&ready.rules));
+    assert_eq!(waiting.routes, ready.routes);
+    // Unmarked traffic now reaches balancing; a pinned connection still
+    // enters the overlay.
+    let t = cfg.routing.table_base;
+    let overlay =
+        |table: u32| table == 51820 || waiting.routes.keys().any(|(f, tb, _)| *f == Family::V4 && *tb == table);
+    assert_eq!(walk(&waiting, Family::V4, 0, true, overlay), End::Table(t));
+    let pinned = cfg.routing.fwmark_mask.encode(FieldValue::path(id(4)));
+    assert_eq!(walk(&waiting, Family::V4, pinned, false, overlay), End::Table(51820));
 }
 
 #[test]
@@ -544,6 +585,7 @@ fn fr_ks_6_an_unmanaged_family_gets_the_tail_under_the_kill_switch() {
     let mut i = all_up(&cfg);
     let transport = (0x0000_ca6c, 0xff00_ffff);
     i.overlays = vec![OverlayInput {
+        waits: false,
         id: id(3),
         derived: Some(Derivation {
             transport,

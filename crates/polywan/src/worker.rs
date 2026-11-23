@@ -1244,7 +1244,17 @@ async fn wireguard_lane(mut jobs: mpsc::Receiver<crate::overlay::track::Job>, do
     while let Some(job) = jobs.recv().await {
         let result = match reader.take().map_or_else(Reader::new, Ok) {
             Ok(mut r) => {
-                let result = r.read(job.ifindex, job.peers).await;
+                // The settings alone when the peers cannot be read (the
+                // tracker then holds the peers unknown, FR-ROUTE-7).
+                let result = if job.peers {
+                    let (result, peers_failed) = r.read_or_settings(job.ifindex).await;
+                    if let Some(e) = peers_failed {
+                        tracing::warn!(overlay = %job.interface, "reading the WireGuard device's peers: {e}");
+                    }
+                    result
+                } else {
+                    r.read(job.ifindex, false).await
+                };
                 reader = Some(r);
                 result
             }

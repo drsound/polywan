@@ -533,9 +533,17 @@ A Tailscale overlay and a WireGuard overlay are declared together, and the WireG
 
 *Severity:* info. *Reported in:* check-config, the startup log.
 
-A policy sends its connections directly through lines while a declared overlay is usable. Policies keep precedence over overlays, so those connections leave outside the VPN.
+A policy sends its connections directly through lines while a declared overlay can carry traffic (it is set up with a default or split-default route, even while it waits for its server's address). Policies keep precedence over overlays, so those connections leave outside the VPN.
 
 **Remedy:** None needed if that is intended. To send them into the VPN, remove the policy or narrow it.
+
+#### `overlay_waiting_for_endpoint`
+
+*Severity:* warning while the kill switch is off and the VPN's default route, or its routes of /1 or shorter (/7 or shorter for IPv6), cover destinations of a family your lines carry; info otherwise (with the kill switch on, or for a VPN with only longer routes). *Reported in:* the status.
+
+A WireGuard VPN has had no server address (`Endpoint`) for 30 seconds: none of its peers has one, so it cannot send anything. NetworkManager, for example, sets up a WireGuard profile whose server name does not resolve yet with no server address and retries the name later. Meanwhile PolyWAN sends the VPN no connection that would use it as the default route: they go through another VPN or through the lines, and with the kill switch on, those that would leave through the lines are blocked. Connections to networks routed specifically through the VPN still go into it and fail until it has a server address. The status shows `waiting_for_endpoint` at once; the finding comes after 30 seconds, so that a normal start shows nothing, and clears as soon as a server address is set. With the kill switch off, connections opened through the lines while the VPN waits stay there until they close, even after the VPN starts.
+
+**Remedy:** If the server is given by name, check that this machine can resolve it; with the kill switch on, give it as an IP address or set `bootstrap_dns = true` ([VPN servers and control servers given by name](how-it-works.md#vpn-servers-and-control-servers-given-by-name)). If the other side is the one that connects to this machine, nothing is wrong. To keep traffic from leaving outside the VPN meanwhile, turn the kill switch on.
 
 #### `vpn_default_in_use`
 

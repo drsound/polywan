@@ -15,7 +15,7 @@ use crate::config::Resolved;
 use crate::model::{Family, UplinkId};
 use crate::netlink::msg::{ObservedLink, ObservedRoute, TABLE_MAIN};
 use crate::netlink::wireguard::Header;
-use crate::plan::{Action, Derivation, Layout, Selector};
+use crate::plan::{Action, Derivation, Layout, OverlayInput, Selector};
 use crate::system::System;
 
 /// The mask of Tailscale's transport selector: tailscaled keeps its own
@@ -203,13 +203,33 @@ pub struct Overlay {
     pub offers: BTreeMap<Family, Offer>,
     /// The mark and table a remedy proposes (WireGuard refusals).
     pub remedy: Option<(u32, u32)>,
+    /// A derived WireGuard overlay whose device's last complete read
+    /// showed no peer with an endpoint: it waits for an endpoint, usable
+    /// for no destination (FR-ROUTE-7; set by [`mark_waiting`]).
+    pub waiting: bool,
 }
 
 impl Overlay {
-    /// Usable for some destination of `family`: derived, with a default or
-    /// split-default route (FR-ROUTE-7, `polywan_overlay_usable`).
+    /// Usable at the default stage for some destination of `family`:
+    /// derived, with a default or split-default route, and not waiting for
+    /// an endpoint (FR-ROUTE-7, `polywan_overlay_usable`).
     pub fn usable(&self, family: Family) -> bool {
+        !self.waiting && self.covers(family)
+    }
+
+    /// Derived with a default or split-default route of `family`, whether
+    /// or not it waits for an endpoint (FR-ROUTE-7's policy listing).
+    pub fn covers(&self, family: Family) -> bool {
         self.offers.get(&family).is_some_and(|o| o.coverage != Coverage::None)
+    }
+
+    /// The planner's input (FR-ROUTE-7).
+    pub fn input(&self) -> OverlayInput {
+        OverlayInput {
+            id: self.id,
+            derived: self.outcome.derived(),
+            waits: self.waiting,
+        }
     }
 
     /// A WireGuard device present: read or not, derived or refused.
@@ -263,11 +283,29 @@ pub fn derive(cfg: &Resolved, system: &System, devices: &Devices) -> Vec<Overlay
                 outcome,
                 offers,
                 remedy: None,
+                waiting: false,
             }
         })
         .collect();
     remedies(cfg, system, devices, &mut out);
     out
+}
+
+/// Sets each overlay's wait for an endpoint (FR-ROUTE-7): a derived
+/// WireGuard overlay whose device's last complete read, on its current
+/// index, showed no peer with an endpoint. Unknown peers (no complete read,
+/// or the latest read was not complete: `stale`) never wait.
+pub fn mark_waiting(overlays: &mut [Overlay], peers: &track::PeerReads, stale: &BTreeSet<String>) {
+    for o in overlays {
+        o.waiting = o.outcome.kind() == Some(Kind::WireGuard)
+            && o.outcome.derived().is_some()
+            && !stale.contains(&o.interface)
+            && o.ifindex.is_some_and(|i| {
+                peers
+                    .get(&o.interface)
+                    .is_some_and(|(at, p)| *at == i && p.cannot_send())
+            });
+    }
 }
 
 /// The derivation of one present overlay; `tables`: those holding unicast
@@ -840,11 +878,16 @@ pub fn message(o: &Overlay, cfg: &Resolved) -> Option<(String, String)> {
 
 /// Reads the WireGuard devices of the declared overlays present, once
 /// (startup, before the first pass, so that a restart's first table
-/// carries their transports, CG-F2; online `check-config`), and the
-/// undeclared ones' marks (FR-ROUTE-10).
-pub async fn read_devices(cfg: &Resolved, system: &System) -> Devices {
+/// carries their transports, CG-F2, and no overlay default of an overlay
+/// that waits for an endpoint, FR-ROUTE-7; online `check-config`), with
+/// their peers, and the undeclared ones' marks (FR-ROUTE-10). A declared
+/// device whose complete read fails is read again without its peers, so
+/// that a failure to read the peers never undoes its derivation (its peers
+/// stay unknown).
+pub async fn read_devices(cfg: &Resolved, system: &System) -> (Devices, track::PeerReads) {
     let mut out = Devices::new();
-    let mut present: Vec<(String, u32)> = cfg
+    let mut peers = track::PeerReads::new();
+    let declared: Vec<(String, u32)> = cfg
         .overlays
         .iter()
         .filter_map(|o| {
@@ -854,21 +897,40 @@ pub async fn read_devices(cfg: &Resolved, system: &System) -> Devices {
                 .map(|l| (o.interface.clone(), l.index))
         })
         .collect();
-    present.extend(track::undeclared(cfg, system));
+    let present = declared
+        .into_iter()
+        .map(|(i, x)| (i, x, true))
+        .chain(track::undeclared(cfg, system).into_iter().map(|(i, x)| (i, x, false)))
+        .collect::<Vec<_>>();
     if present.is_empty() {
-        return out;
+        return (out, peers);
     }
     let mut reader = match crate::netlink::wireguard::Reader::new() {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!("cannot read WireGuard devices: {e}");
-            return out;
+            return (out, peers);
         }
     };
-    for (interface, ifindex) in present {
-        let device = match reader.read(ifindex, false).await {
-            Ok(d) => Device::Read(d.header),
-            Err(crate::netlink::wireguard::ReadError::Absent) => Device::Unread,
+    use crate::netlink::wireguard::ReadError;
+    for (interface, ifindex, complete) in present {
+        let result = if complete {
+            let (result, peers_failed) = reader.read_or_settings(ifindex).await;
+            if let Some(e) = peers_failed {
+                tracing::warn!(overlay = %interface, "reading the WireGuard device's peers: {e}");
+            }
+            result
+        } else {
+            reader.read(ifindex, false).await
+        };
+        let device = match result {
+            Ok(d) => {
+                if let Some(p) = &d.peers {
+                    peers.insert(interface.clone(), (ifindex, track::Peers::of(p)));
+                }
+                Device::Read(d.header)
+            }
+            Err(ReadError::Absent) => Device::Unread,
             Err(e) => {
                 tracing::warn!(overlay = %interface, "reading the WireGuard device: {e}");
                 Device::Unreadable
@@ -876,7 +938,7 @@ pub async fn read_devices(cfg: &Resolved, system: &System) -> Devices {
         };
         out.insert(interface, (ifindex, device));
     }
-    out
+    (out, peers)
 }
 
 /// The overlays' checks against the observed system (FR-CFG-16,
@@ -936,10 +998,11 @@ pub fn checks(
     if !listing {
         return f;
     }
-    // FR-ROUTE-7, FR-POL-5: policies keep precedence over overlays.
+    // FR-ROUTE-7, FR-POL-5: policies keep precedence over overlays (listed
+    // whether or not the overlay waits for an endpoint).
     if let Some(usable) = derived
         .iter()
-        .find(|o| Family::ALL.into_iter().any(|fam| o.usable(fam)))
+        .find(|o| Family::ALL.into_iter().any(|fam| o.covers(fam)))
     {
         let names = cfg
             .policies
@@ -957,7 +1020,7 @@ pub fn checks(
                 Object::new(ObjectKind::Policy, name),
                 format!("policy {name:?} sends its {family} connections directly through {lines}, outside the VPN {vpn}"),
                 format!(
-                    "Nothing to do if that is intended. To send them into the VPN, remove the policy or narrow it. Why: the VPN {vpn} is usable, but policies keep precedence over overlays, so the policy's connections leave directly through {lines}."
+                    "Nothing to do if that is intended. To send them into the VPN, remove the policy or narrow it. Why: the VPN {vpn} is set up to carry the connections that no policy claims, but policies keep precedence over overlays, so the policy's connections leave directly through {lines}."
                 ),
             );
         }
