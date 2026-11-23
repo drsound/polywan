@@ -25,7 +25,7 @@ use crate::events::{EventBody, FindingChange, NewEvent};
 pub const INTERVAL: Duration = Duration::from_secs(10);
 
 /// An object of FR-EV-4.
-type Key = (EventType, Option<Code>, Object);
+pub type Key = (EventType, Option<Code>, Object);
 
 #[derive(Debug)]
 struct Slot {
@@ -66,6 +66,12 @@ fn states_mut(body: &mut EventBody) -> Option<(&mut Option<Value>, &mut Option<V
 
 fn key(e: &NewEvent) -> Key {
     (e.body.event_type(), e.code, e.object.clone())
+}
+
+/// The object of a damped event, `None` for another type: what
+/// [`Damper::emitted`] takes once the event is written.
+pub fn damped_key(e: &NewEvent) -> Option<Key> {
+    states(&e.body).map(|_| key(e))
 }
 
 impl Damper {
@@ -118,6 +124,17 @@ impl Damper {
             .collect();
         self.slots.retain(|_, s| s.held.is_some() || now < s.last + INTERVAL);
         out
+    }
+
+    /// The event of object `k` was written at `at`, after its admission or
+    /// release: its 10 s count from there. The event's time is taken when
+    /// it is written, which under load came 78 ms after the release (AS-87
+    /// on min: events 9.924 s apart by their times); counted from the
+    /// release, two events' times could be less than 10 s apart.
+    pub fn emitted(&mut self, k: &Key, at: Instant) {
+        if let Some(slot) = self.slots.get_mut(k) {
+            slot.last = slot.last.max(at);
+        }
     }
 
     /// When the next held event is due.
@@ -230,6 +247,41 @@ mod tests {
         assert!(d.due(t0 + INTERVAL * 3).is_empty());
         assert!(d.slots.is_empty());
         assert!(d.admit(detection(true), t0 + INTERVAL * 3).is_some());
+    }
+
+    /// The 10 s count from the event's writing when it comes after its
+    /// release (AS-87 on min: written 78 ms late, the next event 9.924 s
+    /// after it by their times).
+    #[test]
+    fn the_interval_counts_from_the_writing() {
+        let t0 = Instant::now();
+        let late = Duration::from_millis(78);
+        let mut d = Damper::default();
+        let first = d.admit(detection(true), t0).unwrap();
+        d.emitted(&damped_key(&first).unwrap(), t0 + late);
+        assert!(d.admit(detection(false), t0 + Duration::from_secs(1)).is_none());
+        assert_eq!(d.next_due(), Some(t0 + late + INTERVAL));
+        assert!(d.due(t0 + INTERVAL).is_empty(), "not 10 s after the writing");
+        let held = d.due(t0 + late + INTERVAL).pop().unwrap();
+        d.emitted(&damped_key(&held).unwrap(), t0 + late * 2 + INTERVAL);
+        assert!(
+            d.admit(detection(true), t0 + INTERVAL + Duration::from_secs(1))
+                .is_none()
+        );
+        assert_eq!(d.next_due(), Some(t0 + late * 2 + INTERVAL * 2));
+        // Another type has no key; an earlier instant moves nothing.
+        assert!(
+            damped_key(&NewEvent::new(
+                EventBody::DaemonStopping {
+                    signal: "TERM".into(),
+                    on_shutdown: crate::doc::OnShutdown::Keep,
+                },
+                "stopping",
+            ))
+            .is_none()
+        );
+        d.emitted(&damped_key(&held).unwrap(), t0);
+        assert_eq!(d.next_due(), Some(t0 + late * 2 + INTERVAL * 2));
     }
 
     /// A change arriving once the object's 10 s have passed releases what

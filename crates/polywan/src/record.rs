@@ -732,6 +732,17 @@ impl Tracker {
             let code = match a {
                 Attribution::Undeclared | Attribution::Dns => {
                     if self.record.report(k) {
+                        // What classified it (gate at dbcd8e1: a report for
+                        // tailscaled's control port while its address was
+                        // perhaps not known yet).
+                        tracing::debug!(
+                            destination = %k.destination(),
+                            stage = ?k.stage,
+                            mark = format_args!("{:#x}", k.mark),
+                            control = ?cx.control,
+                            transports = ?cx.transports,
+                            "kill switch: a rejected destination reported as {a:?}"
+                        );
                         if self.reported_at.len() >= REPORTS {
                             unlisted += 1;
                             continue;

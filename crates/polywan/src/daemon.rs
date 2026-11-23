@@ -7498,7 +7498,13 @@ impl Daemon {
         if !emitted.is_empty() {
             for e in emitted {
                 log_event(&e);
+                let damped = crate::damp::damped_key(&e);
                 self.bus.emit(e);
+                // FR-EV-4: the 10 s from the event's time, taken by the
+                // bus (AS-87).
+                if let Some(k) = damped {
+                    self.damper.emitted(&k, Instant::now());
+                }
             }
             let dropped = self.bus.dropped();
             if dropped != self.totals().events_dropped {
