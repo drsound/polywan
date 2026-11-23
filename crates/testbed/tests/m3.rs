@@ -3870,7 +3870,8 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
     // the missing object (Codex SF-5).
     let own_failed = |log: &str| {
         log.lines().any(|l| {
-            l.contains("No such file or directory")
+            l.contains("nft failed")
+                && l.contains("No such file or directory")
                 && (l.contains("could not be installed") || l.contains("apply_failed"))
         })
     };
