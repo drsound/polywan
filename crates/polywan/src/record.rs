@@ -144,20 +144,13 @@ fn sample(stage: Stage, family: Family, port: bool, e: &Value) -> Option<Sample>
 /// sets, numbered per table, get the same handles again; a set replaced
 /// alone gets a new one.
 pub fn samples(listing: &Value) -> (Vec<u64>, Vec<Sample>) {
-    let objects = || listing.get("nftables").and_then(Value::as_array).into_iter().flatten();
-    let mut handles: Vec<u64> = objects()
+    let mut handles: Vec<u64> = crate::nftctl::objects(listing)
         .filter_map(|o| o.get("table")?.get("handle")?.as_u64())
         .take(1)
         .collect();
     let mut sets = Vec::new();
     let mut out = Vec::new();
-    for s in listing
-        .get("nftables")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|o| o.get("set"))
-    {
+    for s in crate::nftctl::objects(listing).filter_map(|o| o.get("set")) {
         let Some((stage, family, port)) = s
             .get("name")
             .and_then(Value::as_str)
@@ -258,12 +251,7 @@ impl Record {
         }
         self.entries
             .retain(|_, e| e.present || now.duration_since(e.last).unwrap_or_default() <= KEEP);
-        if self.entries.len() > KEPT {
-            let mut lasts: Vec<SystemTime> = self.entries.values().map(|e| e.last).collect();
-            lasts.sort_unstable();
-            let cut = lasts[self.entries.len() - KEPT];
-            self.entries.retain(|_, e| e.last >= cut);
-        }
+        keep_newest(&mut self.entries, KEPT, |e| e.last);
         for (k, e) in &self.entries {
             if let Some(t) = self.reported.get_mut(&k.identity()) {
                 *t = (*t).max(e.last);
@@ -272,12 +260,7 @@ impl Record {
         self.reported
             .retain(|_, t| now.duration_since(*t).unwrap_or_default() <= KEEP);
         // Bounded like the entries: the oldest go first.
-        if self.reported.len() > 2 * KEPT {
-            let mut lasts: Vec<SystemTime> = self.reported.values().copied().collect();
-            lasts.sort_unstable();
-            let cut = lasts[self.reported.len() - 2 * KEPT];
-            self.reported.retain(|_, t| *t >= cut);
-        }
+        keep_newest(&mut self.reported, 2 * KEPT, |t| *t);
     }
 
     /// The packets of the kernel's current elements of `stage`: the stage's
@@ -313,6 +296,17 @@ impl Record {
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+}
+
+/// Keeps the newest `n` values of `map` by `time`, and those as new as
+/// the `n`-th newest: the oldest go first.
+fn keep_newest<K: Ord, V>(map: &mut BTreeMap<K, V>, n: usize, time: impl Fn(&V) -> SystemTime) {
+    if map.len() > n {
+        let mut times: Vec<SystemTime> = map.values().map(&time).collect();
+        times.sort_unstable();
+        let cut = times[map.len() - n];
+        map.retain(|_, v| time(v) >= cut);
     }
 }
 

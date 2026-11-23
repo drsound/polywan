@@ -87,6 +87,11 @@ impl Object {
         }
     }
 
+    /// A routing rule, `FAMILY priority N`.
+    pub fn rule(family: Family, priority: u32) -> Object {
+        Object::new(ObjectKind::Rule, &format!("{family} priority {priority}"))
+    }
+
     /// A configuration key or a sysctl's path.
     pub fn setting(key: &str) -> Object {
         Object::new(ObjectKind::Setting, key)

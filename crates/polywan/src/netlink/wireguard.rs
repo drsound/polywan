@@ -24,9 +24,9 @@ use netlink_packet_core::{
 use netlink_sys::protocols::NETLINK_GENERIC;
 use netlink_sys::{AsyncSocket, AsyncSocketExt, TokioSocket};
 
+use super::raw::{self, Malformed, attribute};
 use super::{ENOENT, attributes};
 
-const NLMSG_HEADER: usize = 16;
 const GENL_HEADER: usize = 4;
 
 const GENL_ID_CTRL: u16 = 0x10;
@@ -118,6 +118,12 @@ pub enum ReadError {
     TooLarge,
     Malformed(&'static str),
     Io(String),
+}
+
+impl From<Malformed> for ReadError {
+    fn from(m: Malformed) -> ReadError {
+        ReadError::Malformed(m.0)
+    }
 }
 
 impl std::fmt::Display for ReadError {
@@ -334,26 +340,7 @@ impl Reader {
 
 /// A netlink message: header, generic netlink header, attributes.
 fn message(kind: u16, flags: u16, seq: u32, cmd: u8, version: u8, attrs: &[u8]) -> Vec<u8> {
-    let len = NLMSG_HEADER + GENL_HEADER + attrs.len();
-    let mut m = Vec::with_capacity(len);
-    m.extend_from_slice(&(len as u32).to_ne_bytes());
-    m.extend_from_slice(&kind.to_ne_bytes());
-    m.extend_from_slice(&flags.to_ne_bytes());
-    m.extend_from_slice(&seq.to_ne_bytes());
-    m.extend_from_slice(&0u32.to_ne_bytes());
-    m.extend_from_slice(&[cmd, version, 0, 0]);
-    m.extend_from_slice(attrs);
-    m
-}
-
-/// Appends an attribute, padded to four bytes.
-fn attribute(out: &mut Vec<u8>, kind: u16, value: &[u8]) {
-    out.extend_from_slice(&((4 + value.len()) as u16).to_ne_bytes());
-    out.extend_from_slice(&kind.to_ne_bytes());
-    out.extend_from_slice(value);
-    while !out.len().is_multiple_of(4) {
-        out.push(0);
-    }
+    raw::message(kind, flags, seq, [cmd, version, 0, 0], attrs)
 }
 
 /// One datagram of a dump of request `seq`: whether the dump is read
@@ -405,42 +392,19 @@ pub(crate) fn fuzz_dump(datagram: &[u8]) {
     }
 }
 
-/// One message of a datagram.
-struct Part<'a> {
-    kind: u16,
-    flags: u16,
-    seq: u32,
-    payload: &'a [u8],
-}
-
-fn parts(datagram: &[u8]) -> Result<Vec<Part<'_>>, ReadError> {
-    let mut out = Vec::new();
-    let mut off = 0;
-    while off + NLMSG_HEADER <= datagram.len() {
-        let word = |at: usize| u32::from_ne_bytes(datagram[off + at..off + at + 4].try_into().expect("four bytes"));
-        let len = word(0) as usize;
-        if len < NLMSG_HEADER || off + len > datagram.len() {
-            return Err(ReadError::Malformed("message length"));
-        }
-        out.push(Part {
-            kind: u16::from_ne_bytes([datagram[off + 4], datagram[off + 5]]),
-            flags: u16::from_ne_bytes([datagram[off + 6], datagram[off + 7]]),
-            seq: word(8),
-            payload: &datagram[off + NLMSG_HEADER..off + len],
-        });
-        off += (len + 3) & !3;
-    }
-    Ok(out)
+/// The messages of a datagram, all checked before the first is read:
+/// a malformed one fails the whole datagram; bytes after the last are
+/// ignored.
+fn parts(datagram: &[u8]) -> Result<Vec<raw::Part<'_>>, ReadError> {
+    raw::parts(datagram, false)
+        .collect::<Result<_, Malformed>>()
+        .map_err(ReadError::from)
 }
 
 /// The (negative) error code of an `NLMSG_ERROR` or of an `NLMSG_DONE`'s
 /// status, as a positive errno.
 fn error_code(payload: &[u8]) -> Result<i32, ReadError> {
-    let code = payload
-        .get(..4)
-        .and_then(|b| <[u8; 4]>::try_from(b).ok())
-        .map(i32::from_ne_bytes)
-        .ok_or(ReadError::Malformed("error message"))?;
+    let code = raw::status(payload).ok_or(ReadError::Malformed("error message"))?;
     Ok(code.wrapping_neg())
 }
 

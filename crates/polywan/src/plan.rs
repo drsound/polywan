@@ -557,13 +557,6 @@ impl Layout {
         !self.mask.mask()
     }
 
-    fn suppress(family: Family) -> u8 {
-        match family {
-            Family::V4 => 1,
-            Family::V6 => 7,
-        }
-    }
-
     fn rule(self, family: Family, offset: u32, selector: Selector, action: Action) -> Rule {
         let priority = self.priority_base + offset;
         Rule {
@@ -593,7 +586,7 @@ impl Layout {
                 Selector::default(),
                 Action::LookupSuppress {
                     table: 254,
-                    prefixlen: Layout::suppress(family),
+                    prefixlen: family.short_len(),
                 },
             ),
             r(
@@ -772,7 +765,7 @@ impl Layout {
                 not_transport.clone(),
                 Action::LookupSuppress {
                     table: d.table,
-                    prefixlen: Layout::suppress(family),
+                    prefixlen: family.short_len(),
                 },
             ),
             self.rule(family, 584 + u32::from(i), not_transport, Action::Lookup(d.table)),
@@ -836,7 +829,7 @@ impl Layout {
                 RuleKind::TailBypass,
                 Action::LookupSuppress {
                     table: 254,
-                    prefixlen: Layout::suppress(family),
+                    prefixlen: family.short_len(),
                 },
             ),
             r(Layout::TAIL_GUARD, RuleKind::TailGuard, Action::Unreachable),

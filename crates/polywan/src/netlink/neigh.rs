@@ -285,8 +285,13 @@ where
                 }
                 // In bounded parts, so that the State handles other work
                 // between them.
-                for part in entries.chunks(BATCH) {
-                    if !send(Neighbours::Dump(part.to_vec())).await {
+                let mut entries = entries.into_iter();
+                loop {
+                    let part: Vec<_> = entries.by_ref().take(BATCH).collect();
+                    if part.is_empty() {
+                        break;
+                    }
+                    if !send(Neighbours::Dump(part)).await {
                         return End::Gone;
                     }
                 }

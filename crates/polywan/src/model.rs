@@ -39,6 +39,15 @@ impl Family {
             Family::V6 => "IPv6",
         }
     }
+
+    /// The longest prefix that never bypasses PolyWAN (INV-1): `/1` for
+    /// IPv4, `/7` for IPv6. The main table's longer routes bypass it.
+    pub const fn short_len(self) -> u8 {
+        match self {
+            Family::V4 => 1,
+            Family::V6 => 7,
+        }
+    }
 }
 
 impl fmt::Display for Family {

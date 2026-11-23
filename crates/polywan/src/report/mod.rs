@@ -330,7 +330,10 @@ async fn nft_table(valid: Option<&Config>) -> Result<String, String> {
 }
 
 fn nft_path(valid: Option<&Config>) -> PathBuf {
-    valid.map_or_else(|| PathBuf::from("/usr/sbin/nft"), |c| c.firewall.nft_path.clone())
+    valid.map_or_else(
+        || PathBuf::from(crate::config::DEFAULT_NFT),
+        |c| c.firewall.nft_path.clone(),
+    )
 }
 
 /// FR-API-9 (2).

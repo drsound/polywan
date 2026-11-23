@@ -110,9 +110,6 @@ pub struct Retirements {
     /// sample waits after it); `None` before the first.
     last_success: Option<Instant>,
     counts: Counts,
-    /// Retirements begun, failed attempts included and a retry not counted
-    /// twice: the storm window's counting point (D11, package 11b).
-    begun: u64,
 }
 
 impl Retirements {
@@ -153,7 +150,6 @@ impl Retirements {
     pub fn dispatched_retire(&mut self) -> Option<Cause> {
         debug_assert!(self.running.is_none(), "one nftables change at a time");
         let batch = self.pending.take()?;
-        self.begun += 1;
         self.running = Some(Running {
             cause: batch.cause,
             batch: Some(batch),
@@ -168,7 +164,6 @@ impl Retirements {
         debug_assert!(self.running.is_none(), "one nftables change at a time");
         let batch = self.pending.take();
         let cause = batch.map_or(otherwise, |b| b.cause);
-        self.begun += 1;
         self.running = Some(Running { cause, batch });
         cause
     }
@@ -215,11 +210,6 @@ impl Retirements {
     pub fn last_success(&self) -> Option<Instant> {
         self.last_success
     }
-
-    /// Retirements begun (the storm window's input, D11).
-    pub fn begun(&self) -> u64 {
-        self.begun
-    }
 }
 
 #[cfg(test)]
@@ -255,7 +245,6 @@ mod tests {
             "counted once, by its first event"
         );
         assert_eq!(r.last_success(), Some(t + ms(60)));
-        assert_eq!(r.begun(), 1);
     }
 
     /// FR-OFL-5: events during a running retirement form the next batch,
@@ -306,7 +295,6 @@ mod tests {
         assert!(r.counts().by_cause.is_empty());
         assert_eq!(r.deadline(), Some(t));
         assert_eq!(r.dispatched_retire(), Some(Cause::Link));
-        assert_eq!(r.begun(), 2);
     }
 
     /// Without installed objects events are not retirements; a removal

@@ -16,6 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::config::DEFAULT_NFT;
 use crate::{nft, nftctl, state};
 
 /// The prepared script's name in the runtime directory.
@@ -27,10 +28,6 @@ const BOUND: u64 = 4096;
 /// The comment that names the `nft` binary the daemon used
 /// (`firewall.nft_path`), which `remove-offload` uses again once trusted.
 const NFT_PATH: &str = "# nft_path ";
-
-/// The `nft` binary when the script names none that is trusted: the
-/// default of `firewall.nft_path`.
-pub const DEFAULT_NFT: &str = "/usr/sbin/nft";
 
 /// The script for a daemon whose `nft` is `nft_path`.
 pub fn script(nft_path: &Path) -> String {

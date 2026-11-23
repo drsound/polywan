@@ -283,7 +283,7 @@ pub struct Sequence {
 /// Offload's runtime in the State (design note 11 D5 to D7): the kernel
 /// read at startup, the suspension state, the retirement scheduler and the
 /// last plan.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Runtime {
     pub kernel: Option<Release>,
     pub state: state::Offload,
@@ -568,54 +568,9 @@ impl Runtime {
         let unfenced = kernel.as_ref().is_none_or(Release::conditional_flush);
         Runtime {
             kernel,
-            state: state::Offload::default(),
-            retire: retire::Retirements::default(),
-            storm: storm::Storm::default(),
-            plan: None,
-            started: false,
-            neigh: neigh::Cache::default(),
-            neigh_synced: false,
-            scanned: None,
-            neigh_watched: BTreeSet::new(),
-            neigh_task: None,
-            neigh_generation: 0,
-            tc_task: None,
-            tc_generation: 0,
-            tc_watched: BTreeSet::new(),
-            tc_synced: false,
-            tc_read: BTreeMap::new(),
-            tc_failed: BTreeMap::new(),
-            xfrm_task: None,
-            xfrm_generation: 0,
-            xfrm_ready: false,
-            xfrm_unavailable: false,
-            pfkey: false,
-            neigh_overflow: None,
-            may_hold: false,
             unfenced,
-            retry_by_replacement: false,
-            left_at_start: false,
-            retry: None,
-            withheld: None,
-            installed: None,
-            epoch: 0,
-            removal_owed: false,
-            removal_failed: false,
-            failed_check: false,
-            udp_timeouts: None,
-            failures: evidence::Failures::default(),
-            sample: None,
-            sample_began: None,
-            sample_flight: None,
-            sets_changes: 0,
-            evidence_sets: evidence::SetCache::default(),
-            pppd: BTreeMap::new(),
-            pppoe_sessions: BTreeSet::new(),
-            ppp_clock: pppd::Clock::default(),
             read_due: true,
-            read_flight: None,
-            read_once: false,
-            ppp_logged: BTreeMap::new(),
+            ..Runtime::default()
         }
     }
 
@@ -848,7 +803,12 @@ pub fn link_retires(old: &crate::netlink::msg::ObservedLink, new: &crate::netlin
 pub fn routing_differs(old: &crate::system::System, new: &crate::system::System) -> bool {
     old.nexthops != new.nexthops
         || rules(&old.rules) != rules(&new.rules)
-        || routes(old.routes.iter()) != routes(new.routes.iter())
+        || old.routes.len() != new.routes.len()
+        || old
+            .routes
+            .iter()
+            .zip(&new.routes)
+            .any(|((ka, a), (kb, b))| ka != kb || facts(a) != facts(b))
 }
 
 /// The rules as [`routing_differs`] compares them: their messages, in a
@@ -872,19 +832,34 @@ type RouteFacts = (
     bool,
 );
 
+/// A route's [`RouteFacts`] but its key, borrowed: what
+/// [`routing_differs`] compares without copying the view.
+type Facts<'a> = (
+    &'a [crate::netlink::msg::ObservedHop],
+    Option<u32>,
+    Option<std::net::IpAddr>,
+    netlink_packet_route::route::RouteType,
+    i8,
+    bool,
+);
+
+fn facts(r: &crate::netlink::msg::ObservedRoute) -> Facts<'_> {
+    (
+        &r.nexthops,
+        r.nexthop_id,
+        r.source,
+        r.kind,
+        r.preference,
+        r.expires_at.is_some(),
+    )
+}
+
 fn routes<'a>(
     it: impl Iterator<Item = (&'a crate::system::RouteKey, &'a crate::netlink::msg::ObservedRoute)>,
 ) -> Vec<RouteFacts> {
     it.map(|(k, r)| {
-        (
-            *k,
-            r.nexthops.clone(),
-            r.nexthop_id,
-            r.source,
-            r.kind,
-            r.preference,
-            r.expires_at.is_some(),
-        )
+        let (hops, id, source, kind, preference, expires) = facts(r);
+        (*k, hops.to_vec(), id, source, kind, preference, expires)
     })
     .collect()
 }

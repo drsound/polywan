@@ -13,9 +13,9 @@ use crate::netlink::msg::{self, ObservedRoute};
 /// A table's number as `ip` names the reserved ones.
 fn table(t: u32) -> String {
     match t {
-        253 => "default".to_owned(),
-        254 => "main".to_owned(),
-        255 => "local".to_owned(),
+        msg::TABLE_DEFAULT => "default".to_owned(),
+        msg::TABLE_MAIN => "main".to_owned(),
+        msg::TABLE_LOCAL => "local".to_owned(),
         t => t.to_string(),
     }
 }

@@ -53,6 +53,7 @@ fn nets(v: &[&str]) -> Vec<IpNet> {
 
 static PRIVATE_NETS: std::sync::LazyLock<Vec<IpNet>> = std::sync::LazyLock::new(|| nets(&PRIVATE));
 static DISCOVERY_NETS: std::sync::LazyLock<Vec<IpNet>> = std::sync::LazyLock::new(|| nets(&DISCOVERY));
+static LINK_LOCAL_NET: std::sync::LazyLock<IpNet> = std::sync::LazyLock::new(|| LINK_LOCAL.parse().expect("prefix"));
 
 /// Why an on-link prefix is not a local network (FR-API-6).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -384,9 +385,8 @@ pub fn derive(
                 }
             }
             if family == Family::V6 {
-                let ll: IpNet = LINK_LOCAL.parse().expect("prefix");
-                onlink.push(ll);
-                local.push(ll);
+                onlink.push(*LINK_LOCAL_NET);
+                local.push(*LINK_LOCAL_NET);
             }
             let local = IpNet::aggregate(&local);
             // The overlays' prefixes that cut a local network, as excluded.

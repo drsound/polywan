@@ -943,10 +943,6 @@ pub struct OverlayStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(extend("enum" = ["waiting_for_derivation", "waiting_for_endpoint", "waiting_for_tunnel"])))]
     pub waiting: Option<&'static str>,
-    /// It waits for an endpoint, whatever `waiting` shows first
-    /// (`polywan_overlay_usable`).
-    #[serde(skip)]
-    pub waits_for_endpoint: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -959,6 +955,11 @@ pub struct OverlayFamily {
     /// The prefixes of the table's reject routes, rejected at the overlay
     /// bypass when a lookup selects them.
     pub rejecting: BoundedList<String, { bound::PREFIXES }>,
+    /// Usable for some destination of the family, which an overlay that
+    /// waits for an endpoint never is (FR-ROUTE-7,
+    /// `polywan_overlay_usable`).
+    #[serde(skip)]
+    pub usable: bool,
 }
 
 /// A selection with a number and its outcome per managed family.

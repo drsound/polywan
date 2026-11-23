@@ -712,8 +712,8 @@ pub fn public_v6(a: Ipv6Addr) -> bool {
     let s = a.segments();
     let kept = a.is_unspecified()
         || a.is_loopback()
-        || (s[0] & 0xffc0) == 0xfe80
-        || (s[0] & 0xfe00) == 0xfc00
+        || a.is_unicast_link_local()
+        || a.is_unique_local()
         || (s[0] & 0xff00) == 0xff00
         || (s[0] == 0x2001 && s[1] == 0x0db8);
     !kept

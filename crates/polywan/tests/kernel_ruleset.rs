@@ -1376,8 +1376,8 @@ async fn xt_options_from_the_kernel_mean_what_the_saved_lines_say() {
             )
         })
         .collect();
-    let (from_lines, _) = json::chains(&ruleset, &[], &saved, &[]);
-    let (from_kernel, _) = json::chains(&ruleset, &[], &[], &kernel);
+    let from_lines = json::chains(&ruleset, &[], &saved, &[]);
+    let from_kernel = json::chains(&ruleset, &[], &[], &kernel);
     let (lines, dumped) = (meanings(&from_lines), meanings(&from_kernel));
     assert_eq!(lines.len(), XT_RULES.len(), "{lines:#?}");
     for m in &lines {
@@ -1433,7 +1433,7 @@ async fn xt_options_from_the_kernel_mean_what_the_saved_lines_say() {
             .map(|(f, t, r)| (f, t, r.as_ref().err()))
             .collect::<Vec<_>>()
     );
-    let (chains, _) = json::chains(&ruleset, &[], &sources.nft_saved, &sources.nft_kernel);
+    let chains = json::chains(&ruleset, &[], &sources.nft_saved, &sources.nft_kernel);
     let mut now = meanings(&chains);
     // The native rule last in ip filter FORWARD.
     let native = now.iter().rposition(|m| m.0 == "ip filter FORWARD").unwrap();

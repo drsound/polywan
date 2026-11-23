@@ -1557,8 +1557,8 @@ mod xt_fixtures {
                 })
                 .collect();
             assert!(kernel.iter().all(|k| k.2.is_ok()), "{source}: {kernel:?}");
-            let (lines, _) = json::chains(&f["ruleset"], &[], &saved, &[]);
-            let (dumped, _) = json::chains(&f["ruleset"], &[], &[], &kernel);
+            let lines = json::chains(&f["ruleset"], &[], &saved, &[]);
+            let dumped = json::chains(&f["ruleset"], &[], &[], &kernel);
             let (lines, dumped) = (meanings(&lines), meanings(&dumped));
             assert_eq!(lines.len(), 23, "{source}");
             let unread = |m: &(String, Vec<Cond>, Vec<Stmt>)| format!("{m:?}").contains("could not read");

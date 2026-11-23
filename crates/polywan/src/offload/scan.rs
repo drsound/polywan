@@ -220,12 +220,13 @@ pub enum VmapKey {
     Other,
 }
 
-/// A vmap's entries: the key's values (interface names, or states) with
-/// the verdict; `None` for a named map PolyWAN could not read.
+/// A vmap's entries: the key's values (interface names, or states, in
+/// [`Names::names`]) with the verdict; `None` for a named map PolyWAN
+/// could not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Vmap {
     pub key: VmapKey,
-    pub entries: Option<Vec<(Vec<String>, Verdict)>>,
+    pub entries: Option<Vec<(Names, Verdict)>>,
 }
 
 /// A rule's statement.
@@ -544,14 +545,13 @@ impl<'a> Scan<'a> {
 
     /// Whether the vmap entry's values match class `k`: exact for interface
     /// and state keys.
-    fn entry(&self, key: &VmapKey, values: &[String], k: &Class, pass: Pass) -> Tri {
-        let n = Names::of(values.to_vec(), false);
+    fn entry(&self, key: &VmapKey, values: &Names, k: &Class, pass: Pass) -> Tri {
         match key {
-            VmapKey::Iif => k.iif.eval(&n),
-            VmapKey::Oif => k.oif.eval(&n),
+            VmapKey::Iif => k.iif.eval(values),
+            VmapKey::Oif => k.oif.eval(values),
             VmapKey::State if pass == Pass::Established => match k.ct {
-                Ct::Established => Tri::from(values.iter().any(|v| v == "established")),
-                Ct::Invalid => Tri::from(values.iter().any(|v| v == "invalid")),
+                Ct::Established => Tri::from(values.names.iter().any(|v| v == "established")),
+                Ct::Invalid => Tri::from(values.names.iter().any(|v| v == "invalid")),
                 Ct::Unknown => Tri::Maybe,
             },
             _ => Tri::Maybe,
@@ -1256,9 +1256,7 @@ pub fn scan(inputs: &Inputs, scope: &Scope) -> Vec<Found> {
     let mut chains = Vec::new();
     let mut found = BTreeSet::new();
     if let Some(r) = inputs.ruleset {
-        let (c, f) = json::chains(r, inputs.sets, inputs.nft_saved, inputs.nft_kernel);
-        chains.extend(c);
-        found.extend(f);
+        chains.extend(json::chains(r, inputs.sets, inputs.nft_saved, inputs.nft_kernel));
     }
     for (family, table, saved) in inputs.legacy {
         match saved {

@@ -13,7 +13,7 @@ use netlink_packet_route::route::RouteType;
 
 use crate::config::Resolved;
 use crate::model::{Family, UplinkId};
-use crate::netlink::msg::{ObservedLink, ObservedRoute, TABLE_MAIN};
+use crate::netlink::msg::{ObservedLink, ObservedRoute, ObservedRule, TABLE_DEFAULT, TABLE_LOCAL, TABLE_MAIN};
 use crate::netlink::wireguard::Header;
 use crate::plan::{Action, Derivation, Layout, OverlayInput, Selector};
 use crate::system::System;
@@ -29,10 +29,6 @@ pub const TAILSCALE_MARK: u32 = 0x0008_0000;
 
 /// tailscaled's routing table, fixed like its mark.
 pub const TAILSCALE_TABLE: u32 = 52;
-
-/// The `local` and `default` tables, which hold no overlay's routes.
-const TABLE_LOCAL: u32 = 255;
-const TABLE_DEFAULT: u32 = 253;
 
 /// wg-quick's own default mark and table, where the free mark and table
 /// of a remedy start (design note 9 D4).
@@ -348,14 +344,6 @@ fn one(
     )
 }
 
-/// The longest prefix that never bypasses PolyWAN (INV-1).
-fn short_len(f: Family) -> u8 {
-    match f {
-        Family::V4 => 1,
-        Family::V6 => 7,
-    }
-}
-
 fn rejecting(r: &ObservedRoute) -> bool {
     matches!(
         r.kind,
@@ -472,28 +460,47 @@ fn automatic_mode(cfg: &Resolved, layout: Layout, system: &System, mark: u32) ->
             .rules
             .iter()
             .filter(move |r| !crate::reconcile::is_own_rule(r, layout, protocol))
-            .filter_map(|r| r.shape.as_ref().map(|(s, a)| (r, s, a)))
     };
-    let inverted = foreign().filter(|(_, s, a)| {
-        s.fwmark.is_some_and(|(v, m)| {
-            v == mark & m
-                && **s
-                    == Selector {
-                        invert: true,
-                        ..Selector::mark(v, m)
-                    }
-        }) && matches!(a, Action::Lookup(_))
-    });
-    inverted
-        .filter_map(|(inv, _, _)| {
-            let (suppress, _, _) = foreign().find(|(r, s, a)| {
-                r.family == inv.family
-                    && **s == Selector::default()
-                    && matches!(a, Action::LookupSuppress { table, prefixlen: 0 } if !layout.tables().contains(table))
-            })?;
+    foreign()
+        .filter(|r| inverted(r).is_some_and(|(v, m, _)| v == mark & m))
+        .filter_map(|inv| {
+            let suppress = foreign()
+                .find(|r| r.family == inv.family && suppress_all(r).is_some_and(|t| !layout.tables().contains(&t)))?;
             Some(inv.priority.max(suppress.priority))
         })
         .max()
+}
+
+/// An automatic mode's inverted rule, `not fwmark V/M lookup T`: (V, M, T).
+pub(crate) fn inverted(r: &ObservedRule) -> Option<(u32, u32, u32)> {
+    match &r.shape {
+        Some((s, Action::Lookup(t))) if s.invert => {
+            let (v, m) = s.fwmark?;
+            (*s == Selector {
+                invert: true,
+                ..Selector::mark(v, m)
+            })
+            .then_some((v, m, *t))
+        }
+        _ => None,
+    }
+}
+
+/// An unconditional `suppress_prefixlength 0` lookup: its table.
+pub(crate) fn suppress_all(r: &ObservedRule) -> Option<u32> {
+    match &r.shape {
+        Some((s, Action::LookupSuppress { table, prefixlen: 0 })) if *s == Selector::default() => Some(*table),
+        _ => None,
+    }
+}
+
+/// The table a rule of a recognised shape looks up, whatever its
+/// selectors.
+pub(crate) fn looked_up(r: &ObservedRule) -> Option<u32> {
+    match &r.shape {
+        Some((_, Action::Lookup(t) | Action::LookupSuppress { table: t, .. })) => Some(*t),
+        _ => None,
+    }
 }
 
 /// Tailscale's derivation: `None` when tailscaled's rules are not there
@@ -541,20 +548,23 @@ fn tailscale(
     // own, only what the kernel gives every device with a carrier (an IPv6
     // link-local address, its fe80::/64 and multicast routes); another
     // `tun` device that is up has both (PK9-F45).
-    let kernels = |r: &crate::netlink::msg::ObservedRoute| {
-        r.table == TABLE_LOCAL
-            || crate::detect::prefix(r).network().is_multicast()
-            || matches!(crate::detect::prefix(r), IpNet::V6(n) if n.network().segments()[0] & 0xffc0 == 0xfe80)
+    // Evaluated only before a login: it walks every route of every table.
+    let kernels = |r: &ObservedRoute| {
+        r.table == TABLE_LOCAL || {
+            let p = crate::detect::prefix(r);
+            p.network().is_multicast() || matches!(p, IpNet::V6(n) if n.network().is_unicast_link_local())
+        }
     };
-    let bare =
-        !system.addresses.keys().any(|(i, a)| {
-            *i == link.index && !matches!(a, std::net::IpAddr::V6(v) if v.segments()[0] & 0xffc0 == 0xfe80)
-        }) && Family::ALL.into_iter().all(|f| {
-            !system
-                .routes_in_tables(f, 0..=u32::MAX)
-                .any(|r| !kernels(r) && r.nexthops.iter().any(|h| h.ifindex == link.index))
-        });
-    if pre_login && bare && link.kind.as_deref() == Some("tun") {
+    let bare = || {
+        !crate::detect::discovery::addresses_of(system, link.index)
+            .any(|a| !matches!(a.address, std::net::IpAddr::V6(v) if v.is_unicast_link_local()))
+            && Family::ALL.into_iter().all(|f| {
+                !system
+                    .routes_in_tables(f, 0..=u32::MAX)
+                    .any(|r| !kernels(r) && r.nexthops.iter().any(|h| h.ifindex == link.index))
+            })
+    };
+    if pre_login && link.kind.as_deref() == Some("tun") && bare() {
         let empty: Vec<u32> = candidates
             .iter()
             .copied()
@@ -603,7 +613,7 @@ fn tailscale(
 /// What `table` offers in `family` through `ifindex`.
 fn offer(system: &System, family: Family, table: u32, ifindex: u32) -> Offer {
     let mut o = Offer::default();
-    let mut covered = vec![false; 1usize << short_len(family)];
+    let mut covered = vec![false; 1usize << family.short_len()];
     o.default_route = cover(system, family, table, ifindex, &mut covered, Some(&mut o.rejecting));
     o.coverage = coverage(o.default_route, &covered);
     o
@@ -614,7 +624,7 @@ fn offer(system: &System, family: Family, table: u32, ifindex: u32) -> Offer {
 /// `overlays`: UDP recovery's D (FR-UDP-3, design note 10 D7), the union
 /// over the view rather than each overlay's coverage.
 pub fn union_coverage(system: &System, family: Family, overlays: impl IntoIterator<Item = (u32, u32)>) -> Coverage {
-    let mut covered = vec![false; 1usize << short_len(family)];
+    let mut covered = vec![false; 1usize << family.short_len()];
     let mut default = false;
     for (table, ifindex) in overlays {
         default |= cover(system, family, table, ifindex, &mut covered, None);
@@ -643,7 +653,7 @@ fn cover(
     covered: &mut [bool],
     mut rejects: Option<&mut Vec<IpNet>>,
 ) -> bool {
-    let len = short_len(family);
+    let len = family.short_len();
     let mut default = false;
     for r in system.routes_in(family, table) {
         if rejecting(r) {
@@ -731,14 +741,7 @@ impl<'a> Free<'a> {
                 .iter()
                 .filter_map(|r| r.shape.as_ref().and_then(|(s, _)| s.fwmark).map(|(v, _)| v)),
         );
-        let taken: BTreeSet<u32> = system
-            .rules
-            .iter()
-            .filter_map(|r| match &r.shape {
-                Some((_, Action::Lookup(t) | Action::LookupSuppress { table: t, .. })) => Some(*t),
-                _ => None,
-            })
-            .collect();
+        let taken: BTreeSet<u32> = system.rules.iter().filter_map(looked_up).collect();
         Free {
             layout: Layout::of(cfg),
             system,
@@ -845,7 +848,7 @@ pub fn message(o: &Overlay, cfg: &Resolved) -> Option<(String, String)> {
         ),
         Refusal::SeveralTables(t) => format!(
             "{remedy}Why: several tables ({}) hold routes through {i}; PolyWAN needs exactly one.",
-            t.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+            crate::detect::list(t)
         ),
         Refusal::SharedTable { table, other } => format!(
             "{remedy}Why: table {table}, which holds {i}'s routes, also routes through {other}, so its traffic would not stay inside the VPN."
@@ -1010,10 +1013,7 @@ pub fn checks(
             .map(|p| (&p.name, p.selection, p.family))
             .chain(cfg.local_policies.iter().map(|p| (&p.name, p.selection, p.family)));
         for (name, selection, family) in names {
-            let lines = cfg
-                .selection(selection)
-                .map(|s| s.tiers.iter().flatten().copied().collect::<Vec<_>>())
-                .unwrap_or_default();
+            let lines = cfg.members(selection);
             let (lines, vpn) = (cfg.uplink_names(lines.iter()).join(", "), &usable.interface);
             f.info(
                 Code::PolicyBypassesOverlay,

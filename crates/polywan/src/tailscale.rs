@@ -13,10 +13,11 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use http_body_util::{BodyExt, Empty, Limited};
+use http_body_util::Empty;
 use hyper::body::Bytes;
-use hyper_util::rt::TokioIo;
 use serde_json::Value;
+
+use crate::api::client;
 
 /// tailscaled's socket where its packages put it.
 pub const SOCKET: &str = "/var/run/tailscale/tailscaled.sock";
@@ -124,28 +125,23 @@ pub fn parse(status: &Value, prefs: Option<&Value>) -> Option<State> {
     })
 }
 
+/// One `GET` on tailscaled's socket, through the API client's exchange
+/// (its texts but for the connection's, `connecting: …`).
 async fn get(socket: &Path, path: &str) -> Result<Value, String> {
-    let stream = tokio::net::UnixStream::connect(socket)
-        .await
-        .map_err(|e| format!("connecting: {e}"))?;
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-        .await
-        .map_err(|e| format!("handshake: {e}"))?;
-    tokio::spawn(conn);
+    let text = |e: client::Error| match e {
+        client::Error::Connect(e) => format!("connecting: {e}"),
+        client::Error::Exchange(e) => e,
+    };
+    let mut sender = client::connect(socket).await.map_err(text)?;
     let req = hyper::Request::builder()
         .uri(path)
         .header(hyper::header::HOST, "local-tailscaled.sock")
         .body(Empty::<Bytes>::new())
         .map_err(|e| e.to_string())?;
-    let res = sender.send_request(req).await.map_err(|e| format!("request: {e}"))?;
-    if !res.status().is_success() {
-        return Err(format!("status {}", res.status().as_u16()));
+    let (status, body) = client::send(&mut sender, req, BODY).await.map_err(text)?;
+    if !status.is_success() {
+        return Err(format!("status {}", status.as_u16()));
     }
-    let body = Limited::new(res.into_body(), BODY)
-        .collect()
-        .await
-        .map_err(|e| format!("response: {e}"))?
-        .to_bytes();
     serde_json::from_slice(&body).map_err(|e| format!("JSON: {e}"))
 }
 

@@ -17,8 +17,9 @@ use std::io;
 
 use netlink_sys::{AsyncSocket, AsyncSocketExt, TokioSocket, protocols::NETLINK_NETFILTER};
 
-use super::attributes;
-use super::conntrack::Error;
+use super::nfnl::{Error, ack_error, each_dump_part, each_part, nfnetlink_message, recv, socket};
+use super::raw::attribute;
+use super::{ENOBUFS, MSG_DONTWAIT, attributes};
 
 /// `NFNLGRP_NFTABLES`.
 const GROUP: u32 = 7;
@@ -31,10 +32,6 @@ const GET_GENERATION: u16 = 16;
 const REQUEST: u16 = 1;
 /// `NFTA_GEN_PROC_PID`.
 const GEN_PROC_PID: u16 = 2;
-/// `ENOBUFS`.
-const ENOBUFS: i32 = 105;
-/// `MSG_DONTWAIT` (Linux).
-const MSG_DONTWAIT: i32 = 0x40;
 /// The netlink header and `struct nfgenmsg`.
 const HEADER: usize = 16;
 const NFGENMSG: usize = 4;
@@ -246,7 +243,7 @@ impl Subscription {
     pub fn mark(&mut self) -> io::Result<()> {
         self.seq = self.seq.wrapping_add(1);
         // AF_UNSPEC, NFNETLINK_V0, resource id 0.
-        let m = super::conntrack::nfnetlink_message(SUBSYSTEM, GET_GENERATION, REQUEST, self.seq, 0, &[]);
+        let m = nfnetlink_message(SUBSYSTEM, GET_GENERATION, REQUEST, self.seq, 0, &[]);
         self.socket.socket_ref().send(&m, 0)?;
         self.transactions.answers.clear();
         self.marker = Some(self.seq);
@@ -325,14 +322,13 @@ const LIST_ELEMENT: u16 = 1;
 
 /// The dump request of the elements of `set` in the inet table `table`.
 fn elements_request(seq: u32, table: &str, set: &str) -> Vec<u8> {
-    use super::conntrack::attribute;
     let mut attrs = Vec::new();
     for (kind, name) in [(LIST_TABLE, table), (LIST_SET, set)] {
         let mut v = name.as_bytes().to_vec();
         v.push(0);
         attribute(&mut attrs, kind, &v);
     }
-    super::conntrack::nfnetlink_message(
+    nfnetlink_message(
         SUBSYSTEM,
         GET_SET_ELEMENTS,
         netlink_packet_core::NLM_F_REQUEST | netlink_packet_core::NLM_F_DUMP,
@@ -346,40 +342,19 @@ fn elements_request(seq: u32, table: &str, set: &str) -> Vec<u8> {
 /// without decoding them; whether the dump ended. An interrupted dump (the
 /// set changed while it was read) fails, like a malformed one.
 fn count_datagram(datagram: &[u8], seq: u32, count: &mut u64) -> Result<bool, Error> {
-    use netlink_packet_core::{NLM_F_DUMP_INTR, NLMSG_DONE, NLMSG_ERROR, NLMSG_OVERRUN};
     let mut done = false;
-    super::conntrack::each_part(datagram, |p| {
-        if p.seq != seq || done {
-            return Ok(());
-        }
-        if p.flags & NLM_F_DUMP_INTR != 0 {
-            return Err(Error::Interrupted);
-        }
-        match p.kind {
-            NLMSG_DONE => match super::conntrack::done_error(p.payload)? {
-                None => done = true,
-                Some(e) => return Err(Error::Kernel(e)),
-            },
-            NLMSG_ERROR => {
-                return Err(match super::conntrack::ack_error(p.payload)? {
-                    Some(e) => Error::Kernel(e),
-                    None => Error::Malformed("an acknowledgement in a dump"),
-                });
-            }
-            NLMSG_OVERRUN => return Err(Error::Io("receive buffer overrun".into())),
-            k if k == (SUBSYSTEM << 8) | NEW_SET_ELEMENTS => {
-                for a in attributes(p.payload, NFGENMSG) {
-                    let (kind, v) = a.map_err(|_| Error::Malformed("element list"))?;
-                    if kind != LIST_ELEMENTS {
-                        continue;
-                    }
-                    for e in attributes(v, 0) {
-                        let (kind, _) = e.map_err(|_| Error::Malformed("element"))?;
-                        *count += u64::from(kind == LIST_ELEMENT);
-                    }
+    each_dump_part(datagram, seq, &mut done, |p| {
+        if p.kind == (SUBSYSTEM << 8) | NEW_SET_ELEMENTS {
+            for a in attributes(p.payload, NFGENMSG) {
+                let (kind, v) = a.map_err(|_| Error::Malformed("element list"))?;
+                if kind != LIST_ELEMENTS {
+                    continue;
+                }
+                for e in attributes(v, 0) {
+                    let (kind, _) = e.map_err(|_| Error::Malformed("element"))?;
+                    *count += u64::from(kind == LIST_ELEMENT);
                 }
             }
-            _ => {}
         }
         Ok(())
     })?;
@@ -390,12 +365,12 @@ fn count_datagram(datagram: &[u8], seq: u32, count: &mut u64) -> Result<bool, Er
 /// occupancy, design note 11 D12), by a dump of its elements on a socket
 /// of its own that must end before `deadline`.
 pub async fn count_elements(table: &str, set: &str, deadline: tokio::time::Instant) -> Result<u64, Error> {
-    let mut socket = super::conntrack::socket()?;
+    let mut socket = socket()?;
     let seq = 1;
     socket.socket_ref().send(&elements_request(seq, table, set), 0)?;
     let mut count = 0;
     loop {
-        let datagram = super::conntrack::recv(&mut socket, deadline).await?;
+        let datagram = recv(&mut socket, deadline).await?;
         if count_datagram(&datagram, seq, &mut count)? {
             return Ok(count);
         }
@@ -408,12 +383,12 @@ const GEN_ID: u16 = 1;
 /// The ruleset's generation (`NFTA_GEN_ID`), on a socket of its own,
 /// before `deadline`.
 pub async fn generation(deadline: tokio::time::Instant) -> Result<u32, Error> {
-    let mut socket = super::conntrack::socket()?;
+    let mut socket = socket()?;
     let seq = 1;
-    let request = super::conntrack::nfnetlink_message(SUBSYSTEM, GET_GENERATION, REQUEST, seq, 0, &[]);
+    let request = nfnetlink_message(SUBSYSTEM, GET_GENERATION, REQUEST, seq, 0, &[]);
     socket.socket_ref().send(&request, 0)?;
     loop {
-        let datagram = super::conntrack::recv(&mut socket, deadline).await?;
+        let datagram = recv(&mut socket, deadline).await?;
         if let Some(g) = generation_of(&datagram, seq)? {
             return Ok(g);
         }
@@ -422,12 +397,12 @@ pub async fn generation(deadline: tokio::time::Instant) -> Result<u32, Error> {
 
 fn generation_of(datagram: &[u8], seq: u32) -> Result<Option<u32>, Error> {
     let mut found = None;
-    super::conntrack::each_part(datagram, |p| {
+    each_part(datagram, |p| {
         if p.seq != seq {
             return Ok(());
         }
         if p.kind == netlink_packet_core::NLMSG_ERROR {
-            return Err(match super::conntrack::ack_error(p.payload)? {
+            return Err(match ack_error(p.payload)? {
                 Some(e) => Error::Kernel(e),
                 None => Error::Malformed("an acknowledgement for the generation"),
             });
@@ -493,10 +468,10 @@ pub type TableXt = BTreeMap<(String, u64), Vec<Xt>>;
 /// `deadline`; [`table_xt`] reads them.
 pub async fn rule_datagrams(family: u8, table: &str, deadline: tokio::time::Instant) -> Result<Vec<Vec<u8>>, Error> {
     use netlink_packet_core::{NLM_F_DUMP, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR};
-    let mut socket = super::conntrack::socket()?;
+    let mut socket = socket()?;
     let mut attrs = Vec::new();
-    super::conntrack::attribute(&mut attrs, RULE_TABLE, &[table.as_bytes(), &[0]].concat());
-    let request = super::conntrack::nfnetlink_message(
+    attribute(&mut attrs, RULE_TABLE, &[table.as_bytes(), &[0]].concat());
+    let request = nfnetlink_message(
         SUBSYSTEM,
         GET_RULE,
         NLM_F_REQUEST | NLM_F_DUMP,
@@ -507,13 +482,13 @@ pub async fn rule_datagrams(family: u8, table: &str, deadline: tokio::time::Inst
     socket.socket_ref().send(&request, 0)?;
     let (mut out, mut size) = (Vec::new(), 0);
     loop {
-        let datagram = super::conntrack::recv(&mut socket, deadline).await?;
+        let datagram = recv(&mut socket, deadline).await?;
         size += datagram.len();
         if size > RULES_LIMIT {
             return Err(Error::Refused("the table's rules exceed what is read"));
         }
         let mut end = false;
-        super::conntrack::each_part(&datagram, |p| {
+        each_part(&datagram, |p| {
             end |= p.seq == RULES_SEQ && (p.kind == NLMSG_DONE || p.kind == NLMSG_ERROR);
             Ok(())
         })?;
@@ -530,42 +505,21 @@ pub async fn rule_datagrams(family: u8, table: &str, deadline: tokio::time::Inst
 /// then, or while it was dumped, fails, like an interrupted, failed,
 /// unfinished or malformed dump.
 pub fn table_xt(datagrams: &[Vec<u8>], generation: u32) -> Result<TableXt, Error> {
-    use netlink_packet_core::{NLM_F_DUMP_INTR, NLMSG_DONE, NLMSG_ERROR, NLMSG_OVERRUN};
     let mut out = TableXt::new();
     let mut done = false;
     for d in datagrams {
-        super::conntrack::each_part(d, |p| {
-            if p.seq != RULES_SEQ || done {
-                return Ok(());
-            }
-            if p.flags & NLM_F_DUMP_INTR != 0 {
-                return Err(Error::Interrupted);
-            }
-            match p.kind {
-                NLMSG_DONE => match super::conntrack::done_error(p.payload)? {
-                    None => done = true,
-                    Some(e) => return Err(Error::Kernel(e)),
-                },
-                NLMSG_ERROR => {
-                    return Err(match super::conntrack::ack_error(p.payload)? {
-                        Some(e) => Error::Kernel(e),
-                        None => Error::Malformed("an acknowledgement in a dump"),
-                    });
+        each_dump_part(d, RULES_SEQ, &mut done, |p| {
+            if p.kind == (SUBSYSTEM << 8) | NEW_RULE {
+                // `struct nfgenmsg`: family, version, the generation's
+                // low 16 bits (big-endian).
+                let id = p.payload.get(2..4).ok_or(Error::Malformed("rule"))?;
+                if u16::from_be_bytes([id[0], id[1]]) != generation as u16 {
+                    return Err(Error::Interrupted);
                 }
-                NLMSG_OVERRUN => return Err(Error::Io("receive buffer overrun".into())),
-                k if k == (SUBSYSTEM << 8) | NEW_RULE => {
-                    // `struct nfgenmsg`: family, version, the generation's
-                    // low 16 bits (big-endian).
-                    let id = p.payload.get(2..4).ok_or(Error::Malformed("rule"))?;
-                    if u16::from_be_bytes([id[0], id[1]]) != generation as u16 {
-                        return Err(Error::Interrupted);
-                    }
-                    let (key, xts) = rule_xt(p.payload)?;
-                    if !xts.is_empty() {
-                        out.insert(key, xts);
-                    }
+                let (key, xts) = rule_xt(p.payload)?;
+                if !xts.is_empty() {
+                    out.insert(key, xts);
                 }
-                _ => {}
             }
             Ok(())
         })?;

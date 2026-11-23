@@ -13,21 +13,20 @@
 #[cfg(target_endian = "big")]
 compile_error!("conntrack labels are laid out for little-endian machines (PLAT-3)");
 
-use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use tokio::time::Instant;
 
-use netlink_packet_core::{
-    NLM_F_ACK, NLM_F_DUMP, NLM_F_DUMP_INTR, NLM_F_REQUEST, NLMSG_DONE, NLMSG_ERROR, NLMSG_OVERRUN,
-};
-use netlink_sys::protocols::NETLINK_NETFILTER;
-use netlink_sys::{AsyncSocket, AsyncSocketExt, TokioSocket};
+use netlink_packet_core::{NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST, NLMSG_ERROR};
+use netlink_sys::{AsyncSocket, TokioSocket};
 
-use super::{KernelError, attributes, parse_extack};
+use super::nfnl::{ack_error, each_dump_part, each_part, nfnetlink_message, recv, socket};
+use super::raw::attribute;
+use super::{KernelError, attributes};
 
-const NLMSG_HEADER: usize = 16;
+pub use super::nfnl::Error;
+
 /// `nfgenmsg`: family, version, resource id.
 const NFGEN_HEADER: usize = 4;
 const NFNL_SUBSYS_CTNETLINK: u16 = 1;
@@ -103,37 +102,6 @@ pub const BATCH: usize = 256;
 /// What one acknowledgement is assumed to cost in the receive buffer: the
 /// kernel charges its whole buffer (256 overflowed 208 KiB on 7.1).
 const ACK_COST: usize = 2048;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Error {
-    Io(String),
-    Kernel(KernelError),
-    /// `NLM_F_DUMP_INTR`: the enumeration may have missed entries.
-    Interrupted,
-    Malformed(&'static str),
-    TimedOut,
-    /// More requests than one batch, or a label bit outside PolyWAN's.
-    Refused(&'static str),
-}
-
-impl From<io::Error> for Error {
-    fn from(e: io::Error) -> Error {
-        Error::Io(e.to_string())
-    }
-}
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Error::Io(e) => write!(f, "{e}"),
-            Error::Kernel(e) => write!(f, "{e}"),
-            Error::Interrupted => write!(f, "the dump was interrupted"),
-            Error::Malformed(what) => write!(f, "malformed answer ({what})"),
-            Error::TimedOut => write!(f, "no answer in time"),
-            Error::Refused(why) => write!(f, "{why}"),
-        }
-    }
-}
 
 /// PolyWAN's conntrack label bits (FR-UDP-2, FR-KS-4): F, R, then the
 /// member bit of uplink `id` at 64 + id.
@@ -319,30 +287,6 @@ pub struct Batch {
 /// A ctnetlink request: header, `nfgenmsg`, attributes.
 fn message(kind: u16, flags: u16, seq: u32, family: u8, attrs: &[u8]) -> Vec<u8> {
     nfnetlink_message(NFNL_SUBSYS_CTNETLINK, kind, flags, seq, family, attrs)
-}
-
-/// A request of nfnetlink's `subsystem`: header, `nfgenmsg`, attributes.
-pub(super) fn nfnetlink_message(subsystem: u16, kind: u16, flags: u16, seq: u32, family: u8, attrs: &[u8]) -> Vec<u8> {
-    let len = NLMSG_HEADER + NFGEN_HEADER + attrs.len();
-    let mut m = Vec::with_capacity(len);
-    m.extend_from_slice(&(len as u32).to_ne_bytes());
-    m.extend_from_slice(&((subsystem << 8) | kind).to_ne_bytes());
-    m.extend_from_slice(&flags.to_ne_bytes());
-    m.extend_from_slice(&seq.to_ne_bytes());
-    m.extend_from_slice(&0u32.to_ne_bytes());
-    m.extend_from_slice(&[family, 0, 0, 0]);
-    m.extend_from_slice(attrs);
-    m
-}
-
-/// Appends an attribute, padded to four bytes.
-pub(super) fn attribute(out: &mut Vec<u8>, kind: u16, value: &[u8]) {
-    out.extend_from_slice(&((4 + value.len()) as u16).to_ne_bytes());
-    out.extend_from_slice(&kind.to_ne_bytes());
-    out.extend_from_slice(value);
-    while !out.len().is_multiple_of(4) {
-        out.push(0);
-    }
 }
 
 fn nested(out: &mut Vec<u8>, kind: u16, inner: &[u8]) {
@@ -602,8 +546,7 @@ fn parse_entry(payload: &[u8]) -> Result<Entry, Error> {
                 for a in attributes(v, 0) {
                     let (k, v) = a.map_err(bad)?;
                     if k == CTA_HELP_NAME {
-                        let name = v.split(|b| *b == 0).next().unwrap_or_default();
-                        e.helper = Some(String::from_utf8_lossy(name).into_owned());
+                        e.helper = Some(super::c_string(v));
                     }
                 }
             }
@@ -632,78 +575,6 @@ fn parse_entry(payload: &[u8]) -> Result<Entry, Error> {
     Ok(e)
 }
 
-/// One message of a datagram.
-pub(super) struct Part<'a> {
-    pub kind: u16,
-    pub flags: u16,
-    pub seq: u32,
-    pub payload: &'a [u8],
-}
-
-/// Hands each message of a datagram to `each` in order, so that the
-/// messages before a malformed one are kept (PK10-D23).
-pub(super) fn each_part<'a>(
-    datagram: &'a [u8],
-    mut each: impl FnMut(Part<'a>) -> Result<(), Error>,
-) -> Result<(), Error> {
-    let mut off = 0;
-    while off + NLMSG_HEADER <= datagram.len() {
-        let word = |at: usize| u32::from_ne_bytes(datagram[off + at..off + at + 4].try_into().expect("four bytes"));
-        let len = word(0) as usize;
-        if len < NLMSG_HEADER || off + len > datagram.len() {
-            return Err(Error::Malformed("message length"));
-        }
-        each(Part {
-            kind: u16::from_ne_bytes([datagram[off + 4], datagram[off + 5]]),
-            flags: u16::from_ne_bytes([datagram[off + 6], datagram[off + 7]]),
-            seq: word(8),
-            payload: &datagram[off + NLMSG_HEADER..off + len],
-        })?;
-        off += (len + 3) & !3;
-    }
-    if off < datagram.len() {
-        return Err(Error::Malformed("trailing bytes"));
-    }
-    Ok(())
-}
-
-fn status(payload: &[u8]) -> Result<i32, Error> {
-    payload
-        .get(..4)
-        .and_then(|b| <[u8; 4]>::try_from(b).ok())
-        .map(i32::from_ne_bytes)
-        .ok_or(Error::Malformed("error message"))
-}
-
-/// An `NLMSG_ERROR`'s errno, with the extended acknowledgement's message
-/// after the echoed request header (`NETLINK_CAP_ACK`).
-pub(super) fn ack_error(payload: &[u8]) -> Result<Option<KernelError>, Error> {
-    let code = status(payload)?;
-    Ok((code != 0).then(|| KernelError {
-        errno: code.wrapping_neg(),
-        extack: parse_extack(&payload[4..]),
-    }))
-}
-
-/// An `NLMSG_DONE`'s status, whose extended acknowledgement follows it
-/// directly.
-pub(super) fn done_error(payload: &[u8]) -> Result<Option<KernelError>, Error> {
-    let code = status(payload)?;
-    Ok((code != 0).then(|| KernelError {
-        errno: code.wrapping_neg(),
-        extack: super::extack_at(payload, 4),
-    }))
-}
-
-pub(super) fn socket() -> Result<TokioSocket, Error> {
-    let mut socket = TokioSocket::new(NETLINK_NETFILTER)?;
-    let s = socket.socket_mut();
-    s.bind_auto()?;
-    s.set_ext_ack(true)?;
-    s.set_cap_ack(true)?;
-    Ok(socket)
-}
-
 /// The kernel charges each acknowledgement's whole buffer, not its few
 /// bytes, to the receive buffer: a batch's acknowledgements overflowed the
 /// usual 208 KiB (`ENOBUFS` at 256 deletions on 7.1). 2 MiB, past
@@ -715,18 +586,6 @@ fn mutation_socket() -> Result<(TokioSocket, usize), Error> {
     super::set_receive_buffer(socket.socket_ref(), 2 << 20)?;
     let granted = getsockopt(socket.socket_ref(), RcvBuf).map_err(|e| Error::Io(e.to_string()))?;
     Ok((socket, (granted / ACK_COST).clamp(1, BATCH)))
-}
-
-/// The next datagram before `deadline`; past it, none, even one already
-/// queued (PK10-D22: a ready receive would win over the timer).
-pub(super) async fn recv(socket: &mut TokioSocket, deadline: Instant) -> Result<Vec<u8>, Error> {
-    if Instant::now() >= deadline {
-        return Err(Error::TimedOut);
-    }
-    match tokio::time::timeout_at(deadline, socket.recv_from_full()).await {
-        Ok(r) => Ok(r?.0),
-        Err(_) => Err(Error::TimedOut),
-    }
 }
 
 /// A dump in progress on its own socket, within [`DUMP_DEADLINE`]. The
@@ -818,28 +677,9 @@ pub async fn offloaded(within: Duration) -> Result<Offloaded, Error> {
 /// ended.
 pub(crate) fn parse_dump(datagram: &[u8], seq: u32, out: &mut Vec<Entry>) -> Result<bool, Error> {
     let mut done = false;
-    each_part(datagram, |p| {
-        if p.seq != seq || done {
-            return Ok(());
-        }
-        if p.flags & NLM_F_DUMP_INTR != 0 {
-            return Err(Error::Interrupted);
-        }
-        match p.kind {
-            NLMSG_DONE => match done_error(p.payload)? {
-                None => done = true,
-                Some(e) => return Err(Error::Kernel(e)),
-            },
-            // A dump asks for no acknowledgement: only an error ends it.
-            NLMSG_ERROR => {
-                return Err(match ack_error(p.payload)? {
-                    Some(e) => Error::Kernel(e),
-                    None => Error::Malformed("an acknowledgement in a dump"),
-                });
-            }
-            NLMSG_OVERRUN => return Err(Error::Io("receive buffer overrun".into())),
-            k if k >> 8 == NFNL_SUBSYS_CTNETLINK => out.push(parse_entry(p.payload)?),
-            _ => {}
+    each_dump_part(datagram, seq, &mut done, |p| {
+        if p.kind >> 8 == NFNL_SUBSYS_CTNETLINK {
+            out.push(parse_entry(p.payload)?);
         }
         Ok(())
     })?;
@@ -946,6 +786,10 @@ impl Mutator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::netlink::nfnl::done_error;
+    use crate::netlink::raw::NLMSG_HEADER;
+    use netlink_packet_core::{NLM_F_DUMP_INTR, NLMSG_DONE};
 
     fn udp(src: &str, dst: &str, sport: u16, dport: u16) -> Tuple {
         Tuple {

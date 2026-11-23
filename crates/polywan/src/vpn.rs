@@ -494,10 +494,7 @@ pub fn outcome(system: &System, f: Family, d: &FamilyDefault, kill_switch: bool)
         // A route without a gateway through an interface without a global
         // address of the family borrows a line's source address.
         let own = link.is_some_and(|l| {
-            system
-                .addresses
-                .values()
-                .any(|a| a.index == l.index && a.family == f && a.global())
+            crate::detect::discovery::addresses_of(system, l.index).any(|a| a.family == f && a.global())
         });
         if !own {
             for c in d.chosen.iter().filter(|c| c.hop.gateway.is_none()) {
@@ -592,10 +589,6 @@ impl Tracker {
         for (f, d) in compute(cfg, identification, system, now) {
             let o = outcome(system, f, &d, kill_switch);
             let old = self.last.get(&f);
-            // FR-EV-1, FR-API-7: the findings whose lifecycle this event is,
-            // each by its code and object (one `vpn_default_not_chosen` per
-            // route), with its substance: a material change (a tie that
-            // becomes a multipath route) is reported, also under one code.
             let before = old.map(|o| findings(&o.detections)).unwrap_or_default();
             let active = findings(&o.detections);
             if old.map(|o| &o.published) != Some(&o.published) || before != active {

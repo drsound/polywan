@@ -16,9 +16,9 @@ use netlink_packet_core::{NLM_F_DUMP, NLM_F_DUMP_INTR, NLM_F_REQUEST, NLMSG_DONE
 use netlink_sys::protocols::NETLINK_SOCK_DIAG;
 use netlink_sys::{AsyncSocket, AsyncSocketExt, TokioSocket};
 
+use super::raw::{self, Malformed, NLMSG_HEADER};
 use super::{ENOENT, attributes};
 
-const NLMSG_HEADER: usize = 16;
 const SOCK_DIAG_BY_FAMILY: u16 = 20;
 const AF_INET: u8 = 2;
 const AF_INET6: u8 = 10;
@@ -101,6 +101,12 @@ impl From<io::Error> for ReadError {
     }
 }
 
+impl From<Malformed> for ReadError {
+    fn from(m: Malformed) -> ReadError {
+        ReadError::Malformed(m.0)
+    }
+}
+
 impl std::fmt::Display for ReadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -129,12 +135,8 @@ fn request(seq: u32, family: u8, protocol: u8, outside: u32) -> Vec<u8> {
     bytecode.extend_from_slice(&8u16.to_ne_bytes());
     let len = NLMSG_HEADER + REQUEST + 4 + bytecode.len();
     let mut m = Vec::with_capacity(len);
-    m.extend_from_slice(&(len as u32).to_ne_bytes());
-    m.extend_from_slice(&SOCK_DIAG_BY_FAMILY.to_ne_bytes());
-    m.extend_from_slice(&(NLM_F_REQUEST | NLM_F_DUMP).to_ne_bytes());
-    m.extend_from_slice(&seq.to_ne_bytes());
-    m.extend_from_slice(&0u32.to_ne_bytes());
-    m.extend_from_slice(&[family, protocol, 0, 0]);
+    let flags = NLM_F_REQUEST | NLM_F_DUMP;
+    raw::header(&mut m, len, SOCK_DIAG_BY_FAMILY, flags, seq, [family, protocol, 0, 0]);
     m.extend_from_slice(&u32::MAX.to_ne_bytes());
     m.extend_from_slice(&[0u8; 48]);
     m.extend_from_slice(&((4 + bytecode.len()) as u16).to_ne_bytes());
@@ -225,38 +227,24 @@ async fn dump(
 /// Parses one datagram of the dump of `seq` into `out`; whether the dump
 /// ended.
 pub(crate) fn parse(datagram: &[u8], seq: u32, protocol: Protocol, out: &mut Vec<Socket>) -> Result<bool, ReadError> {
-    let mut off = 0;
-    while off + NLMSG_HEADER <= datagram.len() {
-        let word = |at: usize| u32::from_ne_bytes(datagram[off + at..off + at + 4].try_into().expect("four bytes"));
-        let len = word(0) as usize;
-        if len < NLMSG_HEADER || off + len > datagram.len() {
-            return Err(ReadError::Malformed("message length"));
-        }
-        let kind = u16::from_ne_bytes([datagram[off + 4], datagram[off + 5]]);
-        let flags = u16::from_ne_bytes([datagram[off + 6], datagram[off + 7]]);
-        let part_seq = word(8);
-        let payload = &datagram[off + NLMSG_HEADER..off + len];
-        off += (len + 3) & !3;
-        if part_seq != seq {
+    for part in raw::parts(datagram, false) {
+        let part = part?;
+        if part.seq != seq {
             continue;
         }
-        if flags & NLM_F_DUMP_INTR != 0 {
+        if part.flags & NLM_F_DUMP_INTR != 0 {
             return Err(ReadError::Interrupted);
         }
-        match kind {
+        match part.kind {
             NLMSG_DONE | NLMSG_ERROR => {
-                let code = payload
-                    .get(..4)
-                    .and_then(|b| <[u8; 4]>::try_from(b).ok())
-                    .map(i32::from_ne_bytes)
-                    .ok_or(ReadError::Malformed("error message"))?;
+                let code = raw::status(part.payload).ok_or(ReadError::Malformed("error message"))?;
                 return match code.wrapping_neg() {
                     0 => Ok(true),
                     e => Err(ReadError::Kernel(e)),
                 };
             }
             NLMSG_OVERRUN => return Err(ReadError::Io("receive buffer overrun".into())),
-            SOCK_DIAG_BY_FAMILY => out.extend(socket(payload, protocol)?),
+            SOCK_DIAG_BY_FAMILY => out.extend(socket(part.payload, protocol)?),
             _ => {}
         }
     }

@@ -323,21 +323,24 @@ fn injected(a: &ObservedAddress, on_network: impl Fn(IpAddr) -> bool) -> bool {
 /// gateway), shorter than a host route, covers `a`. Looked up by prefix,
 /// whatever the main table's size.
 fn on_network(system: &System, family: Family, ifindex: u32, a: IpAddr) -> bool {
-    (0..host_len(a)).any(|len| {
-        system
-            .routes_to(family, TABLE_MAIN, (network(a, len), len))
-            .any(|r| r.nexthops.iter().any(|h| h.ifindex == ifindex && h.gateway.is_none()))
-    })
+    (0..host_len(a)).any(|len| connected(system, family, ifindex, (network(a, len), len)))
 }
 
 /// The longest connected route of the interface in the main table that
 /// covers `gw` (no gateway), looked up by prefix whatever the table's size.
 fn connected_prefix(system: &System, family: Family, ifindex: u32, gw: IpAddr) -> Option<(IpAddr, u8)> {
-    (0..=host_len(gw)).rev().map(|len| (network(gw, len), len)).find(|&d| {
-        system
-            .routes_to(family, TABLE_MAIN, d)
-            .any(|r| r.nexthops.iter().any(|h| h.ifindex == ifindex && h.gateway.is_none()))
-    })
+    (0..=host_len(gw))
+        .rev()
+        .map(|len| (network(gw, len), len))
+        .find(|&d| connected(system, family, ifindex, d))
+}
+
+/// A connected route of interface `ifindex` (no gateway) in the main
+/// table has the prefix `prefix`: FR-DISC-2's and FR-DISC-3's test.
+fn connected(system: &System, family: Family, ifindex: u32, prefix: (IpAddr, u8)) -> bool {
+    system
+        .routes_to(family, TABLE_MAIN, prefix)
+        .any(|r| r.nexthops.iter().any(|h| h.ifindex == ifindex && h.gateway.is_none()))
 }
 
 /// A route a Router Advertisement gave (FR-DISC-3, FR-DISC-5): IPv6, with

@@ -13,7 +13,8 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use super::queue::State;
-use crate::state::file::{self, Kind, Problem, StateError};
+use crate::state::data::{self, Data};
+use crate::state::file::{self, Kind};
 
 /// The file's name in the state directory.
 pub const FILE: &str = "email";
@@ -47,18 +48,11 @@ pub fn load(dir: &Path) -> Loaded {
     if meta.mode() & 0o077 != 0 {
         return Loaded::Unreadable(format!("{}: mode {:o}, not 0600", path.display(), meta.mode() & 0o777));
     }
-    match file::frame(&path, Kind::Email, text) {
-        Ok(f) if f.format != Kind::Email.format() => {
-            Loaded::Discarded(StateError::new(&path, Problem::Format(f.format)).to_string())
-        }
-        Ok(f) => match f.decode::<State>(&path) {
-            Ok(s) => Loaded::Found(Box::new(s)),
-            Err(e) => Loaded::Unreadable(e.to_string()),
-        },
-        Err((e, _)) => match e.problem {
-            Problem::Foreign(_) | Problem::Format(_) => Loaded::Discarded(e.to_string()),
-            _ => Loaded::Unreadable(e.to_string()),
-        },
+    match data::decode::<State>(&path, Kind::Email, text) {
+        Ok(Data::Missing) => Loaded::Missing,
+        Ok(Data::Found(s)) => Loaded::Found(Box::new(s)),
+        Ok(Data::Discarded { error, .. }) => Loaded::Discarded(error.to_string()),
+        Err(e) => Loaded::Unreadable(e.to_string()),
     }
 }
 
@@ -187,7 +181,8 @@ fn run(path: &Path, slot: &(Mutex<Slot>, Condvar), tx: &watch::Sender<Written>) 
             tx.send_replace(Written { version, ok: true });
             continue;
         }
-        match write(path, &body) {
+        // The file's header and the serialised state, atomically (IMPL-5).
+        match file::write_body(path, Kind::Email, &body) {
             Ok(()) => {
                 if failed.take().is_some() || !tx.borrow().ok {
                     info!("the email state is persisted again");
@@ -211,9 +206,4 @@ fn run(path: &Path, slot: &(Mutex<Slot>, Condvar), tx: &watch::Sender<Written>) 
             return;
         }
     }
-}
-
-/// The file's header and the serialised state, atomically (IMPL-5).
-fn write(path: &Path, body: &[u8]) -> Result<(), StateError> {
-    file::write_body(path, Kind::Email, body)
 }

@@ -345,10 +345,10 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
                 o.families.iter().map(|(f, st)| {
                     (
                         format!("overlay=\"{}\",family=\"{f}\"", label(&o.interface)),
-                        // Only a derived overlay offers coverage; one that
-                        // waits for an endpoint is usable for nothing
-                        // (FR-ROUTE-7).
-                        flag(!o.waits_for_endpoint && st.coverage != crate::overlay::Coverage::None.as_str()),
+                        // Overlay::usable: only a derived overlay offers
+                        // coverage; one that waits for an endpoint is usable
+                        // for nothing (FR-ROUTE-7).
+                        flag(st.usable),
                     )
                 })
             })
@@ -732,12 +732,12 @@ mod tests {
                         coverage: "partial",
                         default_route: "never_present",
                         rejecting: Default::default(),
+                        usable: true,
                     },
                 )]
                 .into_iter()
                 .collect(),
                 waiting: None,
-                waits_for_endpoint: false,
             }],
             vpn_default: [(
                 "ipv4",

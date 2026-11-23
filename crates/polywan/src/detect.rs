@@ -129,7 +129,7 @@ pub(crate) fn global_prefix(r: &ObservedRoute) -> bool {
 
 /// Whether a main-table route of this length bypasses PolyWAN (INV-1).
 pub(crate) fn bypasses(n: &IpNet) -> bool {
-    n.prefix_len() > if n.addr().is_ipv4() { 1 } else { 7 }
+    n.prefix_len() > Family::of(n.addr()).short_len()
 }
 
 /// The unicast routes of the main table with the interfaces of their

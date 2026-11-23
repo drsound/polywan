@@ -34,6 +34,14 @@ pub fn read<T: DeserializeOwned>(path: &Path, kind: Kind) -> Result<Data<T>, Sta
     let Some(text) = file::read_trusted(path, kind)? else {
         return Ok(Data::Missing);
     };
+    decode(path, kind, text)
+}
+
+/// Checks the header of a data file of `kind` read as `text` and decodes
+/// its body: of another format, or without this release's header, it is
+/// discarded (never [`Data::Missing`]). Errors: the body does not decode
+/// (corrupt).
+pub fn decode<T: DeserializeOwned>(path: &Path, kind: Kind, text: Vec<u8>) -> Result<Data<T>, StateError> {
     match file::frame(path, kind, text) {
         Ok(f) if f.format != kind.format() => Ok(Data::Discarded {
             error: StateError::new(path, Problem::Format(f.format)),

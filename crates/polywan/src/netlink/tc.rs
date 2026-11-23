@@ -141,9 +141,7 @@ impl TcRaw {
     }
 
     fn kind_name(&self) -> Result<String, String> {
-        let v = self.attribute(TCA_KIND)?.unwrap_or_default();
-        let v = v.split(|b| *b == 0).next().unwrap_or_default();
-        Ok(String::from_utf8_lossy(v).into_owned())
+        Ok(super::c_string(self.attribute(TCA_KIND)?.unwrap_or_default()))
     }
 }
 
@@ -412,8 +410,9 @@ pub async fn read(ifindex: u32, until: Instant, tcx: Tcx) -> Result<Vec<Classifi
     };
     let qdiscs = dump(RTM_GETQDISC, 0).await?;
     let classes = dump(RTM_GETTCLASS, 0).await?;
-    let mut all: Vec<TcRaw> = qdiscs.clone();
-    for p in egress_parents(&qdiscs, &classes)? {
+    let parents = egress_parents(&qdiscs, &classes)?;
+    let mut all = qdiscs;
+    for p in parents {
         all.extend(dump(RTM_GETTFILTER, p).await?);
     }
     let mut found = classify(&all)?;

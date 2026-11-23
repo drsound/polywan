@@ -5,7 +5,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Bytes;
+use hyper::body::{Body, Bytes};
+use hyper::client::conn::http1::SendRequest;
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 
@@ -49,11 +50,7 @@ pub async fn request(
     timeout: Duration,
 ) -> Result<(StatusCode, Bytes), Error> {
     let exchange = async {
-        let stream = tokio::net::UnixStream::connect(socket).await.map_err(Error::Connect)?;
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(|e| Error::Exchange(format!("handshake: {e}")))?;
-        tokio::spawn(conn);
+        let mut sender = connect(socket).await?;
         let mut req = Request::builder()
             .method(method)
             .uri(path)
@@ -64,26 +61,56 @@ pub async fn request(
         let req = req
             .body(Full::new(Bytes::from(body.unwrap_or_default())))
             .map_err(|e| Error::Exchange(e.to_string()))?;
-        let res = sender
-            .send_request(req)
-            .await
-            .map_err(|e| Error::Exchange(format!("request: {e}")))?;
-        let status = res.status();
         let limit = if path == "/v1/udp-flows/reset" {
             RESET_RESPONSE
         } else {
             MAX_RESPONSE
         };
-        let body = Limited::new(res.into_body(), limit)
-            .collect()
-            .await
-            .map_err(|e| Error::Exchange(format!("response: {e}")))?
-            .to_bytes();
-        Ok((status, body))
+        send(&mut sender, req, limit).await
     };
     tokio::time::timeout(timeout, exchange)
         .await
         .map_err(|_| Error::Exchange(format!("no response within {} s", timeout.as_secs())))?
+}
+
+/// Connects to the Unix socket `socket` for one request per connection:
+/// an HTTP/1 connection, driven by a task of its own (also tailscaled's
+/// local interface, [`crate::tailscale`]).
+pub(crate) async fn connect<B>(socket: &Path) -> Result<SendRequest<B>, Error>
+where
+    B: Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let stream = tokio::net::UnixStream::connect(socket).await.map_err(Error::Connect)?;
+    let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(|e| Error::Exchange(format!("handshake: {e}")))?;
+    tokio::spawn(conn);
+    Ok(sender)
+}
+
+/// Sends `req` on a connection of [`connect`]: the response's status and
+/// its body, refused beyond `limit` bytes.
+pub(crate) async fn send<B>(
+    sender: &mut SendRequest<B>,
+    req: Request<B>,
+    limit: usize,
+) -> Result<(StatusCode, Bytes), Error>
+where
+    B: Body + 'static,
+{
+    let res = sender
+        .send_request(req)
+        .await
+        .map_err(|e| Error::Exchange(format!("request: {e}")))?;
+    let status = res.status();
+    let body = Limited::new(res.into_body(), limit)
+        .collect()
+        .await
+        .map_err(|e| Error::Exchange(format!("response: {e}")))?
+        .to_bytes();
+    Ok((status, body))
 }
 
 #[cfg(test)]

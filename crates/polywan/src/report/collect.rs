@@ -26,9 +26,6 @@ pub const OUTPUT: usize = 2 << 20;
 /// Rules and routes per family.
 pub const RULES: usize = 2000;
 pub const ROUTES: usize = 5000;
-/// The kernel's `local` table, left out (its routes are the machine's own
-/// addresses, which the interfaces section shows).
-const LOCAL_TABLE: u32 = 255;
 /// The journal's lines and the events kept.
 pub const JOURNAL_LINES: usize = 2000;
 pub const EVENTS: usize = 200;
@@ -633,6 +630,8 @@ pub async fn rules_and_routes() -> (Dump, Dump) {
         ) {
             rules.stopped.get_or_insert(why);
         }
+        // The kernel's `local` table is left out: its routes are the
+        // machine's own addresses, which the interfaces section shows.
         let mut n = 0;
         let mut lines = Vec::new();
         let dump = crate::netlink::dump_each(
@@ -641,7 +640,7 @@ pub async fn rules_and_routes() -> (Dump, Dump) {
             |m| {
                 if let crate::netlink::Message::Route(netlink_packet_route::RouteNetlinkMessage::NewRoute(r)) = &m
                     && let Some(o) = msg::ObservedRoute::parse(r)
-                    && o.table != LOCAL_TABLE
+                    && o.table != msg::TABLE_LOCAL
                 {
                     n += 1;
                     if n > ROUTES {

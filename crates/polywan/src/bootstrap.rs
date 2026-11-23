@@ -145,13 +145,7 @@ pub(crate) fn wall(ms: u64, now_ms: u64) -> SystemTime {
 fn event(interface: &str, new: WindowState, end: Option<String>, reason: Option<BootstrapWindowReason>) -> NewEvent {
     let message = match (&end, reason) {
         (Some(e), _) => format!("DNS bootstrap open for {interface} until {e}"),
-        (None, Some(r)) => format!(
-            "DNS bootstrap for {interface} closed ({})",
-            serde_json::to_value(r)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default()
-        ),
+        (None, Some(r)) => format!("DNS bootstrap for {interface} closed ({})", r.as_str()),
         (None, None) => format!("DNS bootstrap for {interface} closed"),
     };
     NewEvent::new(
@@ -341,9 +335,6 @@ impl Windows {
         (events, write)
     }
 
-    /// The record's write for opening `seq` completed: on success the
-    /// allowance is consumed and the window opens if what it was decided on
-    /// still holds (PK9-D12); a failure opens nothing.
     /// The record's write `seq` was not taken (a full persistence lane):
     /// nothing was written, the allowance is unconsumed, and the overlay
     /// is due again at the next pass (PK9-F47).
@@ -353,6 +344,9 @@ impl Windows {
         }
     }
 
+    /// The record's write for opening `seq` completed: on success the
+    /// allowance is consumed and the window opens if what it was decided on
+    /// still holds (PK9-D12); a failure opens nothing.
     pub fn written(
         &mut self,
         seq: u64,

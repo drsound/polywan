@@ -11,11 +11,12 @@ use super::{Base, Chain, Cond, Families, Hook, Kind, Names, Protos, Rule, Source
 /// The longest rule text a finding shows.
 const RULE_TEXT: usize = 512;
 
-/// A saved rule: its text and arguments after `-A CHAIN`.
+/// A saved rule: its text and its arguments after `-A CHAIN`, parsed
+/// once into their parts.
 #[derive(Clone, Debug)]
 pub struct Line {
     pub text: String,
-    args: Vec<String>,
+    parts: Vec<Part>,
 }
 
 /// A saved table: its chains in order, with their policies.
@@ -51,7 +52,7 @@ pub fn parse(text: &str) -> BTreeMap<String, Table> {
                 }
                 t.chains.entry(chain).or_default().push(Line {
                     text: crate::doc::printable(l, RULE_TEXT),
-                    args: args[2..].to_vec(),
+                    parts: parts(&args[2..]),
                 });
             }
         }
@@ -69,7 +70,7 @@ pub(super) struct Opt {
 
 /// The parts of a line: the core options, then each `-m` module and the
 /// target with their options.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Part {
     Core(Opt),
     Module(String, Vec<Opt>),
@@ -162,8 +163,8 @@ fn interface(name: &str) -> String {
 impl Line {
     /// The literal interface matches: (`i` or `o`, name with `+`, negated).
     pub fn interfaces(&self) -> Vec<(char, String, bool)> {
-        parts(&self.args)
-            .into_iter()
+        self.parts
+            .iter()
             .filter_map(|p| match p {
                 Part::Core(o) => {
                     let side = match o.name.as_str() {
@@ -180,12 +181,12 @@ impl Line {
 
     /// The verdict: (`-j` or `-g`, target), empty without one.
     pub fn verdict(&self) -> (String, String) {
-        parts(&self.args)
-            .into_iter()
+        self.parts
+            .iter()
             .rev()
             .find_map(|p| match p {
-                Part::Target(t, _) => Some(("-j".to_owned(), t)),
-                Part::Goto(t) => Some(("-g".to_owned(), t)),
+                Part::Target(t, _) => Some(("-j".to_owned(), t.clone())),
+                Part::Goto(t) => Some(("-g".to_owned(), t.clone())),
                 _ => None,
             })
             .unwrap_or_default()
@@ -194,15 +195,15 @@ impl Line {
     /// The meaning of the `n`-th module (or target) named `name`, which
     /// the line may show under its alias (owner, 2026-11-03).
     pub(super) fn module(&self, target: bool, name: &str, n: usize) -> Option<Vec<Item>> {
-        parts(&self.args)
-            .into_iter()
+        self.parts
+            .iter()
             .filter_map(|p| match p {
-                Part::Module(m, opts) if !target && (m == name || real_name(false, &m) == name) => Some(opts),
-                Part::Target(t, opts) if target && (t == name || real_name(true, &t) == name) => Some(opts),
+                Part::Module(m, opts) if !target && (m == name || real_name(false, m) == name) => Some(opts),
+                Part::Target(t, opts) if target && (t == name || real_name(true, t) == name) => Some(opts),
                 _ => None,
             })
             .nth(n)
-            .map(|opts| meaning(target, name, &opts))
+            .map(|opts| meaning(target, name, opts))
     }
 
     /// The whole line as a rule (iptables-legacy, owner O9); `chains` are
@@ -220,18 +221,18 @@ impl Line {
                 }
             }
         };
-        for p in parts(&self.args) {
+        for p in &self.parts {
             match p {
-                Part::Core(o) => push(core(&o)),
-                Part::Module(m, opts) => push(meaning(false, &m, &opts)),
+                Part::Core(o) => push(core(o)),
+                Part::Module(m, opts) => push(meaning(false, m, opts)),
                 Part::Target(t, opts) => push(match t.as_str() {
                     "ACCEPT" => vec![Item::S(Stmt::Verdict(Verdict::Accept))],
                     "DROP" => vec![Item::S(Stmt::Verdict(Verdict::Drop))],
                     "RETURN" => vec![Item::S(Stmt::Verdict(Verdict::Return))],
-                    _ if chains.contains(&t) => vec![Item::S(Stmt::Verdict(Verdict::Jump(t)))],
-                    _ => meaning(true, &t, &opts),
+                    _ if chains.contains(t) => vec![Item::S(Stmt::Verdict(Verdict::Jump(t.clone())))],
+                    _ => meaning(true, t, opts),
                 }),
-                Part::Goto(t) => push(vec![Item::S(Stmt::Verdict(Verdict::Goto(t)))]),
+                Part::Goto(t) => push(vec![Item::S(Stmt::Verdict(Verdict::Goto(t.clone())))]),
             }
         }
         rule

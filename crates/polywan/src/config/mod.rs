@@ -40,7 +40,8 @@ pub use resolve::{
     ResolvedSelection, ResolvedUplink, resolve,
 };
 pub use validate::{
-    DEFAULT_API_SOCKET, DEFAULT_STATUS_SOCKET, check_interface_name, is_global_unicast, parse_target, valid_uplink_name,
+    DEFAULT_API_SOCKET, DEFAULT_NFT, DEFAULT_STATUS_SOCKET, check_interface_name, is_global_unicast, parse_target,
+    valid_uplink_name,
 };
 
 /// Default location of the configuration file (FR-CFG-1).

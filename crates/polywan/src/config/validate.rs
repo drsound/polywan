@@ -38,6 +38,8 @@ pub const DEFAULT_EMAIL_EVENTS: &[&str] = &[
 ];
 
 pub const DEFAULT_SENDMAIL: &str = "/usr/sbin/sendmail";
+/// The default of `firewall.nft_path`.
+pub const DEFAULT_NFT: &str = "/usr/sbin/nft";
 pub const DEFAULT_API_SOCKET: &str = "/run/polywan/api.sock";
 pub const DEFAULT_STATUS_SOCKET: &str = "/run/polywan/status.sock";
 
@@ -672,7 +674,7 @@ fn firewall(cx: &mut Ctx, raw: Option<Spanned<raw::Firewall>>) -> Firewall {
     let span = span.as_ref();
     let f = raw.map(Spanned::into_inner).unwrap_or_default();
     let nat_priority = cx.int::<i32>(f.nat_priority, 100, -149..=400, span, "firewall.nat_priority");
-    let nft_path = f.nft_path.unwrap_or_else(|| PathBuf::from("/usr/sbin/nft"));
+    let nft_path = f.nft_path.unwrap_or_else(|| PathBuf::from(DEFAULT_NFT));
     if !nft_path.is_absolute() {
         cx.err(span, "firewall.nft_path", "must be an absolute path");
     }

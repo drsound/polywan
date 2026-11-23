@@ -15,7 +15,7 @@ use crate::discover;
 use crate::doc::{CheckSeverity, Code, Object, ObjectKind};
 use crate::identify::Identification;
 use crate::model::Family;
-use crate::netlink::msg::TABLE_MAIN;
+use crate::netlink::msg::{TABLE_LOCAL, TABLE_MAIN};
 use crate::nft;
 use crate::nftctl;
 use crate::nftscan;
@@ -466,7 +466,7 @@ pub fn offload_routing(
             by.push(format!("TOS {:#04x}", m.header.tos));
         }
         by.dedup();
-        let object = Object::new(ObjectKind::Rule, &format!("{} priority {}", r.family, r.priority));
+        let object = Object::rule(r.family, r.priority);
         if !by.is_empty() {
             let core = format!(
                 "the {} rule at priority {} routes by {}",
@@ -796,15 +796,7 @@ pub fn ownership(path: &Path, what: &str) -> Findings {
     let mut f = Findings::default();
     // A relative path is the working directory's, as the configuration
     // loader reads it.
-    let traversed = match std::path::absolute(path).and_then(|path| {
-        traversed(&path, |p| {
-            fs::symlink_metadata(p)?
-                .file_type()
-                .is_symlink()
-                .then(|| fs::read_link(p))
-                .transpose()
-        })
-    }) {
+    let traversed = match traversed_directories(path) {
         Ok(t) => t,
         Err(e) => {
             let (summary, detail) = unchecked(what, &path.display().to_string(), &e);
@@ -844,8 +836,9 @@ pub fn ownership(path: &Path, what: &str) -> Findings {
     f
 }
 
-/// The directories that resolving `path` (a directory) goes through, root
-/// first, `path`'s own last (FR-API-1's traversal by the clients).
+/// The directories and the file that resolving `path` goes through, root
+/// first, `path`'s own last (FR-API-1's traversal by the clients,
+/// [`ownership`]); a relative `path` is the working directory's.
 pub fn traversed_directories(path: &Path) -> std::io::Result<Vec<PathBuf>> {
     traversed(&std::path::absolute(path)?, |p| {
         fs::symlink_metadata(p)?
@@ -961,10 +954,10 @@ pub fn routing(
         let fam = family.title();
         let ip = if family == Family::V6 { "ip -6" } else { "ip" };
         let rules: Vec<_> = system.rules.iter().filter(|r| r.family == family).collect();
-        if !rules.iter().any(|r| r.priority == 0 && r.looks_up(255)) {
+        if !rules.iter().any(|r| r.priority == 0 && r.looks_up(TABLE_LOCAL)) {
             f.error(
                 Code::LocalRuleMissing,
-                Object::new(ObjectKind::Rule, &format!("{family} priority 0")),
+                Object::rule(family, 0),
                 format!("{fam}: the local-table rule at priority 0 is missing"),
                 format!(
                     "Restore it ({ip} rule add priority 0 lookup local), then start PolyWAN again. Why: PolyWAN's rules follow it, and without it traffic to the router's own addresses would be looked up in PolyWAN's tables and could be sent out through a line."
@@ -974,7 +967,7 @@ pub fn routing(
         for r in &rules {
             let before = r.priority > 0 && r.priority < lowest.max(layout.priority_base);
             // Built only for a finding: this runs at every pass, over every rule.
-            let object = || Object::new(ObjectKind::Rule, &format!("{family} priority {}", r.priority));
+            let object = || Object::rule(family, r.priority);
             if priorities.contains(&r.priority) && !before && r.protocol != protocol && !r.l3mdev {
                 f.error(
                     Code::ForeignRuleInRange,
@@ -1036,7 +1029,7 @@ pub fn routing(
     {
         f.error(
             Code::ForeignRuleInRange,
-            Object::new(ObjectKind::Rule, &format!("{} priority {}", r.family, r.priority)),
+            Object::rule(r.family, r.priority),
             format!(
                 "{}: another program's rule at priority {} (protocol {}) is inside the priorities {}–{} PolyWAN keeps for the kill switch",
                 r.family.title(),
@@ -1950,10 +1943,8 @@ pub fn unmanaged_family(cfg: &Config, system: &System, forwarding: &[Family]) ->
             let Some(link) = u.identity.interface().and_then(|n| system.link_by_name(n)) else {
                 return false;
             };
-            system
-                .addresses
-                .values()
-                .any(|a| a.index == link.index && a.family == family && discover::usable(a))
+            crate::detect::discovery::addresses_of(system, link.index)
+                .any(|a| a.family == family && discover::usable(a))
                 || system
                     .routes_in(family, TABLE_MAIN)
                     .any(|r| r.destination.is_none() && r.nexthops.iter().any(|h| h.ifindex == link.index))

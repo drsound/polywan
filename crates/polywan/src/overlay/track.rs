@@ -89,6 +89,15 @@ struct Read {
     unseen: bool,
 }
 
+impl Read {
+    /// A failure: tried again after the backoff, from [`RETRY_FIRST`]
+    /// doubling up to [`RETRY_MAX`].
+    fn back_off(&mut self, now: Instant) {
+        let backoff = self.retry.map_or(RETRY_FIRST, |(_, b)| (b * 2).min(RETRY_MAX));
+        self.retry = Some((now + backoff, backoff));
+    }
+}
+
 /// A derived overlay's transport under the kill switch.
 #[derive(Debug)]
 struct Tunnel {
@@ -188,6 +197,11 @@ pub struct FamilyState {
     pub coverage: &'static str,
     /// `present`, `never_present` (since the daemon started) or `withdrawn`.
     pub default_route: &'static str,
+    /// [`Overlay::usable`] in the family (`polywan_overlay_usable`): it
+    /// follows the coverage and the wait for an endpoint, which the state
+    /// already holds.
+    #[serde(skip)]
+    pub usable: bool,
 }
 
 /// What `overlay_changed` reports and the status shows of an overlay
@@ -292,13 +306,7 @@ impl Tracker {
         // peers are not known (never read, or the last read failed: the
         // wait for an endpoint and the bootstrap window need them, PK9-F50,
         // PK9-F55).
-        let present = self
-            .current
-            .iter()
-            .filter(|o| o.is_wireguard())
-            .filter_map(|o| Some((o.interface.as_str(), o.ifindex?, true)))
-            .chain(self.undeclared.iter().map(|(n, i)| (n.as_str(), *i, false)));
-        for (interface, i, peers) in present {
+        for (interface, i, peers) in present(&self.current, &self.undeclared) {
             let read = matches!(self.devices.get(interface), Some((at, Device::Read(_))) if *at == i);
             let unpeered = peers && !matches!(self.peers.get(interface), Some((at, _)) if *at == i);
             if !read || unpeered {
@@ -435,14 +443,8 @@ impl Tracker {
     /// tunnels due for their poll; `seq` numbers them.
     pub fn jobs(&mut self, now: Instant, mut seq: impl FnMut() -> u64) -> Vec<Job> {
         let mut out = Vec::new();
-        // The overlays' devices, with their peers; the undeclared ones'
-        // first part only.
-        let devices = self
-            .current
-            .iter()
-            .filter(|o| o.is_wireguard())
-            .filter_map(|o| Some((o.interface.clone(), o.ifindex?, true)))
-            .chain(self.undeclared.iter().map(|(n, i)| (n.clone(), *i, false)))
+        let devices = present(&self.current, &self.undeclared)
+            .map(|(n, i, peers)| (n.to_owned(), i, peers))
             .collect::<Vec<_>>();
         for (interface, ifindex, peers) in devices {
             let polled_fast = self.is_fast(&interface);
@@ -577,8 +579,7 @@ impl Tracker {
                     // The settings alone: the peers could not be read. They
                     // are unknown (FR-ROUTE-7) and read again after the
                     // retry's delay.
-                    let backoff = r.retry.map_or(RETRY_FIRST, |(_, b)| (b * 2).min(RETRY_MAX));
-                    r.retry = Some((now + backoff, backoff));
+                    r.back_off(now);
                     came_up |= peers_unknown(&self.peers, &mut self.stale, &mut self.endpoint_since, interface);
                 }
                 if let (Some(t), Some(peers)) = (self.tunnels.get_mut(interface), d.peers)
@@ -641,16 +642,14 @@ impl Tracker {
             // notification that follows tells which; meanwhile it is read
             // again after the retry's delay.
             Err(ReadError::Absent) => {
-                let backoff = r.retry.map_or(RETRY_FIRST, |(_, b)| (b * 2).min(RETRY_MAX));
-                r.retry = Some((now + backoff, backoff));
+                r.back_off(now);
                 self.devices.insert(interface.to_owned(), (ifindex, Device::Unread));
                 came_up |= peers_unknown(&self.peers, &mut self.stale, &mut self.endpoint_since, interface);
             }
             Err(e) => {
                 came_up |= peers_unknown(&self.peers, &mut self.stale, &mut self.endpoint_since, interface);
                 tracing::warn!(overlay = interface, "reading the WireGuard device: {e}");
-                let backoff = r.retry.map_or(RETRY_FIRST, |(_, b)| (b * 2).min(RETRY_MAX));
-                r.retry = Some((now + backoff, backoff));
+                r.back_off(now);
                 // A failed read never replaces what one on the same
                 // incarnation gave.
                 if !matches!(before, Some((i, Device::Read(_))) if i == ifindex) {
@@ -679,6 +678,8 @@ impl Tracker {
         self.derived.retain(|i, _| configured.contains(i.as_str()));
         self.endpoint_since.retain(|i, _| configured.contains(i.as_str()));
         let mut events = Vec::new();
+        // The findings' substances by overlay before this pass, built once.
+        let before = by_overlay(&self.findings);
         // An overlay removed while a finding about it was active: the
         // finding's end is its lifecycle event's (FR-EV-1), `new` absent.
         let removed: Vec<String> = self
@@ -689,20 +690,9 @@ impl Tracker {
             .collect();
         for i in removed {
             let old = self.published.remove(&i);
-            let ended: crate::events::Substances = self
-                .findings
-                .iter()
-                .filter(|f| f.object().name.as_str() == i)
-                .map(|f| {
-                    (
-                        (f.code(), f.object().clone()),
-                        (f.severity(), f.substance().into_owned()),
-                    )
-                })
-                .collect();
-            if ended.is_empty() {
+            let Some(ended) = before.get(i.as_str()) else {
                 continue;
-            }
+            };
             let mut e = NewEvent::new(
                 EventBody::OverlayChanged {
                     old: old.and_then(|s| serde_json::to_value(s).ok()),
@@ -711,12 +701,13 @@ impl Tracker {
                 format!("overlay {i}: no longer configured"),
             )
             .object(crate::doc::Object::new(ObjectKind::Overlay, &i));
-            e.findings = crate::events::finding_changes(&ended, &crate::events::Substances::new());
+            e.findings = crate::events::finding_changes(ended, &crate::events::Substances::new());
             events.push(e);
         }
         let wall = SystemTime::now();
         let mut findings = Vec::new();
         let final_guard = *Layout::of(cfg).priorities().end();
+        let mut states = Vec::with_capacity(self.current.len());
         for o in &self.current {
             let i = &o.interface;
             for (f, offer) in &o.offers {
@@ -827,21 +818,19 @@ impl Tracker {
                     }
                 }
             }
-            let state = self.state_of(cfg, o, reported);
-            // FR-EV-1, FR-API-7: the finding's appearance, end and material
-            // change (another table or interface in the remedy) are reported.
-            let substances = |fs: &[Finding]| -> crate::events::Substances {
-                fs.iter()
-                    .filter(|f| f.object().name.as_str() == i)
-                    .map(|f| {
-                        (
-                            (f.code(), f.object().clone()),
-                            (f.severity(), f.substance().into_owned()),
-                        )
-                    })
-                    .collect()
-            };
-            let changes = crate::events::finding_changes(&substances(&self.findings), &substances(&findings));
+            states.push(self.state_of(cfg, o, reported));
+        }
+        // FR-EV-1, FR-API-7: the finding's appearance, end and material
+        // change (another table or interface in the remedy) are reported,
+        // from the substances by overlay built once per pass.
+        let after = by_overlay(&findings);
+        let none = crate::events::Substances::new();
+        for (o, state) in self.current.iter().zip(states) {
+            let i = &o.interface;
+            let changes = crate::events::finding_changes(
+                before.get(i.as_str()).unwrap_or(&none),
+                after.get(i.as_str()).unwrap_or(&none),
+            );
             if self.published.get(i) != Some(&state) || !changes.is_empty() {
                 let old = self.published.insert(i.clone(), state.clone());
                 let mut e = NewEvent::new(
@@ -895,6 +884,7 @@ impl Tracker {
                         FamilyState {
                             coverage: offer.map_or(Coverage::None, |o| o.coverage).as_str(),
                             default_route,
+                            usable: o.usable(f),
                         },
                     )
                 })
@@ -1020,7 +1010,7 @@ impl Tracker {
     /// bootstrap window is open, or its overlay waits for an endpoint
     /// (FR-ROUTE-7, FR-KS-10).
     fn is_fast(&self, interface: &str) -> bool {
-        self.fast.contains(interface) || self.current.iter().any(|o| o.waiting && o.interface == interface)
+        self.fast.contains(interface) || self.waits_for_endpoint(interface)
     }
 
     /// When the once-a-second read of an overlay that waits for an
@@ -1154,6 +1144,30 @@ pub fn not_connecting_texts(overlay: &str, line: Option<&str>) -> (String, Strin
             ),
         ),
     }
+}
+
+/// The WireGuard devices present, by name and index: the declared
+/// overlays' (with their peers, `true`), then the undeclared ones' (the
+/// first part of a dump only, `false`).
+fn present<'a>(current: &'a [Overlay], undeclared: &'a [(String, u32)]) -> impl Iterator<Item = (&'a str, u32, bool)> {
+    current
+        .iter()
+        .filter(|o| o.is_wireguard())
+        .filter_map(|o| Some((o.interface.as_str(), o.ifindex?, true)))
+        .chain(undeclared.iter().map(|(n, i)| (n.as_str(), *i, false)))
+}
+
+/// The findings' [`crate::events::Substances`] by overlay: by their
+/// object's name, the overlay's interface.
+fn by_overlay(findings: &[Finding]) -> BTreeMap<&str, crate::events::Substances> {
+    let mut groups: BTreeMap<&str, Vec<&Finding>> = BTreeMap::new();
+    for f in findings {
+        groups.entry(f.object().name.as_str()).or_default().push(f);
+    }
+    groups
+        .into_iter()
+        .map(|(i, fs)| (i, crate::events::substances(fs)))
+        .collect()
 }
 
 /// The WireGuard devices present that no overlay declares.

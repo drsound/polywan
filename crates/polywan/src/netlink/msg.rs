@@ -26,6 +26,10 @@ use crate::model::Family;
 use crate::plan::{Action, NextHop, ROUTE_METRIC, Route, RouteKey, Rule, Selector};
 
 pub const TABLE_MAIN: u32 = 254;
+/// The kernel's `local` table: its local and broadcast routes.
+pub const TABLE_LOCAL: u32 = 255;
+/// The kernel's `default` table, looked up after `main`.
+pub const TABLE_DEFAULT: u32 = 253;
 
 /// The link kind of WireGuard devices, as `InfoKind` displays it.
 const WIREGUARD: &str = "wireguard";
@@ -532,11 +536,7 @@ impl ObservedRoute {
     /// Of `/1` or shorter (IPv4) or `/7` or shorter (IPv6), default routes
     /// included: the routes of `main` that never bypass PolyWAN (INV-1).
     pub fn short(&self) -> bool {
-        let longest = match self.family {
-            Family::V4 => 1,
-            Family::V6 => 7,
-        };
-        self.destination.is_none_or(|(_, len)| len <= longest)
+        self.destination.is_none_or(|(_, len)| len <= self.family.short_len())
     }
 
     /// The destination as a prefix; `None` for a default route.

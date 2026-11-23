@@ -16,20 +16,18 @@ use crate::config::Resolved;
 use crate::doc::{Code, Object, ObjectKind};
 use crate::identify::Identification;
 use crate::model::Family;
-use crate::netlink::msg::{ObservedRoute, ObservedRule, TABLE_MAIN};
-use crate::overlay::{Device, Devices, Free, Kind, Outcome, Overlay, Refusal, TAILSCALE_MASK, settings};
+use crate::netlink::msg::{ObservedRoute, ObservedRule, TABLE_DEFAULT, TABLE_MAIN};
+use crate::overlay::{
+    Device, Devices, Free, Kind, Outcome, Overlay, Refusal, TAILSCALE_MASK, inverted, looked_up, settings, suppress_all,
+};
 use crate::plan::{Action, Layout, Selector};
 use crate::system::System;
 use crate::vpn::{choice_key, describe, link_name, main_short, route_object};
 
-/// The kernel's `default` table.
-const TABLE_DEFAULT: u32 = 253;
-
 /// The table a rule looks up, whatever its selectors.
 fn lookup_table(r: &ObservedRule) -> Option<u32> {
     match &r.shape {
-        Some((_, Action::Lookup(t) | Action::LookupSuppress { table: t, .. })) => Some(*t),
-        Some(_) => None,
+        Some(_) => looked_up(r),
         None if r.message.header.action == RuleAction::ToTable => r
             .message
             .attributes
@@ -42,10 +40,6 @@ fn lookup_table(r: &ObservedRule) -> Option<u32> {
             .filter(|t| *t != 0),
         None => None,
     }
-}
-
-fn rule_object(r: &ObservedRule) -> Object {
-    Object::new(ObjectKind::Rule, &format!("{} priority {}", r.family, r.priority))
 }
 
 /// The detections over the observed rules and routes besides FR-ROUTE-6's
@@ -72,29 +66,6 @@ fn kernel_rule(r: &ObservedRule) -> bool {
         (32766, Some((s, Action::Lookup(TABLE_MAIN)))) | (32767, Some((s, Action::Lookup(TABLE_DEFAULT))))
             if *s == Selector::default()
     )
-}
-
-/// An automatic mode's inverted rule, `not fwmark V/M lookup T`: (V, M, T).
-fn inverted(r: &ObservedRule) -> Option<(u32, u32, u32)> {
-    match &r.shape {
-        Some((s, Action::Lookup(t))) if s.invert => {
-            let (v, m) = s.fwmark?;
-            (*s == Selector {
-                invert: true,
-                ..Selector::mark(v, m)
-            })
-            .then_some((v, m, *t))
-        }
-        _ => None,
-    }
-}
-
-/// An unconditional `suppress_prefixlength 0` lookup: its table.
-fn suppress_all(r: &ObservedRule) -> Option<u32> {
-    match &r.shape {
-        Some((s, Action::LookupSuppress { table, prefixlen: 0 })) if *s == Selector::default() => Some(*table),
-        _ => None,
-    }
 }
 
 /// tailscaled's bypass rules, `fwmark V/0x00ff0000 lookup main` or
@@ -283,7 +254,7 @@ pub fn after_guard(cfg: &Resolved, system: &System, devices: &Devices, overlays:
         })
         .map(|(r, tool, detail)| Detection {
             code: Code::ForeignRuleAfterGuard,
-            object: rule_object(r),
+            object: Object::rule(r.family, r.priority),
             summary: format!(
                 "{}: the rule at priority {} comes after PolyWAN's rules and is never reached ({tool})",
                 r.family.title(),
@@ -345,7 +316,7 @@ pub fn before_tail(cfg: &Resolved, identification: &Identification, system: &Sys
         };
         out.push(Detection {
             code: Code::ForeignRuleBeforeRange,
-            object: rule_object(r),
+            object: Object::rule(r.family, p),
             summary: format!("{fam}: the rule at priority {p} sends traffic out through {i} before the kill switch's rules"),
             detail: format!(
                 "If {i} is a WireGuard or Tailscale VPN, declare it as an [[overlay]]; otherwise remove the rule. Why: no line has {fam} enabled, so the kill switch stops the {fam} traffic that would follow a default route through an interface that is neither a line nor a declared VPN, but the rule at priority {p} (table {table}) comes before its rules at priorities 32500 to 32503 and sends {fam} traffic out through {i}, outside the VPN."
@@ -378,7 +349,7 @@ pub fn unused_routes(cfg: &Resolved, identification: &Identification, system: &S
     let mut out = Vec::new();
     for f in Family::ALL.into_iter().filter(|f| cfg.manages(*f)) {
         let fam = f.title();
-        let short = if f == Family::V4 { "/1" } else { "/7" };
+        let short = format!("/{}", f.short_len());
         let routes: Vec<&ObservedRoute> = main_short(cfg, system, f, now).collect();
         // The main table's choice of default route, among those without a
         // source prefix or a TOS.
@@ -439,17 +410,14 @@ pub fn unused_routes(cfg: &Resolved, identification: &Identification, system: &S
 pub fn wireguard_marks(cfg: &Resolved, system: &System, devices: &Devices) -> Vec<Detection> {
     let field = cfg.routing.fwmark_mask.mask();
     let mut out = Vec::new();
-    for l in system.links.values().filter(|l| l.is_wireguard()) {
-        if cfg.overlays.iter().any(|o| o.interface == l.name) {
-            continue;
-        }
-        let Some((at, Device::Read(h))) = devices.get(&l.name) else {
+    for (name, index) in crate::overlay::track::undeclared(cfg, system) {
+        let Some((at, Device::Read(h))) = devices.get(&name) else {
             continue;
         };
-        if *at != l.index || h.fwmark & field == 0 {
+        if *at != index || h.fwmark & field == 0 {
             continue;
         }
-        let (i, mark) = (&l.name, h.fwmark);
+        let (i, mark) = (&name, h.fwmark);
         out.push(Detection {
             code: Code::WireguardMarkInField,
             object: Object::new(ObjectKind::Interface, i),

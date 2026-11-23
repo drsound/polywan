@@ -19,6 +19,8 @@ use std::time::Duration;
 use netlink_sys::protocols::NETLINK_XFRM;
 use netlink_sys::{AsyncSocket, AsyncSocketExt};
 
+use super::{ENOBUFS, MSG_DONTWAIT};
+
 /// `XFRMNLGRP_EXPIRE`, `XFRMNLGRP_SA`, `XFRMNLGRP_POLICY` and
 /// `XFRMNLGRP_MIGRATE` (`linux/xfrm.h`): a policy or an association that
 /// expires is deleted with a message to the expiry group only
@@ -31,14 +33,8 @@ const GROUPS: [u32; 4] = [2, 3, 4, 7];
 /// nor hold an executor thread (Codex PK11B-T79).
 const DRAIN: usize = 64;
 
-/// `ENOBUFS`: the receive buffer overflowed.
-const ENOBUFS: i32 = 105;
-
 /// `EPROTONOSUPPORT`: no `xfrm_user` in this kernel.
 const EPROTONOSUPPORT: i32 = 93;
-
-/// `MSG_DONTWAIT` (Linux).
-const MSG_DONTWAIT: i32 = 0x40;
 
 /// The pause before a failed subscription is opened again.
 const RETRY: Duration = Duration::from_secs(5);

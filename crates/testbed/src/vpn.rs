@@ -352,7 +352,18 @@ impl Topology {
             "--log-queries".into(),
             "--log-facility=-".into(),
         ];
-        args.extend(names.iter().map(|(n, a)| format!("--address=/{n}/{a}")));
+        // Authoritative for what it serves, as a real resolver answers: a
+        // name's other family is an empty answer (NODATA) and any other
+        // name does not exist (NXDOMAIN). With `--address=` and no
+        // upstream, dnsmasq refused both (EDE "not ready"); in AS-69's
+        // login past its 20 s under load (2026-11-23), tailscaled tried its
+        // bootstrap DNS for its control server, whose A had been answered
+        // and its AAAA refused (servers the testbed does not have, 3 s per
+        // IPv6 attempt). dnsmasq 2.91 on cur: `--host-record` with
+        // `--local=/#/` answers NODATA and NXDOMAIN; `--address=` with it,
+        // NXDOMAIN for the AAAA.
+        args.push("--local=/#/".into());
+        args.extend(names.iter().map(|(n, a)| format!("--host-record={n},{a}")));
         let mut child = self.inet().spawn("dnsmasq", &args, &log)?;
         // Serving, or the reason it is not.
         self.wait_for("the test's DNS server", Duration::from_secs(5), || {

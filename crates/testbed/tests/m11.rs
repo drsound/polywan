@@ -537,7 +537,7 @@ fn as56_groups_unavailable_without_bpf() -> Result<()> {
     f.wait_status(&t, "groups unavailable", Duration::from_secs(15), unavailable)?;
     wait_service(&t, f, &svc, "unattached")?;
     let refused = t.start_service_with("new", None, &[handshake(f, &new, false)?]);
-    let said = journal(&new);
+    let said = journal_with(&new, &["groups_unavailable", "groups are unavailable"]);
     anyhow::ensure!(
         refused.is_err() && (said.contains("groups_unavailable") || said.contains("groups are unavailable")),
         "{new} started without its group, or failed for another reason: {said}"
@@ -1393,6 +1393,22 @@ fn journal(unit: &str) -> String {
         .unwrap_or_default()
 }
 
+/// `unit`'s journal once it holds one of `needles`, or after 5 s: the
+/// manager's lines of a refused start can reach the journal after the
+/// start's failure is reported (AS-56 and AS-89 read it empty or without
+/// the line once, in the full suite of 2026-11-23, and with it a moment
+/// later).
+fn journal_with(unit: &str, needles: &[&str]) -> String {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let text = journal(unit);
+        if needles.iter().any(|n| text.contains(n)) || std::time::Instant::now() >= until {
+            return text;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// AS-89's namespace cases: a registered service's `ExecStartPre=+`
 /// handshake attaches its control group before its main process, at every
 /// start, with one program (not "in place"); the peer's unit decides
@@ -1440,14 +1456,18 @@ fn as89_the_handshake_attaches_before_the_main_process() -> Result<()> {
     let refused = t.start_service_with("other", None, &[handshake(f, &svc, false)?]);
     anyhow::ensure!(refused.is_err(), "{other} started with svc's handshake");
     assert!(
-        journal(&other).contains("peer_mismatch"),
+        journal_with(&other, &["peer_mismatch"]).contains("peer_mismatch"),
         "{other}'s journal: {}",
         journal(&other)
     );
     // A name no policy writes.
     let refused = t.start_service_with("free", None, &[handshake(f, &free, false)?]);
     anyhow::ensure!(refused.is_err(), "{free} started without a policy");
-    assert!(journal(&free).contains("not_registered"), "{free}: {}", journal(&free));
+    assert!(
+        journal_with(&free, &["not_registered"]).contains("not_registered"),
+        "{free}: {}",
+        journal(&free)
+    );
     let s = f.status()?;
     assert_eq!(
         service_attachment(&s, &svc).as_deref(),
@@ -1466,13 +1486,17 @@ fn as89_the_handshake_attaches_before_the_main_process() -> Result<()> {
         started.elapsed()
     );
     assert!(
-        journal(&svc).contains("starts without its group"),
+        journal_with(&svc, &["starts without its group"]).contains("starts without its group"),
         "{svc}: {}",
         journal(&svc)
     );
     let refused = t.start_service_with("fc", None, &[handshake(f, &fc, true)?]);
     anyhow::ensure!(refused.is_err(), "{fc} started with --fail-closed and no daemon");
-    assert!(journal(&fc).contains("does not start"), "{fc}: {}", journal(&fc));
+    assert!(
+        journal_with(&fc, &["does not start"]).contains("does not start"),
+        "{fc}: {}",
+        journal(&fc)
+    );
 
     // The next start attaches the running service in place.
     f.start(&t)?;

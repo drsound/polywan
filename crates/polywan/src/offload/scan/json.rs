@@ -10,10 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::save;
-use super::{
-    Base, Chain, Cond, Families, Found, Hook, Kind, Names, Protos, Rule, Source, Stmt, Verdict, Vmap, VmapKey,
-};
+use super::{Base, Chain, Cond, Families, Hook, Kind, Names, Protos, Rule, Source, Stmt, Verdict, Vmap, VmapKey};
 use crate::netlink::nftables::{TableXt, Xt};
+use crate::nftctl::objects;
 
 /// A condition or a statement.
 #[derive(Debug, PartialEq)]
@@ -27,16 +26,11 @@ pub(super) enum Item {
 struct Set {
     /// `dynamic` or `timeout`: its contents change with traffic.
     changing: bool,
-    ifname: bool,
     /// Elements read from its own listing: keys, and verdicts for a map.
     elems: Option<Vec<(Vec<String>, Option<Verdict>)>>,
 }
 
 type SetKey = (String, String, String);
-
-fn objects(listing: &Value) -> impl Iterator<Item = &Value> {
-    listing.get("nftables").and_then(Value::as_array).into_iter().flatten()
-}
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
@@ -163,7 +157,7 @@ pub fn chains(
     listings: &[Value],
     saved: &[(String, String, Result<String, String>)],
     kernel: &[(String, String, Result<TableXt, String>)],
-) -> (Vec<Chain>, Vec<Found>) {
+) -> Vec<Chain> {
     let mut sets: BTreeMap<SetKey, Set> = BTreeMap::new();
     for o in objects(ruleset) {
         if let Some(x) = o.get("set").or_else(|| o.get("map")).filter(|x| !ours(x)) {
@@ -172,7 +166,6 @@ pub fn chains(
                 (s(x, "family").into(), s(x, "table").into(), s(x, "name").into()),
                 Set {
                     changing: flags.iter().any(|f| f == "dynamic" || f == "timeout"),
-                    ifname: strings(&x["type"]).iter().any(|t| t == "ifname"),
                     elems: None,
                 },
             );
@@ -284,7 +277,7 @@ pub fn chains(
             })
             .collect();
     }
-    (out, Vec::new())
+    out
 }
 
 /// Where the options of a rule's `xt` expressions come from.
@@ -559,6 +552,7 @@ impl Ctx<'_> {
             VmapKey::Iif | VmapKey::Oif if numeric => VmapKey::Other,
             k => k,
         };
+        let entries = entries.map(|e| e.into_iter().map(|(k, v)| (Names::of(k, false), v)).collect());
         Vmap { key, entries }
     }
 
@@ -603,7 +597,6 @@ impl Ctx<'_> {
                 Some(set) if set.changing => {
                     return vec![Item::C(Cond::PerPacket("a set that changes with traffic"))];
                 }
-                Some(set) if set.ifname || set.elems.is_some() => {}
                 Some(_) => {}
                 None => return vec![Item::C(Cond::Unknown(format!("the set @{n}")))],
             }
@@ -679,9 +672,7 @@ impl Ctx<'_> {
             } else if inner["payload"]["protocol"] == "tcp" && inner["payload"]["field"] == "flags" {
                 out.push(Item::C(Cond::Proto(Protos { tcp: true, udp: false })));
                 let m = strings(mask);
-                let values = flag_values(right);
-                let all_syn = !values.is_empty() && values.iter().all(|v| v.iter().any(|f| f == "syn"));
-                if op == "==" && m.iter().any(|f| f == "syn") && all_syn {
+                if op == "==" && m.iter().any(|f| f == "syn") && all_syn(right) {
                     Cond::Syn
                 } else {
                     Cond::PerPacket("TCP flags")
@@ -704,6 +695,25 @@ fn flag_values(v: &Value) -> Vec<Vec<String>> {
         Some(a) => a.iter().map(strings).collect(),
         None => vec![strings(v)],
     }
+}
+
+/// Whether every flag combination of a TCP-flags value includes SYN.
+fn all_syn(right: &Value) -> bool {
+    let values = flag_values(right);
+    !values.is_empty() && values.iter().all(|v| v.iter().any(|f| f == "syn"))
+}
+
+/// Whether a header field is a selector, constant over a connection: the
+/// addresses, protocol and version, IPv6's flow label, the ports, and any
+/// link-layer field.
+fn header_selector(protocol: &str, field: &str) -> bool {
+    matches!(
+        (protocol, field),
+        ("ip", "saddr" | "daddr" | "protocol" | "version")
+            | ("ip6", "saddr" | "daddr" | "nexthdr" | "version" | "flowlabel")
+            | ("tcp" | "udp" | "th", "sport" | "dport")
+            | ("ether" | "vlan" | "arp", _)
+    )
 }
 
 fn family(names: &[String], neg: bool) -> Cond {
@@ -746,20 +756,14 @@ fn payload(p: &Value, right: &Value, op: &str) -> Vec<Item> {
     let c = match (s(p, "protocol"), field) {
         ("ip", "protocol") | ("ip6", "nexthdr") if plain => protos(&strings(right), neg),
         ("udp", "dport") if op == "==" && right.as_u64() == Some(68) => Cond::DhcpClient,
-        ("ip", "saddr" | "daddr" | "protocol" | "version")
-        | ("ip6", "saddr" | "daddr" | "nexthdr" | "version" | "flowlabel")
-        | ("tcp" | "udp" | "th", "sport" | "dport")
-        | ("ether" | "vlan" | "arp", _) => Cond::Selector,
+        (protocol, field) if header_selector(protocol, field) => Cond::Selector,
         ("ip", "length") | ("ip6", "length") | ("udp", "length") => Cond::PerPacket("the packet length"),
         ("ip" | "ip6", "dscp" | "ecn" | "tos") => Cond::PerPacket("DSCP or ECN"),
         ("ip", "ttl") | ("ip6", "hoplimit") => Cond::PerPacket("the TTL"),
         ("tcp", "flags") => {
             let syn = match op {
                 "in" => strings(right) == ["syn"],
-                "==" => {
-                    let values = flag_values(right);
-                    !values.is_empty() && values.iter().all(|v| v.iter().any(|f| f == "syn"))
-                }
+                "==" => all_syn(right),
                 _ => false,
             };
             if syn { Cond::Syn } else { Cond::PerPacket("TCP flags") }
@@ -793,12 +797,10 @@ fn generic(e: &Value) -> Cond {
             if v.get("base").is_some() {
                 return Cond::PerPacket("raw packet payload");
             }
-            match (s(v, "protocol"), s(v, "field")) {
-                ("ip", "saddr" | "daddr" | "protocol" | "version")
-                | ("ip6", "saddr" | "daddr" | "nexthdr" | "version" | "flowlabel")
-                | ("tcp" | "udp" | "th", "sport" | "dport")
-                | ("ether" | "vlan" | "arp", _) => Cond::Selector,
-                _ => Cond::PerPacket("packet header fields"),
+            if header_selector(s(v, "protocol"), s(v, "field")) {
+                Cond::Selector
+            } else {
+                Cond::PerPacket("packet header fields")
             }
         }
         "meta" => match s(v, "key") {

@@ -11,7 +11,9 @@ pub mod conntrack;
 pub mod msg;
 pub mod neigh;
 pub mod nexthop;
+mod nfnl;
 pub mod nftables;
+mod raw;
 pub mod sockdiag;
 pub mod tc;
 pub mod wireguard;
@@ -101,8 +103,13 @@ pub fn extack_at(payload: &[u8], offset: usize) -> Option<String> {
     let (_, s) = attributes(payload, offset)
         .map_while(Result::ok)
         .find(|(kind, _)| *kind == 1)?;
-    let s = s.split(|b| *b == 0).next().unwrap_or(&[]);
-    Some(String::from_utf8_lossy(s).into_owned())
+    Some(c_string(s))
+}
+
+/// A NUL-terminated attribute's text, up to its first NUL (all of it
+/// without one), invalid UTF-8 replaced.
+fn c_string(v: &[u8]) -> String {
+    String::from_utf8_lossy(v.split(|b| *b == 0).next().unwrap_or(&[])).into_owned()
 }
 
 /// Kind of mutation, mapped to netlink flags.

@@ -7926,12 +7926,12 @@ impl Daemon {
                                     coverage: st.coverage,
                                     default_route: st.default_route,
                                     rejecting,
+                                    usable: st.usable,
                                 },
                             )
                         })
                         .collect(),
                     waiting: self.overlays.waiting(&self.cfg, &o.interface),
-                    waits_for_endpoint: self.overlays.waits_for_endpoint(&o.interface),
                 })
             })
             .collect()

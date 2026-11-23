@@ -18,9 +18,10 @@ use crate::netlink::conntrack::{
     Batch, Dump, EBUSY, ENOENT, ENOSPC, Entry, Filter, IPPROTO_UDP, Identity, Mutator, Outcome, Tuple,
 };
 
-/// The kernel's conntrack hash size: an enumeration is complete only when
-/// it did not change meanwhile (PK10-D1).
-const BUCKETS: &str = "/proc/sys/net/netfilter/nf_conntrack_buckets";
+/// The kernel's conntrack hash size, a setting below `/proc/sys`: an
+/// enumeration is complete only when it did not change meanwhile
+/// (PK10-D1).
+const BUCKETS: &str = "net/netfilter/nf_conntrack_buckets";
 
 /// A job's cancellation, set by the State, read by the lane before each
 /// batch (PK10-D7): a batch already sent completes.
@@ -51,13 +52,29 @@ pub struct Cleared {
 /// exist): the sysctl and the module are both absent, since a hidden
 /// sysctl must not pass for an empty table.
 fn buckets() -> Result<Option<String>, String> {
-    match std::fs::read_to_string(BUCKETS) {
-        Ok(s) => Ok(Some(s.trim().to_owned())),
+    match crate::sysctl::read(BUCKETS) {
+        Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !Path::new("/sys/module/nf_conntrack").exists() => {
             Ok(None)
         }
-        Err(e) => Err(format!("{BUCKETS}: {e}")),
+        Err(e) => Err(format!("/proc/sys/{BUCKETS}: {e}")),
     }
+}
+
+/// The mutation socket, its failure as the jobs report it.
+fn mutator() -> Result<Mutator, String> {
+    Mutator::new().map_err(|e| format!("conntrack: {e}"))
+}
+
+/// A dump of `filter`, its failure as the jobs report it.
+fn start(filter: Filter) -> Result<Dump, String> {
+    Dump::start(filter).map_err(|e| format!("conntrack dump: {e}"))
+}
+
+/// The entries of `dump`'s next datagram, its failure as the jobs report
+/// it.
+async fn next(dump: &mut Dump) -> Result<Option<Vec<Entry>>, String> {
+    dump.next().await.map_err(|e| format!("conntrack dump: {e}"))
 }
 
 /// Why rules still write `bit`, from the whole ruleset (PK10-D16).
@@ -112,11 +129,11 @@ async fn clear_into(bit: u8, nft: &Path, cancel: &Cancel, out: &mut Cleared) -> 
     let Some(before) = buckets()? else {
         return Ok(());
     };
-    let mut m = Mutator::new().map_err(|e| format!("conntrack: {e}"))?;
-    let mut dump = Dump::start(Filter::All).map_err(|e| format!("conntrack dump: {e}"))?;
+    let mut m = mutator()?;
+    let mut dump = start(Filter::All)?;
     let mut failed = 0u64;
     let mut unknown = 0u64;
-    while let Some(entries) = dump.next().await.map_err(|e| format!("conntrack dump: {e}"))? {
+    while let Some(entries) = next(&mut dump).await? {
         // A cancelled clear stops at the next datagram, entries carrying
         // the bit or not (a reload waits for it).
         cancelled()?;
@@ -296,11 +313,13 @@ impl MainRoutes {
     }
 
     /// The interface the longest match of `a` goes through when it goes
-    /// through interfaces none of which is in `declared` (the lowest
-    /// index of several).
-    pub fn through_undeclared(&self, a: IpAddr, declared: &BTreeSet<u32>) -> Option<u32> {
+    /// through interfaces none of which is in `downlinks` or `configured`
+    /// (the lowest index of several).
+    pub fn through_undeclared(&self, a: IpAddr, downlinks: &BTreeSet<u32>, configured: &BTreeSet<u32>) -> Option<u32> {
         match self.longest(a, None) {
-            Some(Via::Interfaces(i)) if i.is_disjoint(declared) => i.first().copied(),
+            Some(Via::Interfaces(i)) if i.iter().all(|x| !downlinks.contains(x) && !configured.contains(x)) => {
+                i.first().copied()
+            }
             _ => None,
         }
     }
@@ -308,7 +327,7 @@ impl MainRoutes {
     /// Whether the main bypass (INV-1: routes longer than `/1` or `/7`)
     /// routes `a` through `ifindex` alone.
     pub fn bypass_through(&self, a: IpAddr, ifindex: u32) -> bool {
-        let min = if a.is_ipv4() { 1 } else { 7 };
+        let min = Family::of(a).short_len();
         matches!(self.longest(a, Some(min)), Some(Via::Interfaces(i)) if i.len() == 1 && i.contains(&ifindex))
     }
 }
@@ -372,8 +391,7 @@ fn undeclared(e: &Entry, direction: &Direction, main: &MainRoutes) -> Option<u32
     {
         return None;
     }
-    let declared: BTreeSet<u32> = direction.downlinks.union(&direction.configured).copied().collect();
-    main.through_undeclared(src, &declared)
+    main.through_undeclared(src, &direction.downlinks, &direction.configured)
 }
 
 /// A deletion's result (FR-UDP-4).
@@ -430,7 +448,7 @@ pub async fn reset(plan: &ResetPlan, cancel: &Cancel) -> Reset {
 
 async fn reset_into(plan: &ResetPlan, cancel: &Cancel, out: &mut Reset) -> Result<(), String> {
     let main = main_routes(&plan.direction).await?;
-    let mut m = Mutator::new().map_err(|e| format!("conntrack: {e}"))?;
+    let mut m = mutator()?;
     let mut seen = HashSet::new();
     for path in &plan.paths {
         out.uplinks.push(UplinkReset {
@@ -445,8 +463,8 @@ async fn reset_into(plan: &ResetPlan, cancel: &Cancel, out: &mut Reset) -> Resul
             value: path.value,
             mask: path.mask,
         };
-        let mut dump = Dump::start(filter).map_err(|e| format!("conntrack dump: {e}"))?;
-        while let Some(entries) = dump.next().await.map_err(|e| format!("conntrack dump: {e}"))? {
+        let mut dump = start(filter)?;
+        while let Some(entries) = next(&mut dump).await? {
             let mut selected = Vec::new();
             for e in entries.iter().filter(|e| e.original.protocol == IPPROTO_UDP) {
                 if !candidate(e, path, &plan.direction, &main) {
@@ -551,14 +569,14 @@ pub async fn recover(plan: &RecoveryPlan, cancel: &Cancel) -> Recovered {
 
 async fn recover_into(plan: &RecoveryPlan, cancel: &Cancel, out: &mut Recovered) -> Result<(), String> {
     let main = main_routes(&plan.direction).await?;
-    let mut m = Mutator::new().map_err(|e| format!("conntrack: {e}"))?;
+    let mut m = mutator()?;
     let mut seen = HashSet::new();
     let filter = Filter::Mark {
         value: plan.path.value,
         mask: plan.path.mask,
     };
-    let mut dump = Dump::start(filter).map_err(|e| format!("conntrack dump: {e}"))?;
-    while let Some(entries) = dump.next().await.map_err(|e| format!("conntrack dump: {e}"))? {
+    let mut dump = start(filter)?;
+    while let Some(entries) = next(&mut dump).await? {
         if cancel.cancelled() {
             return Err(SUPERSEDED.into());
         }
@@ -656,8 +674,8 @@ async fn transport_dumps(
             src: listen_port,
             dst: port,
         };
-        let mut dump = Dump::start(filter).map_err(|e| format!("conntrack dump: {e}"))?;
-        while let Some(entries) = dump.next().await.map_err(|e| format!("conntrack dump: {e}"))? {
+        let mut dump = start(filter)?;
+        while let Some(entries) = next(&mut dump).await? {
             if cancel.cancelled() {
                 return Err("cancelled for a clear or a reset".into());
             }

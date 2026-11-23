@@ -38,6 +38,16 @@ pub struct When {
     pub wall: u64,
 }
 
+impl When {
+    /// `ms` later on both clocks.
+    pub fn after(self, ms: u64) -> When {
+        When {
+            boot: self.boot + ms,
+            wall: self.wall + ms,
+        }
+    }
+}
+
 /// One retained change: its rendered line (time, type, object, message),
 /// the sequence number that orders it and identifies it in a snapshot, and
 /// the number of the message it was admitted in (so that a message whose
@@ -77,6 +87,15 @@ impl Batch {
             self.changes.push(c);
         } else {
             self.omitted += 1;
+        }
+    }
+
+    /// Adds `b`'s changes within the batch's bounds, counting the rest
+    /// with those `b` already left out.
+    fn absorb(&mut self, b: Batch) {
+        self.omitted += b.omitted;
+        for c in b.changes {
+            self.add(c);
         }
     }
 }
@@ -259,6 +278,25 @@ pub struct InFlight {
     pub outages_omitted: u64,
 }
 
+impl InFlight {
+    /// The record of a submission of the contents `c`.
+    fn of(id: String, backlog: bool, digest: u64, c: &Contents) -> InFlight {
+        InFlight {
+            id,
+            backlog,
+            digest,
+            max_seq: c.changes.iter().map(|c| c.seq).max().unwrap_or(0),
+            omitted: c.omitted,
+            messages: c.messages,
+            messages_omitted: c.messages_omitted,
+            suppressed: c.suppressed,
+            notice: c.notice,
+            outages: c.outages.clone(),
+            outages_omitted: c.outages_omitted,
+        }
+    }
+}
+
 /// A time of an outage, with what FR-MAIL-5 needs to judge a duration
 /// across a reboot.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,10 +427,7 @@ impl State {
             msg: 0,
             line,
         };
-        let deadline = When {
-            boot: now.boot + coalesce_ms,
-            wall: now.wall + coalesce_ms,
-        };
+        let deadline = now.after(coalesce_ms);
         let b = self.batch.get_or_insert_with(|| Batch::new(deadline));
         b.add(c);
         b.outage_end |= outage_end;
@@ -416,12 +451,7 @@ impl State {
     /// PK13B-C5).
     fn hold(&mut self, b: Batch) {
         match &mut self.held {
-            Some(h) => {
-                h.omitted += b.omitted;
-                for c in b.changes {
-                    h.add(c);
-                }
-            }
+            Some(h) => h.absorb(b),
             None => self.held = Some(b),
         }
     }
@@ -563,20 +593,12 @@ impl State {
             .filter(|m| m.due.boot <= now.boot)
             .min_by_key(|m| m.due.boot)
         {
-            let c = &m.contents;
-            self.in_flight = Some(InFlight {
-                id: m.id.clone(),
-                backlog: false,
-                digest: c.digest(m.shape),
-                max_seq: c.changes.iter().map(|c| c.seq).max().unwrap_or(0),
-                omitted: c.omitted,
-                messages: c.messages,
-                messages_omitted: c.messages_omitted,
-                suppressed: c.suppressed,
-                notice: c.notice,
-                outages: c.outages.clone(),
-                outages_omitted: c.outages_omitted,
-            });
+            self.in_flight = Some(InFlight::of(
+                m.id.clone(),
+                false,
+                m.contents.digest(m.shape),
+                &m.contents,
+            ));
             return Some(Outgoing {
                 shape: m.shape,
                 id: m.id.clone(),
@@ -599,20 +621,7 @@ impl State {
             bl.last_id = id;
             bl.last_digest = digest;
         }
-        let c = &bl.contents;
-        self.in_flight = Some(InFlight {
-            id: bl.last_id.clone(),
-            backlog: true,
-            digest,
-            max_seq: c.changes.iter().map(|c| c.seq).max().unwrap_or(0),
-            omitted: c.omitted,
-            messages: c.messages,
-            messages_omitted: c.messages_omitted,
-            suppressed: c.suppressed,
-            notice: c.notice,
-            outages: c.outages.clone(),
-            outages_omitted: c.outages_omitted,
-        });
+        self.in_flight = Some(InFlight::of(bl.last_id.clone(), true, digest, &bl.contents));
         Some(Outgoing {
             shape: bl.shape,
             id: bl.last_id.clone(),
@@ -715,10 +724,7 @@ impl State {
             k += 1;
         }
         let delay = retry_point(k) * minute_ms - since;
-        bl.due = When {
-            boot: now.boot + delay,
-            wall: now.wall + delay,
-        };
+        bl.due = now.after(delay);
     }
 
     /// A line came back (FR-MAIL-3): the backlog's next retry at once, at
@@ -793,10 +799,7 @@ impl State {
         }
         self.recovery = Some(Recovery {
             outage: id,
-            closes: When {
-                boot: now.boot + coalesce_ms,
-                wall: now.wall + coalesce_ms,
-            },
+            closes: now.after(coalesce_ms),
             closed: false,
         });
         true
@@ -989,10 +992,7 @@ impl State {
             // A newer open batch joins it, within one batch's bounds (Codex
             // PK13B-C22).
             if let Some(b) = self.batch.take() {
-                h.omitted += b.omitted;
-                for c in b.changes {
-                    h.add(c);
-                }
+                h.absorb(b);
             }
             h.outage_end = false;
             h.deadline = now;
@@ -1017,10 +1017,7 @@ impl State {
         let cap = 15 * minute_ms;
         let ahead = |w: &mut When| {
             let left = w.wall.saturating_sub(now.wall).min(cap);
-            *w = When {
-                boot: now.boot + left,
-                wall: now.wall + left,
-            };
+            *w = now.after(left);
         };
         let past = |w: &mut When| {
             let age = now.wall.saturating_sub(w.wall);

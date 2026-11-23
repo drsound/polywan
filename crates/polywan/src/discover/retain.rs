@@ -27,7 +27,6 @@ use std::time::{Duration, Instant};
 use super::Discovered;
 use crate::health::Reason;
 use crate::model::Family;
-use crate::netlink::msg::TABLE_MAIN;
 use crate::plan::ReadyPath;
 use crate::state::{LastGateway, Prefix, Reachability};
 use crate::system::System;
@@ -131,13 +130,12 @@ impl Learnt {
     fn basis_holds(&self, system: &System) -> bool {
         match &self.basis {
             Reachability::LinkLocal => true,
-            Reachability::Connected { prefix } => system
-                .routes_to(Family::of(self.gateway), TABLE_MAIN, (prefix.address, prefix.len))
-                .any(|r| {
-                    r.nexthops
-                        .iter()
-                        .any(|h| h.ifindex == self.ifindex && h.gateway.is_none())
-                }),
+            Reachability::Connected { prefix } => super::connected(
+                system,
+                Family::of(self.gateway),
+                self.ifindex,
+                (prefix.address, prefix.len),
+            ),
         }
     }
 }

@@ -30,7 +30,6 @@ pub mod queue;
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -137,13 +136,7 @@ pub fn change_line(e: &Event) -> String {
         s.push_str(part);
     }
     s.push_str(": ");
-    for c in e.message.as_str().chars() {
-        if c.is_control() {
-            let _ = write!(s, "{}", c.escape_unicode());
-        } else {
-            s.push(c);
-        }
-    }
+    s.push_str(&crate::doc::finding::one_line(e.message.as_str().to_owned()));
     s.push('\n');
     s
 }
