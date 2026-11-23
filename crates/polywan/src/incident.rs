@@ -95,7 +95,7 @@ impl Incidents {
             }
         }
         let mut out = Vec::new();
-        for (k, mut fs) in members {
+        for (k, fs) in &mut members {
             let object = &k.0;
             fs.sort_by(|a, b| (a.severity(), a.since(), a.code()).cmp(&(b.severity(), b.since(), b.code())));
             let signature = Signature {
@@ -108,7 +108,7 @@ impl Incidents {
                 members: fs.iter().map(|f| (f.code(), f.substance().into_owned())).collect(),
             };
             let summary = fs[0].summary().to_owned();
-            match self.by_key.get_mut(&k) {
+            match self.by_key.get_mut(k) {
                 Some(inc) => {
                     let reopened = inc.ended.take().is_some();
                     if reopened || inc.signature != signature {
@@ -135,8 +135,8 @@ impl Incidents {
                 }
             }
         }
-        let active: BTreeSet<Key> = findings.iter().filter(|f| detection(f.code())).map(key).collect();
-        for (k, inc) in self.by_key.iter_mut().filter(|(k, _)| !active.contains(*k)) {
+        // The active keys are those of `members`.
+        for (k, inc) in self.by_key.iter_mut().filter(|(k, _)| !members.contains_key(*k)) {
             if inc.ended.is_none() {
                 inc.ended = Some(now);
                 let old = state(true, inc.signature.severity);

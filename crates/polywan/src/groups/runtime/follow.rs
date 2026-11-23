@@ -900,11 +900,7 @@ impl<K: Kernel> Task<K> {
                 .k(move |k| {
                     checks
                         .into_iter()
-                        .filter(|(p, inode)| match k.open(p) {
-                            Ok(o) => o.inode != *inode,
-                            Err(OpenError::Io(_)) => false,
-                            Err(_) => true,
-                        })
+                        .filter(|(p, inode)| replaced(k, p, *inode))
                         .map(|(p, _)| p)
                         .collect()
                 })

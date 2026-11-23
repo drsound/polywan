@@ -770,22 +770,10 @@ impl Kernel for Real {
     }
 
     fn attach(&mut self, group: Number, value: FieldValue, cg: &Opened) -> Result<(PathBuf, u64), AttachError> {
-        let error = |e: program::Error| AttachError {
-            errno: e.errno(),
-            detail: e.to_string(),
-        };
-        pins::ensure_dir().map_err(|e| AttachError {
-            errno: None,
-            detail: e.to_string(),
-        })?;
-        let link = self.loaded(value).map_err(error)?.attach(&cg.dir).map_err(error)?;
-        // Dropping the link before it is pinned detaches it: no attachment
-        // without its pin (FR-GRP-1).
-        let pin = pins::pin_group(link, group, cg.inode).map_err(|detail| AttachError { errno: None, detail })?;
-        let id = match pin.file_name().and_then(|n| n.to_str()).and_then(Name::parse) {
-            Some(Name::Group { cgroup_id, .. }) => cgroup_id,
-            _ => 0,
-        };
+        // A link that fails its pinning is dropped, which detaches it: no
+        // attachment without its pin (FR-GRP-1).
+        let id = self.attach_held(value, cg)?;
+        let pin = self.pin_held(group, id)?;
         Ok((pin, id))
     }
 
@@ -1463,6 +1451,11 @@ impl<K: Kernel> Task<K> {
         })
     }
 
+    /// The control group to attach of [`Self::resolution`], if any.
+    fn resolved(&self, g: &GroupSpec) -> Option<String> {
+        self.resolution(g)?.ok()?
+    }
+
     fn unit_of(&self, g: &GroupSpec) -> Option<&Unit> {
         let units = self.units.as_ref().filter(|u| u.link == Link::Connected)?;
         units.units.get(g.unit()?)?.as_ref().ok()
@@ -1668,10 +1661,7 @@ impl<K: Kernel> Task<K> {
             // Never adopted on a control group that holds PolyWAN (decision
             // 40 (c)), whatever else is known; kept while PolyWAN's own
             // cannot be read.
-            let resolved = match self.group(group).and_then(|g| self.resolution(g)) {
-                Some(Ok(Some(p))) => Some(p),
-                _ => None,
-            };
+            let resolved = self.group(group).and_then(|g| self.resolved(g));
             match (self.own.as_deref(), resolved) {
                 (None, _) => {
                     let why = "PolyWAN cannot read its own control group (see the daemon's log)".to_owned();
@@ -1824,13 +1814,15 @@ impl<K: Kernel> Task<K> {
     async fn attach_needed(&mut self) {
         self.conflicts.clear();
         self.holds_own.clear();
-        let groups = self.setup.groups.clone();
-        let usable: Vec<GroupSpec> = groups.iter().filter(|g| self.setup.usable(g)).cloned().collect();
+        let usable: Vec<GroupSpec> = self
+            .setup
+            .groups
+            .iter()
+            .filter(|g| self.setup.usable(g))
+            .cloned()
+            .collect();
         for g in &usable {
-            let resolved = match self.resolution(g) {
-                Some(Ok(Some(p))) => Some(p),
-                _ => None,
-            };
+            let resolved = self.resolved(g);
             // Never a control group that holds PolyWAN (decision 40 (c)):
             // shown, not retried, also while the removal of an attachment
             // or a pin on it has not succeeded yet.
@@ -1907,12 +1899,10 @@ impl<K: Kernel> Task<K> {
             let _ = self.attach_at(g, &path, in_place).await;
         }
         // Failures of control groups no longer wanted end.
+        let groups = &self.setup.groups;
         let wanted: BTreeSet<(Number, String)> = groups
             .iter()
-            .filter_map(|g| match self.resolution(g) {
-                Some(Ok(Some(p))) => Some((g.number, p)),
-                _ => None,
-            })
+            .filter_map(|g| Some((g.number, self.resolved(g)?)))
             .collect();
         // Dynamic groups' failures are their own (launches, applications).
         let dynamic: BTreeSet<Number> = groups.iter().filter(|g| g.dynamic()).map(|g| g.number).collect();
@@ -2135,21 +2125,11 @@ impl<K: Kernel> Task<K> {
         let mut reused = None;
         if let Some((key, pin)) = existing {
             let path = r.cgroup.clone();
-            // Some(live), or None when the link cannot be inspected now.
-            let live = self
-                .k(move |k| match k.open(&path) {
-                    Ok(o) => match k.inspect(&pin) {
-                        Inspection::Facts(f) => Some(f.cgroup_id.is_some_and(|id| cgroup::designates(o.inode, id))),
-                        Inspection::Gone => Some(false),
-                        Inspection::Unknown(_) => None,
-                    },
-                    // Gone (or no longer a plain path): proven stale; an I/O
-                    // error proves nothing.
-                    Err(OpenError::Gone | OpenError::BadPath | OpenError::NotUnified) => Some(false),
-                    Err(OpenError::Io(_)) => None,
-                })
-                .await;
-            if live.is_none() {
+            // A path gone (or no longer a plain path) or a pin gone proves the
+            // link stale; an I/O error, or a link that cannot be inspected
+            // now, proves nothing.
+            let live = self.k(move |k| launch::scope(k, &path, &pin)).await;
+            if live == launch::Scope::Unknown {
                 // Kept, as the reconciliation keeps it: the requester may be
                 // a process of a running service, whose sockets an unlink
                 // would leave unmarked.
@@ -2159,7 +2139,7 @@ impl<K: Kernel> Task<K> {
                         .into(),
                 );
             }
-            if live == Some(true) {
+            if live == launch::Scope::Holds {
                 reused = Some(key);
             } else {
                 // A former incarnation's link, or one that cannot be read:
@@ -2226,7 +2206,6 @@ impl<K: Kernel> Task<K> {
             }
             t.owed = None;
         };
-        let expected = self.setup.expected.clone();
         let Some(manager) = self.manager.clone().filter(|_| !self.setup.bus_missing) else {
             self.effective.clear();
             confirm(self, Vec::new());
@@ -2252,6 +2231,7 @@ impl<K: Kernel> Task<K> {
         if owed.is_none() && self.effective_read == Some(reloads) {
             return;
         }
+        let expected = self.setup.expected.clone();
         // Every registered service, resolved afresh by the manager (one this
         // task has not seen yet included, such as a reload's new one).
         let names: Vec<String> = expected.keys().cloned().collect();
@@ -2409,8 +2389,8 @@ impl<K: Kernel> Task<K> {
         if self.record_written.as_ref() == Some(&record) {
             return;
         }
-        let r = record.clone();
-        match self.k(move |k| k.write_record(&r)).await {
+        let (r, record) = self.k(move |k| (k.write_record(&record), record)).await;
+        match r {
             Ok(()) => {
                 self.record_written = Some(record);
                 self.record_error = None;

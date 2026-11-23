@@ -137,13 +137,13 @@ fn test(program: Option<(u32, u32)>) -> Groups {
     if let Err(e) = cgroup::unified() {
         return match e {
             OpenError::NotUnified => unavailable(Missing::CgroupV2, e.to_string()),
-            e => transient(&e.to_string()),
+            e => transient(e.to_string()),
         };
     }
     match pins::ensure_dir() {
         Ok(()) => {}
         Err(DirError::NoBpffs) => return unavailable(Missing::Bpffs, DirError::NoBpffs.to_string()),
-        Err(e) => return Groups::Transient { reason: e.to_string() },
+        Err(e) => return transient(e.to_string()),
     }
     if let Ok(inv) = pins::inventory() {
         pins::remove_abandoned_tests(&inv);
@@ -152,9 +152,7 @@ fn test(program: Option<(u32, u32)>) -> Groups {
     // group's value under the configured mask.
     if let Some((mask, value)) = program {
         let (Some(mask), Ok(value)) = (FwMask::new(mask), u8::try_from(value)) else {
-            return Groups::Transient {
-                reason: "invalid mask or value".into(),
-            };
+            return transient("invalid mask or value");
         };
         if let Err(e) = program::load_group(mask, FieldValue::raw(value)) {
             return classify(&e, caps);
@@ -165,9 +163,7 @@ fn test(program: Option<(u32, u32)>) -> Groups {
         Err(e) => return classify(&e, caps),
     };
     let Some(me) = Process::current() else {
-        return Groups::Transient {
-            reason: "this process's identity cannot be read".into(),
-        };
+        return transient("this process's identity cannot be read");
     };
     let Some(own) = me.cgroup() else {
         return unavailable(Missing::CgroupV2, "this process's control group cannot be read".into());
@@ -179,7 +175,7 @@ fn test(program: Option<(u32, u32)>) -> Groups {
             // control group): never attached to.
             return unavailable(Missing::Kernel, format!("PolyWAN runs in the control group {own:?}"));
         }
-        Err(e) => return Groups::Transient { reason: e.to_string() },
+        Err(e) => return transient(e.to_string()),
     };
     let link = match inert.attach(&dir.dir) {
         Ok(l) => l,
@@ -198,16 +194,12 @@ fn test(program: Option<(u32, u32)>) -> Groups {
     let path = pins::dir().join(Name::Test(me).to_string());
     let pinned = match link.pin(&path) {
         Ok(p) => p,
-        Err(e) => return transient(&e.to_string()),
+        Err(e) => return transient(e.to_string()),
     };
     // Unpinned, then detached as the last descriptor closes.
     match pinned.unpin() {
         Ok(link) => drop(link),
-        Err(e) => {
-            return Groups::Transient {
-                reason: format!("{}: {e}", path.display()),
-            };
-        }
+        Err(e) => return transient(format!("{}: {e}", path.display())),
     }
     Groups::Available
 }
@@ -222,10 +214,8 @@ const EAGAIN: i32 = nix::errno::Errno::EAGAIN as i32;
 const EPERM: i32 = nix::errno::Errno::EPERM as i32;
 const EACCES: i32 = nix::errno::Errno::EACCES as i32;
 
-fn transient(reason: &str) -> Groups {
-    Groups::Transient {
-        reason: reason.to_owned(),
-    }
+fn transient(reason: impl Into<String>) -> Groups {
+    Groups::Transient { reason: reason.into() }
 }
 
 /// Classifies a loader error by its system call and errno (F7, F8).
@@ -235,7 +225,7 @@ fn classify(e: &ProgError, caps: Caps) -> Groups {
         return unavailable(Missing::Loader, reason);
     }
     match e.errno() {
-        Some(ENOMEM | EBUSY | EAGAIN) => Groups::Transient { reason },
+        Some(ENOMEM | EBUSY | EAGAIN) => transient(reason),
         Some(EPERM | EACCES) => {
             let missing = if !caps.bpf && !caps.sys_admin {
                 Missing::CapBpf

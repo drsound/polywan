@@ -677,74 +677,82 @@ impl Vlan {
 }
 
 impl LinkStack {
-    fn parse(m: &LinkMessage) -> LinkStack {
-        let mut s = LinkStack {
+    /// Reads the stack's part of one attribute of link `index`'s message:
+    /// a later attribute overrides an earlier one.
+    fn read(&mut self, index: u32, a: &LinkAttribute) {
+        match a {
+            LinkAttribute::Link(l) if *l != index => self.link = Some(*l),
+            LinkAttribute::LinkNetNsId(_) => self.link_elsewhere = true,
+            LinkAttribute::Controller(c) => self.master = Some(*c),
+            LinkAttribute::Address(a) => self.address.clone_from(a),
+            LinkAttribute::OperState(o) => self.operstate = Some(u8::from(*o)),
+            LinkAttribute::LinkInfo(infos) => {
+                for i in infos {
+                    match i {
+                        LinkInfo::Data(InfoData::Vlan(v)) => self.vlan = Some(Vlan::parse(v)),
+                        LinkInfo::Data(InfoData::Bridge(b)) => {
+                            for x in b {
+                                match x {
+                                    InfoBridge::VlanFiltering(on) => self.vlan_filtering = Some(*on),
+                                    InfoBridge::VlanProtocol(p) => self.vlan_protocol = Some(u16::from(*p)),
+                                    InfoBridge::VlanDefaultPvid(v) => self.vlan_default_pvid = Some(*v),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl ObservedLink {
+    /// The link of a message, its attributes read in one walk; `None`
+    /// without a name. The first name, kind, MTU and non-zero permanent
+    /// address count; the stack's values are the last ones.
+    pub fn parse(m: &LinkMessage) -> Option<ObservedLink> {
+        let mut name: Option<String> = None;
+        let mut kind: Option<String> = None;
+        let mut mtu: Option<u32> = None;
+        let mut permanent_address: Option<Vec<u8>> = None;
+        let mut stack = LinkStack {
             ether: m.header.link_layer_type == LinkLayerType::Ether,
             ..LinkStack::default()
         };
         for a in &m.attributes {
             match a {
-                LinkAttribute::Link(l) if *l != m.header.index => s.link = Some(*l),
-                LinkAttribute::LinkNetNsId(_) => s.link_elsewhere = true,
-                LinkAttribute::Controller(c) => s.master = Some(*c),
-                LinkAttribute::Address(a) => s.address.clone_from(a),
-                LinkAttribute::OperState(o) => s.operstate = Some(u8::from(*o)),
-                LinkAttribute::LinkInfo(infos) => {
-                    for i in infos {
-                        match i {
-                            LinkInfo::Data(InfoData::Vlan(v)) => s.vlan = Some(Vlan::parse(v)),
-                            LinkInfo::Data(InfoData::Bridge(b)) => {
-                                for x in b {
-                                    match x {
-                                        InfoBridge::VlanFiltering(on) => s.vlan_filtering = Some(*on),
-                                        InfoBridge::VlanProtocol(p) => s.vlan_protocol = Some(u16::from(*p)),
-                                        InfoBridge::VlanDefaultPvid(v) => s.vlan_default_pvid = Some(*v),
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+                LinkAttribute::IfName(n) if name.is_none() => name = Some(n.clone()),
+                LinkAttribute::Mtu(n) if mtu.is_none() => mtu = Some(*n),
+                LinkAttribute::PermAddress(b) if permanent_address.is_none() && b.iter().any(|x| *x != 0) => {
+                    permanent_address = Some(b.clone());
                 }
-                _ => {}
+                LinkAttribute::LinkInfo(infos) => {
+                    if kind.is_none() {
+                        kind = infos.iter().find_map(|i| match i {
+                            LinkInfo::Kind(k) => Some(k.to_string()),
+                            _ => None,
+                        });
+                    }
+                    stack.read(m.header.index, a);
+                }
+                _ => stack.read(m.header.index, a),
             }
         }
-        s
-    }
-}
-
-impl ObservedLink {
-    pub fn parse(m: &LinkMessage) -> Option<ObservedLink> {
-        let name = m.attributes.iter().find_map(|a| match a {
-            LinkAttribute::IfName(n) => Some(n.clone()),
-            _ => None,
-        })?;
         let f = m.header.flags;
-        let kind = m.attributes.iter().find_map(|a| match a {
-            LinkAttribute::LinkInfo(infos) => infos.iter().find_map(|i| match i {
-                LinkInfo::Kind(k) => Some(k.to_string()),
-                _ => None,
-            }),
-            _ => None,
-        });
         Some(ObservedLink {
             index: m.header.index,
-            name,
+            name: name?,
             up: f.contains(LinkFlags::Up),
             lower_up: f.contains(LinkFlags::LowerUp),
             point_to_point: f.contains(LinkFlags::Pointopoint),
             kind,
             ppp: m.header.link_layer_type == LinkLayerType::Ppp,
-            mtu: m.attributes.iter().find_map(|a| match a {
-                LinkAttribute::Mtu(n) => Some(*n),
-                _ => None,
-            }),
-            stack: LinkStack::parse(m),
-            permanent_address: m.attributes.iter().find_map(|a| match a {
-                LinkAttribute::PermAddress(b) if b.iter().any(|x| *x != 0) => Some(b.clone()),
-                _ => None,
-            }),
+            mtu,
+            stack,
+            permanent_address,
         })
     }
 

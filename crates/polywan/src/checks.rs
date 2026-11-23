@@ -55,6 +55,12 @@ impl Findings {
         self.items.iter().any(Diagnostic::is_error)
     }
 
+    /// The status's runtime findings of the items (FR-API-7), since
+    /// `since`: [`Diagnostic::status_finding`] of each.
+    pub fn status_findings(&self, since: &str) -> Vec<crate::doc::Finding> {
+        self.items.iter().filter_map(|d| d.status_finding(since)).collect()
+    }
+
     /// A finding with its two-level text (FR-API-7): its summary, and the
     /// detail with the remedy first.
     pub fn summarised(&mut self, code: Code, severity: CheckSeverity, object: Object, summary: String, detail: String) {

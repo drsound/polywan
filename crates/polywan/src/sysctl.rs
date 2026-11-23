@@ -513,17 +513,6 @@ pub fn is_device(name: &str, ifindex: u32) -> bool {
         .is_ok_and(|t| t.trim().parse::<u32>() == Ok(ifindex))
 }
 
-/// The family a recorded key belongs to.
-pub fn family_of(key: &str) -> Option<Family> {
-    if key.starts_with("net/ipv4/") {
-        Some(Family::V4)
-    } else if key.starts_with("net/ipv6/") {
-        Some(Family::V6)
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -791,7 +780,6 @@ interface = "wan0.100"
         };
         record(&mut m, &[rp]);
         assert_eq!(m.sysctl_baseline.values().collect::<Vec<_>>(), ["1"]);
-        assert_eq!(family_of("net/ipv6/conf/all/forwarding"), Some(Family::V6));
     }
 
     #[test]

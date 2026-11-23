@@ -329,13 +329,11 @@ pub fn judge(name: &Name, facts: &Facts, expected: &Expected) -> Verdict {
     Verdict::Adopt
 }
 
-/// Pins `link` as group `group`'s link to the control group whose opened
-/// directory has inode `inode`, after checking from the link itself that
-/// it designates that directory. Returns the pin's path.
-pub fn pin_group(link: FdLink, group: Number, inode: u64) -> Result<PathBuf, String> {
-    pin_group_in(dir(), link, group, inode)
-}
-
+/// Pins `link` in `dir` as group `group`'s link to the control group whose
+/// opened directory has inode `inode`, after checking from the link itself
+/// that it designates that directory. Returns the pin's path. The daemon's
+/// attachment goes through the task's `attach_held` and `pin_held`; the
+/// kernel tests pin with this.
 pub fn pin_group_in(dir: &Path, link: FdLink, group: Number, inode: u64) -> Result<PathBuf, String> {
     let id = link_designates(&link, inode)?;
     pin_named_in(dir, link, group, id)

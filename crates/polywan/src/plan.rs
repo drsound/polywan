@@ -398,7 +398,7 @@ pub struct Input {
 
 impl Input {
     /// [`Input::current_interfaces`] without a view: the interfaces
-    /// identified by `interface`. Offline commands and tests.
+    /// identified by `interface`. Tests (the kernel tests included).
     pub fn configured_interfaces(config: &Resolved) -> BTreeMap<UplinkId, String> {
         Input::current_interfaces(config, &crate::identify::Identification::configured(config))
     }

@@ -589,16 +589,28 @@ impl Listing {
     }
 }
 
+/// The objects of a JSON listing of `nft`: the entries of its `nftables`
+/// array, none without one.
+pub(crate) fn objects(listing: &Value) -> impl Iterator<Item = &Value> {
+    listing.get("nftables").and_then(Value::as_array).into_iter().flatten()
+}
+
+/// `FAMILY TABLE NAME` of a listed object, its name read at `name` (a
+/// rule's `chain`, a chain's or a flowtable's `name`); `?` for a part
+/// missing.
+pub(crate) fn place(o: &Value, name: &str) -> String {
+    format!(
+        "{} {} {}",
+        o.get("family").and_then(Value::as_str).unwrap_or("?"),
+        o.get("table").and_then(Value::as_str).unwrap_or("?"),
+        o.get(name).and_then(Value::as_str).unwrap_or("?")
+    )
+}
+
 /// Whether a JSON listing (of the table, or of the flowtables) shows
 /// PolyWAN's flowtable.
 pub fn lists_flowtable(listing: &Value) -> bool {
-    listing
-        .get("nftables")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|o| o.get("flowtable"))
-        .any(ours)
+    objects(listing).filter_map(|o| o.get("flowtable")).any(ours)
 }
 
 /// What a JSON listing of PolyWAN's table holds, for FR-REC-8's inventory
@@ -615,7 +627,7 @@ pub struct Inventory {
 impl Inventory {
     pub fn of(listing: &Value) -> Inventory {
         let mut inv = Inventory::default();
-        for o in listing.get("nftables").and_then(Value::as_array).into_iter().flatten() {
+        for o in objects(listing) {
             if let Some(chain) = o.get("chain")
                 && let Some(name) = chain.get("name").and_then(Value::as_str)
             {
@@ -1061,7 +1073,8 @@ enum Canonical {
     Interval(u128, u128),
 }
 
-fn address(v: &Value) -> Option<(u128, bool)> {
+/// A listed address: its value, and `true` for IPv4.
+pub(crate) fn address(v: &Value) -> Option<(u128, bool)> {
     let a: IpAddr = v.as_str()?.parse().ok()?;
     Some(match a {
         IpAddr::V4(a) => (u128::from(u32::from(a)), true),
@@ -1069,7 +1082,8 @@ fn address(v: &Value) -> Option<(u128, bool)> {
     })
 }
 
-fn interval(net: &IpNet) -> (u128, u128) {
+/// A network's first and last addresses, as [`address`] gives them.
+pub(crate) fn interval(net: &IpNet) -> (u128, u128) {
     match net {
         IpNet::V4(n) => (u128::from(u32::from(n.network())), u128::from(u32::from(n.broadcast()))),
         IpNet::V6(n) => (u128::from(n.network()), u128::from(n.broadcast())),
@@ -1217,10 +1231,7 @@ pub fn assigns(listing: &Value, family: &str, interface: &str, value: u32) -> bo
     let matches = |expr: &Value, key: &str, right: &str| {
         expr["match"]["left"]["meta"]["key"] == key && expr["match"]["right"] == right
     };
-    listing["nftables"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    objects(listing)
         .filter_map(|o| o["rule"]["expr"].as_array())
         .any(|exprs| {
             exprs.iter().any(|e| matches(e, "nfproto", family))
@@ -1235,14 +1246,9 @@ pub fn assigns(listing: &Value, family: &str, interface: &str, value: u32) -> bo
 /// a string in the JSON listing, several are an array (S2 F14).
 pub fn flowtable_devices(ruleset: &Value) -> Vec<(String, String)> {
     let mut v = Vec::new();
-    for o in ruleset.get("nftables").and_then(Value::as_array).into_iter().flatten() {
+    for o in objects(ruleset) {
         let Some(ft) = o.get("flowtable") else { continue };
-        let name = format!(
-            "{} {} {}",
-            ft.get("family").and_then(Value::as_str).unwrap_or("?"),
-            ft.get("table").and_then(Value::as_str).unwrap_or("?"),
-            ft.get("name").and_then(Value::as_str).unwrap_or("?")
-        );
+        let name = place(ft, "name");
         v.extend(devices_of(ft.get("dev")).into_iter().map(|d| (name.clone(), d)));
     }
     v

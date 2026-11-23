@@ -42,7 +42,12 @@ fn total(v: &Value) -> u64 {
 
 /// A word of the document in plain words (`udp_recovery`: `udp recovery`).
 fn words(v: &Value) -> String {
-    text(v).replace('_', " ")
+    plain(text(v))
+}
+
+/// [`words`] of a string already read.
+fn plain(s: &str) -> String {
+    s.replace('_', " ")
 }
 
 /// The words of a list of strings, joined with `, `.
@@ -161,12 +166,7 @@ pub(crate) fn render(s: &Value, details: bool, now: SystemTime) -> String {
         for (family, f) in families {
             let what = match text(&f["reason"]) {
                 "empty" => format!("empty: {}", list(&f["when_empty"])),
-                reason => format!(
-                    "tier {}: {} ({})",
-                    f["tier"],
-                    list(&f["members"]),
-                    reason.replace('_', " ")
-                ),
+                reason => format!("tier {}: {} ({})", f["tier"], list(&f["members"]), plain(reason)),
             };
             let _ = writeln!(o, "selection {} {family}: {what}", text(&sel["key"]));
         }
@@ -217,7 +217,7 @@ fn paths(o: &mut String, s: &Value, now: SystemTime) {
         };
         let probing = &p["probing"];
         if let Some(role) = probing["role"].as_str() {
-            let _ = write!(l, ", {}", role.replace('_', " "));
+            let _ = write!(l, ", {}", plain(role));
         }
         if let Some(cadence) = probing["cadence"].as_str() {
             let _ = write!(l, ", {cadence} cadence");
@@ -260,7 +260,7 @@ fn overlays(o: &mut String, s: &Value) {
                 let _ = write!(l, ": derived, transport {}", text(&v["selector"]));
             }
             other => {
-                let _ = write!(l, ": {}", other.replace('_', " "));
+                let _ = write!(l, ": {}", plain(other));
                 if let Some(f) = v["finding"].as_str() {
                     let _ = write!(l, " ({f})");
                 }
@@ -277,7 +277,7 @@ fn overlays(o: &mut String, s: &Value) {
             }
         }
         if let Some(k) = v["waiting"].as_str() {
-            let _ = write!(l, "; {}", k.replace('_', " "));
+            let _ = write!(l, "; {}", plain(k));
         }
         let _ = writeln!(o, "{l}");
     }
@@ -299,12 +299,7 @@ fn vpn_default(o: &mut String, s: &Value) {
                 );
             }
             state => {
-                let _ = writeln!(
-                    o,
-                    "vpn default {family}: {} ({})",
-                    state.replace('_', " "),
-                    list(&v["findings"])
-                );
+                let _ = writeln!(o, "vpn default {family}: {} ({})", plain(state), list(&v["findings"]));
             }
         }
     }
@@ -436,7 +431,7 @@ fn groups(o: &mut String, s: &Value) {
             words(&svc["handshake"])
         );
         if let Some(r) = svc["reason"].as_str() {
-            let _ = write!(l, " ({})", r.replace('_', " "));
+            let _ = write!(l, " ({})", plain(r));
         }
         let _ = writeln!(o, "{l}");
     }
@@ -499,7 +494,7 @@ fn offload(o: &mut String, s: &Value) {
     let f = &s["offload"];
     let mut l = format!("offload {}", text(&f["state"]));
     if let Some(r) = f["reason"].as_str() {
-        let _ = write!(l, " ({})", r.replace('_', " "));
+        let _ = write!(l, " ({})", plain(r));
     }
     let reasons: Vec<&str> = entries(&f["reasons"]).iter().map(|r| text(&r["code"])).collect();
     if !reasons.is_empty() {
@@ -528,7 +523,7 @@ fn udp_recovery(o: &mut String, s: &Value) {
     let u = &s["udp_recovery"];
     let mut l = format!("udp recovery {}", text(&u["state"]));
     if let Some(r) = u["reason"].as_str() {
-        let _ = write!(l, " ({})", r.replace('_', " "));
+        let _ = write!(l, " ({})", plain(r));
     }
     let _ = writeln!(o, "{l}");
     for r in entries(&u["refused"]) {

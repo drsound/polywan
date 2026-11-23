@@ -483,13 +483,7 @@ impl Chains {
     }
 
     fn of_listing(structure: &Value, mask: FwMask) -> Chains {
-        let objects = || {
-            structure
-                .get("nftables")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-        };
+        let objects = || crate::nftctl::objects(structure);
         let mut sets = Sets::default();
         for s in objects().filter_map(|o| o.get("set")) {
             let Some(name) = s["name"].as_str().map(str::to_owned) else {

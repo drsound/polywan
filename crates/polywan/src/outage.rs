@@ -23,9 +23,9 @@ use crate::model::Family;
 
 /// A path as the tracker sees it: its identity, its names, its health.
 #[derive(Clone, Debug)]
-pub struct PathView<K> {
+pub struct PathView<'a, K> {
     pub key: K,
-    pub uplink: String,
+    pub uplink: &'a str,
     pub family: Family,
     pub up: bool,
 }
@@ -57,6 +57,11 @@ pub struct Tracker<K> {
 
 fn name(uplink: &str, family: Family) -> String {
     format!("{uplink} {}", family.key())
+}
+
+/// Whether `text` is [`name`]`(uplink, family)`, without writing it.
+fn is_name(text: &str, uplink: &str, family: Family) -> bool {
+    text.strip_prefix(uplink).and_then(|r| r.strip_prefix(' ')) == Some(family.key())
 }
 
 impl<K: Ord + Clone> Tracker<K> {
@@ -155,7 +160,7 @@ impl<K: Ord + Clone> Tracker<K> {
     ///
     /// The clocks are read only for a start or an end (`clock`), not at
     /// every step.
-    pub fn check(&mut self, paths: &[PathView<K>], clock: impl Fn() -> When) -> Vec<NewEvent> {
+    pub fn check(&mut self, paths: &[PathView<'_, K>], clock: impl Fn() -> When) -> Vec<NewEvent> {
         let stamp = || {
             let now = clock();
             Stamp {
@@ -184,7 +189,8 @@ impl<K: Ord + Clone> Tracker<K> {
                 });
             }
             Some(o) => {
-                let ending: Vec<&PathView<K>> = paths.iter().filter(|p| p.up && o.passed.contains(&p.key)).collect();
+                let ending: Vec<&PathView<'_, K>> =
+                    paths.iter().filter(|p| p.up && o.passed.contains(&p.key)).collect();
                 if !ending.is_empty() {
                     let end = stamp();
                     let (ms, _) =
@@ -192,7 +198,7 @@ impl<K: Ord + Clone> Tracker<K> {
                     let back: Vec<Back> = ending
                         .iter()
                         .map(|p| Back {
-                            path: name(&p.uplink, p.family),
+                            path: name(p.uplink, p.family),
                             wall: end.wall,
                         })
                         .collect();
@@ -205,7 +211,7 @@ impl<K: Ord + Clone> Tracker<K> {
                             paths: ending
                                 .iter()
                                 .map(|p| OutagePath {
-                                    uplink: p.uplink.clone(),
+                                    uplink: p.uplink.to_owned(),
                                     family: p.family,
                                 })
                                 .collect(),
@@ -230,16 +236,15 @@ impl<K: Ord + Clone> Tracker<K> {
             }
             None => {}
         }
-        let down: Vec<String> = paths
-            .iter()
-            .filter(|p| !p.up)
-            .map(|p| name(&p.uplink, p.family))
-            .collect();
+        // The names are written only when the paths not `up` changed.
+        let down = || paths.iter().filter(|p| !p.up);
+        let same =
+            down().count() == self.down.len() && down().zip(&self.down).all(|(p, n)| is_name(n, p.uplink, p.family));
         // Published by the caller once the step's events are queued
         // (`publish`), so that the notifier never sees an outage's end
         // before its `outage_ended` event can be read (Codex PK13B-C20).
-        if self.down != down || !events.is_empty() {
-            self.down = down;
+        if !same || !events.is_empty() {
+            self.down = down().map(|p| name(p.uplink, p.family)).collect();
             self.unpublished = true;
         }
         events
@@ -251,16 +256,14 @@ impl<K: Ord + Clone> Tracker<K> {
         if !std::mem::take(&mut self.unpublished) {
             return;
         }
-        let open = self.open.as_ref().map(|o| (o.id, o.start.clone()));
-        let ended: Vec<Ended> = self.ended.iter().cloned().collect();
-        let (recovered, first_pass) = (self.recovered, self.first_pass);
+        let next = Lines {
+            open: self.open.as_ref().map(|o| (o.id, o.start.clone())),
+            ended: self.ended.iter().cloned().collect(),
+            down: self.down.clone(),
+            recovered: self.recovered,
+            first_pass: self.first_pass,
+        };
         self.lines.send_if_modified(|l| {
-            let mut next = l.clone();
-            next.open = open;
-            next.ended = ended;
-            next.recovered = recovered;
-            next.first_pass = first_pass;
-            next.down.clone_from(&self.down);
             let changed = *l != next;
             *l = next;
             changed
@@ -274,17 +277,18 @@ mod tests {
 
     impl<K: Ord + Clone> Tracker<K> {
         /// A step: the decision, then its publication.
-        fn check_published(&mut self, paths: &[PathView<K>], clock: impl Fn() -> When) -> Vec<NewEvent> {
+        fn check_published(&mut self, paths: &[PathView<'_, K>], clock: impl Fn() -> When) -> Vec<NewEvent> {
             let e = self.check(paths, clock);
             self.publish();
             e
         }
     }
 
-    fn view(key: u8, up: bool) -> PathView<u8> {
+    fn view(key: u8, up: bool) -> PathView<'static, u8> {
+        const NAMES: [&str; 4] = ["u0", "u1", "u2", "u3"];
         PathView {
             key,
-            uplink: format!("u{key}"),
+            uplink: NAMES[usize::from(key)],
             family: Family::V4,
             up,
         }

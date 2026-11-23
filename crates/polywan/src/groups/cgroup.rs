@@ -245,7 +245,9 @@ pub fn stat_ppid_start(stat: &[u8]) -> Option<(u32, u64)> {
 /// (`user@`, `.service`): decimal, no sign or leading zero.
 pub fn uid_in(name: &str, prefix: &str, suffix: &str) -> Option<u32> {
     let n = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
-    n.parse::<u32>().ok().filter(|u| u.to_string() == n)
+    // The parse takes a `+` and leading zeros, which systemd never writes.
+    let canonical = !n.starts_with('+') && (n == "0" || !n.starts_with('0'));
+    n.parse::<u32>().ok().filter(|_| canonical)
 }
 
 /// A control group path or a text built from one, as the status, the

@@ -56,15 +56,25 @@ pub fn selects(hook: &Hook, kind: &str) -> bool {
     hook.events.as_ref().is_none_or(|list| list.iter().any(|k| k == kind))
 }
 
-/// The run of one hook for one event: the event's JSON on standard input
-/// and its environment (FR-HOOK-2).
-pub fn spec(hook: &Hook, event: &Event, user: (u32, u32)) -> Option<Spec> {
-    run_spec(
-        hook,
-        serde_json::to_vec(event).unwrap_or_default(),
-        environment(event),
-        user,
-    )
+/// What every hook run for one event receives (FR-HOOK-2): the event's
+/// JSON on standard input and its environment, built once per event.
+pub struct EventInput {
+    input: Vec<u8>,
+    env: Vec<(String, String)>,
+}
+
+impl EventInput {
+    pub fn of(event: &Event) -> EventInput {
+        EventInput {
+            input: serde_json::to_vec(event).unwrap_or_default(),
+            env: environment(event),
+        }
+    }
+}
+
+/// The run of one hook for one event, with the event's [`EventInput`].
+pub fn spec(hook: &Hook, event: &EventInput, user: (u32, u32)) -> Option<Spec> {
+    run_spec(hook, event.input.clone(), event.env.clone(), user)
 }
 
 /// The run of one hook for the notification test's synthetic event
@@ -260,8 +270,9 @@ pub async fn notifier(
         let Ok(ids) = user.resolve(&notify, &config).await else {
             continue;
         };
+        let input = EventInput::of(&event);
         for hook in wanted {
-            let Some(spec) = spec(hook, &event, ids) else { continue };
+            let Some(spec) = spec(hook, &input, ids) else { continue };
             // FR-HOOK-3: at most four at a time; waiting here lets the
             // queue fill, never the State task.
             let Ok(permit) = Arc::clone(&slots).acquire_owned().await else {
@@ -385,7 +396,7 @@ mod tests {
         h.events = Some(vec!["path_state_changed".into()]);
         assert!(selects(&h, "path_state_changed"));
         assert!(!selects(&h, "daemon_started"));
-        let s = spec(&h, &event(), (65534, 65534)).unwrap();
+        let s = spec(&h, &EventInput::of(&event()), (65534, 65534)).unwrap();
         assert_eq!((s.uid, s.gid, s.timeout), (65534, 65534, Duration::from_secs(1)));
         let input: Value = serde_json::from_slice(&s.input).unwrap();
         assert_eq!(input["type"], "active_set_changed");

@@ -891,11 +891,6 @@ fn matched_identities(
         .map(|(b, e)| (*b, e.identity.clone()))
 }
 
-/// The status findings of FR-UDP-5's SIP helper assignments.
-fn sip_findings(found: &checks::Findings, since: &str) -> Vec<Finding> {
-    found.items.iter().filter_map(|d| d.status_finding(since)).collect()
-}
-
 /// The offload reasons the ruleset scanner sets and clears (FR-OFL-7).
 const SCANNED: [Code; 8] = [
     Code::OffloadEstablishedRule,
@@ -1824,7 +1819,7 @@ pub async fn run(opts: Options) -> Result<()> {
     };
     // IMPL-12: the previous run's end, then this run recorded `running`,
     // before anything later can fail (design note 13 D7).
-    let run_started = events::rfc3339(std::time::SystemTime::now());
+    let run_started = events::now_rfc3339();
     let previous_end = if opts.dry_run {
         (crate::doc::PreviousRun::Unknown, None)
     } else {
@@ -2138,7 +2133,7 @@ pub async fn run(opts: Options) -> Result<()> {
         file_differs_since: None,
         file_findings: Vec::new(),
         nft_findings: NftFindings {
-            writers: writer_findings(&findings, &events::rfc3339(std::time::SystemTime::now())),
+            writers: writer_findings(&findings, &events::now_rfc3339()),
             ..NftFindings::default()
         },
         forward_watch: forwarding::Watch::default(),
@@ -2200,10 +2195,7 @@ pub async fn run(opts: Options) -> Result<()> {
         layout,
         scope,
         identity_seen: matched_identities(&identification).collect(),
-        identity_findings: sip_findings(
-            &checks::identification(&cfg, &identification),
-            &events::rfc3339(std::time::SystemTime::now()),
-        ),
+        identity_findings: checks::identification(&cfg, &identification).status_findings(&events::now_rfc3339()),
         identity_pending: BTreeSet::new(),
         gateway_findings: Vec::new(),
         names_owed: Names::default(),
@@ -2293,7 +2285,7 @@ pub async fn run(opts: Options) -> Result<()> {
         nft_adopted: None,
         backoffs: BTreeMap::new(),
         incidents: status::IncidentLog::default(),
-        status_since: events::rfc3339(std::time::SystemTime::now()),
+        status_since: events::now_rfc3339(),
         conditions: Vec::new(),
         last_reload: None,
         reload_applying: Vec::new(),
@@ -3326,7 +3318,7 @@ fn tc_found(
 /// The findings of a configuration's validation that the status shows
 /// (FR-API-8's S).
 fn status_findings(warnings: &[Diagnostic]) -> Vec<Finding> {
-    let since = events::rfc3339(std::time::SystemTime::now());
+    let since = events::now_rfc3339();
     warnings
         .iter()
         .filter(|w| w.code.meta().appears.status)
@@ -3406,12 +3398,11 @@ fn keep_since(old: &[Finding], new: Vec<Finding>) -> Vec<Finding> {
 }
 
 /// Replaces `slot` with the runtime findings of `found`, each lasting one
-/// keeping its first time, as [`replace_findings`]; the previous findings
-/// when anything changed.
-fn refresh(slot: &mut Vec<Finding>, found: &[detect::Detection]) -> Option<Vec<Finding>> {
-    let since = events::rfc3339(std::time::SystemTime::now());
-    let old = slot.clone();
-    replace_findings(slot, found.iter().filter_map(|d| d.finding(&since)).collect()).then_some(old)
+/// keeping its first time, as [`replace_findings`]; whether anything
+/// changed.
+fn refresh(slot: &mut Vec<Finding>, found: &[detect::Detection]) -> bool {
+    let since = events::now_rfc3339();
+    replace_findings(slot, found.iter().filter_map(|d| d.finding(&since)).collect())
 }
 
 /// The overall status's reasons (FR-API-7): the codes of the active
@@ -3562,13 +3553,17 @@ impl Daemon {
         let now = std::time::Instant::now();
         let boottime_ms = now_ms();
         let mut edges = BTreeMap::new();
+        // The VPN candidate depends on the family only: once per family.
+        let mut vpn: BTreeMap<Family, Option<&str>> = BTreeMap::new();
         for (key, d) in &mut out {
             let learnt = discover::last_gateway(&self.system, key.family, d, boottime_ms);
             let cx = discover::retain::Context {
                 system: &self.system,
                 now,
                 boottime_ms,
-                vpn: crate::vpn::candidate(&self.cfg, &self.identification, &self.system, key.family, now),
+                vpn: *vpn.entry(key.family).or_insert_with(|| {
+                    crate::vpn::candidate(&self.cfg, &self.identification, &self.system, key.family, now)
+                }),
             };
             if let Some(e) = self.gateways.entry(*key).or_default().apply(d, learnt, &cx) {
                 edges.insert(*key, e);
@@ -3629,7 +3624,7 @@ impl Daemon {
             warn!("{} {w}", w.code.as_str());
         }
         // With their lifecycle events, as at every later discovery.
-        let found = sip_findings(&hidden, &events::rfc3339(std::time::SystemTime::now()));
+        let found = hidden.status_findings(&events::now_rfc3339());
         self.status_dirty |= replace_findings(&mut self.gateway_findings, found);
         for (key, e) in &edges {
             if let Some(u) = self.cfg.uplink(key.uplink) {
@@ -3764,7 +3759,7 @@ impl Daemon {
                 object.clone(),
                 summary,
                 detail,
-                events::rfc3339(std::time::SystemTime::now()),
+                events::now_rfc3339(),
             ))
         });
         self.conditions_of(code, found.into_iter().collect(), Some(&object));
@@ -3798,7 +3793,7 @@ impl Daemon {
                 format!(
                     "Check that PolyWAN may open a raw ICMPv6 socket (it runs as root with CAP_NET_RAW; a seccomp or SELinux policy can refuse it); PolyWAN tries again every 30 s. Why: the socket failed ({e}), so changes of advertised default routes that the kernel does not notify are found only by the full reconciliations, every few minutes."
                 ),
-                events::rfc3339(std::time::SystemTime::now()),
+                events::now_rfc3339(),
             ))
         });
         self.conditions_of(Code::RaObservationUnavailable, found.into_iter().collect(), None);
@@ -3843,7 +3838,7 @@ impl Daemon {
                     BTreeMap::new()
                 };
                 let found = checks::flowtables(r, &self.cfg, &self.identification, &below);
-                let since = events::rfc3339(std::time::SystemTime::now());
+                let since = events::now_rfc3339();
                 let mut matched: Vec<Finding> = Vec::new();
                 for d in found
                     .items
@@ -3894,7 +3889,7 @@ impl Daemon {
                     Object::daemon(),
                     "the flowtables of other programs could not be inspected",
                     "Check the log (journalctl -u polywan) for the nft error, and that firewall.nft_path runs nft; PolyWAN inspects again at each change of the ruleset and at each full reconciliation. Why: until an inspection succeeds, a flowtable of another program that accelerates a configured interface past PolyWAN's line choice and kill switch would go unnoticed.",
-                    events::rfc3339(std::time::SystemTime::now()),
+                    events::now_rfc3339(),
                 ));
                 self.conditions_of(Code::FlowtableInspectionFailed, found.into_iter().collect(), None);
                 return;
@@ -3928,7 +3923,7 @@ impl Daemon {
             format!(
                 "Set a static gateway for the uplink's ipv6 path, or make Router Advertisements reach {interface}: {causes}. Why: the path uses gateway = \"auto\", and no IPv6 default route was discovered {delay} after startup or after its link came up, so the path cannot become ready."
             ),
-            events::rfc3339(std::time::SystemTime::now()),
+            events::now_rfc3339(),
         ));
         let object = Object::path(&u.name, key.family);
         self.conditions_of(Code::Ipv6GatewayMissing, found.into_iter().collect(), Some(&object));
@@ -3995,7 +3990,7 @@ impl Daemon {
         let snapshot = self.external_snapshot();
         let transports = external::transports_differ(&self.nft_table, l, now_ms());
         let found = external::compare(&self.cfg, &snapshot, &self.nft_table, &l.structure, transports);
-        let since = events::rfc3339(std::time::SystemTime::now());
+        let since = events::now_rfc3339();
         let findings: Vec<Finding> = if found.is_empty() {
             self.external_lapsed = None;
             self.external_matched = Some((
@@ -4073,11 +4068,8 @@ impl Daemon {
         }
         self.scan_found.clone_from(&found);
         let offload = plan.is_some_and(|p| p.inactive.is_none());
-        let since = events::rfc3339(std::time::SystemTime::now());
-        let findings = sip_findings(
-            &checks::offload_scan(&found, self.cfg.routing.flow_offload, offload),
-            &since,
-        );
+        let since = events::now_rfc3339();
+        let findings = checks::offload_scan(&found, self.cfg.routing.flow_offload, offload).status_findings(&since);
         self.status_dirty |= replace_findings(&mut self.nft_findings.scan, findings);
         let rt = &mut self.offload;
         let reasons: BTreeSet<Reason> = found
@@ -4115,7 +4107,7 @@ impl Daemon {
     fn record_writers(&mut self, ruleset: &std::result::Result<serde_json::Value, String>) {
         match ruleset {
             Ok(r) => {
-                let since = events::rfc3339(std::time::SystemTime::now());
+                let since = events::now_rfc3339();
                 let found = writer_findings(&checks::writers(r, &self.cfg), &since);
                 self.status_dirty |= replace_findings(&mut self.nft_findings.writers, found);
                 self.record_sip(r, &since);
@@ -4133,7 +4125,7 @@ impl Daemon {
         } else {
             nftscan::SipHelpers::default()
         };
-        let found = sip_findings(&checks::sip_helper(&sip.rules, &[]), since);
+        let found = checks::sip_helper(&sip.rules, &[]).status_findings(since);
         self.status_dirty |= replace_findings(&mut self.nft_findings.sip, found);
         if sip.xt_ct.is_empty() {
             self.sip_flight = None;
@@ -4155,8 +4147,8 @@ impl Daemon {
         match saved {
             Ok(saved) => {
                 let rules = nftscan::iptables_sip(&saved, &self.identification.downlink_names());
-                let since = events::rfc3339(std::time::SystemTime::now());
-                let found = sip_findings(&checks::sip_helper(&[], &rules), &since);
+                let since = events::now_rfc3339();
+                let found = checks::sip_helper(&[], &rules).status_findings(&since);
                 self.status_dirty |= replace_findings(&mut self.nft_findings.sip_iptables, found);
             }
             Err(e) => debug!("iptables-nft's helper assignments not read: {e}"),
@@ -4401,7 +4393,7 @@ impl Daemon {
                 .iter()
                 .find(|o| o.is_wireguard())
                 .map(|o| o.interface.clone());
-            let since = events::rfc3339(std::time::SystemTime::now());
+            let since = events::now_rfc3339();
             let (events, findings) = self.ks.refresh(&cx, wireguard.as_deref(), &since);
             self.status_dirty |= !events.is_empty();
             self.pending_events.extend(events);
@@ -4450,7 +4442,7 @@ impl Daemon {
                     "End the script at firewall.nft_path ({path}) with `exec nft \"$@\"`: it runs nft as a separate child process, so PolyWAN tells its own table changes from other programs' only by counting them."
                 ),
                 "While the script runs, the one change it makes to PolyWAN's table counts as PolyWAN's; a change another program makes at the same moment is found by the count and repaired. With `exec`, nft replaces the script and every change is recognised by its process.".to_owned(),
-                events::rfc3339(std::time::SystemTime::now()),
+                events::now_rfc3339(),
             ))
             .into_iter()
             .collect()
@@ -4462,7 +4454,7 @@ impl Daemon {
 
     /// FR-FW-7's findings from the watch's state.
     fn refresh_forwarding(&mut self) {
-        let since = events::rfc3339(std::time::SystemTime::now());
+        let since = events::now_rfc3339();
         let findings: Vec<Finding> = self
             .forward_watch
             .raised()
@@ -4489,12 +4481,9 @@ impl Daemon {
     /// The kill switch's detections on the system as observed (FR-KS-1,
     /// FR-KS-6), the latter with the rejections of the last 10 minutes.
     fn refresh_kill_switch(&mut self) {
-        let since = events::rfc3339(std::time::SystemTime::now());
-        let mut findings: Vec<Finding> = detect::unmanaged_egress(&self.cfg, &self.identification, &self.system)
-            .items
-            .iter()
-            .filter_map(|d| d.status_finding(&since))
-            .collect();
+        let since = events::now_rfc3339();
+        let mut findings =
+            detect::unmanaged_egress(&self.cfg, &self.identification, &self.system).status_findings(&since);
         let now = now_ms();
         let rejections = &self.rejections;
         let families = detect::unmanaged_families(&self.cfg, &self.identification, &self.system, |id, f| {
@@ -5123,7 +5112,7 @@ impl Daemon {
         if device == rt.neigh_overflow {
             return;
         }
-        let since = events::rfc3339(std::time::SystemTime::now());
+        let since = events::now_rfc3339();
         for (name, present) in [(rt.neigh_overflow.take(), false), (device.clone(), true)] {
             if let Some(name) = name {
                 let reason = crate::offload::state::Reason {
@@ -5405,8 +5394,8 @@ impl Daemon {
     /// The traffic-control findings and offload reasons.
     fn record_tc(&mut self, found: Vec<crate::offload::scan::Found>) {
         use crate::offload::state::Reason;
-        let since = events::rfc3339(std::time::SystemTime::now());
-        let findings = sip_findings(&checks::offload_tc(&found, self.cfg.routing.flow_offload), &since);
+        let since = events::now_rfc3339();
+        let findings = checks::offload_tc(&found, self.cfg.routing.flow_offload).status_findings(&since);
         self.status_dirty |= replace_findings(&mut self.nft_findings.tc, findings);
         let rt = &mut self.offload;
         let reasons: BTreeSet<Reason> = found
@@ -6793,7 +6782,7 @@ impl Daemon {
                     p.recovery_last.as_ref().map_or(0, |l| l.without_provenance)
                 };
                 p.recovery_last = Some(status::PathRecovery {
-                    at: events::rfc3339(std::time::SystemTime::now()),
+                    at: events::now_rfc3339(),
                     counts: c.clone(),
                     without_provenance,
                 });
@@ -6815,7 +6804,7 @@ impl Daemon {
         }
         // FR-UDP-5: changed only by a complete dump (PK10-D12).
         if !counted.is_empty() {
-            let since = events::rfc3339(std::time::SystemTime::now());
+            let since = events::now_rfc3339();
             let objects: Vec<Object> = counted.iter().map(|(k, ..)| self.unlabelled_object(k)).collect();
             let mut new: Vec<Finding> = self
                 .undeclared
@@ -7361,13 +7350,13 @@ impl Daemon {
         if self.started_event.is_some() {
             return;
         }
-        let paths: Vec<crate::outage::PathView<PathKey>> = self
+        let paths: Vec<crate::outage::PathView<'_, PathKey>> = self
             .paths
             .iter()
             .filter_map(|(k, p)| {
                 Some(crate::outage::PathView {
                     key: *k,
-                    uplink: self.cfg.uplink(k.uplink)?.name.clone(),
+                    uplink: self.cfg.uplink(k.uplink)?.name.as_str(),
                     family: k.family,
                     up: p.machine.is_up(),
                 })
@@ -7386,7 +7375,7 @@ impl Daemon {
             return;
         }
         let m = rx.borrow_and_update().clone();
-        let since = events::rfc3339(std::time::SystemTime::now());
+        let since = events::now_rfc3339();
         let state_file = self.state_dir.path.join(crate::mail::persist::FILE);
         let mut found = Vec::new();
         if let Some(t) = m.failing_since {
@@ -7429,7 +7418,6 @@ impl Daemon {
                 since,
             )));
         }
-        let found = keep_since(&self.mail_findings, found);
         replace_findings(&mut self.mail_findings, found);
         self.mail_shown = m;
         self.status_dirty = true;
@@ -7443,7 +7431,7 @@ impl Daemon {
             return;
         }
         let invalid = rx.borrow_and_update().clone();
-        let since = events::rfc3339(std::time::SystemTime::now());
+        let since = events::now_rfc3339();
         let found = invalid
             .and_then(|why| {
                 logged(Finding::new(
@@ -7558,16 +7546,11 @@ impl Daemon {
     /// their own would spend the damper's first event and delay the state
     /// change by 10 s (FR-EV-4; AS-74's suspension at startup on min).
     fn offload_findings(&mut self, findings: &[Finding]) {
-        let current: events::Substances = findings
-            .iter()
-            .filter(|f| f.code().meta().lifecycle == Some(crate::doc::EventType::OffloadChanged))
-            .map(|f| {
-                (
-                    (f.code(), f.object().clone()),
-                    (f.severity(), f.substance().into_owned()),
-                )
-            })
-            .collect();
+        let current = events::substances(
+            findings
+                .iter()
+                .filter(|f| f.code().meta().lifecycle == Some(crate::doc::EventType::OffloadChanged)),
+        );
         if current == self.offload_reported {
             return;
         }
@@ -7968,7 +7951,7 @@ impl Daemon {
                 "the system manager is not reachable: the groups selected by unit keep their attachments, and are resolved again once it answers"
             );
         }
-        let since = events::rfc3339(std::time::SystemTime::now());
+        let since = events::now_rfc3339();
         let found = report::findings(&p.snapshot, &since);
         self.status_dirty |= replace_findings(&mut self.group_findings, found);
         // FR-GRP-2, FR-REC-5: a failed `Manager.Reload()` is a failed step
@@ -8075,7 +8058,7 @@ impl Daemon {
     /// `provider_resolver_unpinned`, from the managers' view and the
     /// current identification: at each read and each pass.
     fn refresh_managers(&mut self) {
-        let since = events::rfc3339(std::time::SystemTime::now());
+        let since = events::now_rfc3339();
         let mut found = Vec::new();
         for u in &self.cfg.uplinks {
             if self.nm_device(u.id).is_some_and(crate::managers::Device::portal) {
@@ -8115,7 +8098,7 @@ impl Daemon {
     fn refresh_connect(&mut self) {
         let mut findings = Vec::new();
         if self.cfg.routing.overlay_kill_switch {
-            let since = events::rfc3339(std::time::SystemTime::now());
+            let since = events::now_rfc3339();
             let check = self
                 .managers
                 .network_manager
@@ -8303,7 +8286,7 @@ impl Daemon {
     /// name in the files, or, without one, the router's DNS rejected while
     /// the overlay waits.
     fn refresh_endpoints(&mut self) {
-        let since = events::rfc3339(std::time::SystemTime::now());
+        let since = events::now_rfc3339();
         let mut findings = Vec::new();
         let concerned = crate::endpoints::concerned(&self.cfg);
         for o in &concerned {
@@ -8544,8 +8527,8 @@ impl Daemon {
             renames: if renames.is_empty() { Vec::new() } else { vec![renames] },
         });
         self.dispatch_names();
-        let since = events::rfc3339(std::time::SystemTime::now());
-        let found = sip_findings(&checks::identification(&self.cfg, &self.identification), &since);
+        let since = events::now_rfc3339();
+        let found = checks::identification(&self.cfg, &self.identification).status_findings(&since);
         self.status_dirty |= replace_findings(&mut self.identity_findings, found);
     }
 
@@ -8670,7 +8653,11 @@ impl Daemon {
     fn evaluate(&mut self) -> Input {
         let (discovered, edges) = self.discover();
         let found = checks::gateway_findings(&self.cfg, &self.identification, &self.system, &discovered);
-        let found = sip_findings(&found, &events::rfc3339(std::time::SystemTime::now()));
+        // The time is written only when a finding needs it.
+        let found = match found.items.is_empty() {
+            true => Vec::new(),
+            false => found.status_findings(&events::now_rfc3339()),
+        };
         self.status_dirty |= replace_findings(&mut self.gateway_findings, found);
         let mut input = Input::default();
         // The assignments the applied table holds: a path whose uplink
@@ -8699,12 +8686,14 @@ impl Daemon {
                 // FR-DISC-7: installation is retried at each discovery change.
                 self.route_failed.remove(&key);
             }
-            let mut d = raw.clone();
+            // The readiness the overrides below set; the discovery's own
+            // stays in `raw`.
+            let mut readiness = raw.ready;
             if let Some((e, _)) = self.route_failed.get(&key)
-                && d.ready.is_ok()
+                && readiness.is_ok()
             {
                 debug!("path {key:?} not ready: route installation failed ({e})");
-                d.ready = Err(Reason::RouteInstallFailed);
+                readiness = Err(Reason::RouteInstallFailed);
             }
             let interface = self.identification.uplink(key.uplink).map(str::to_owned);
             if self.identity_pending.contains(&key) {
@@ -8725,14 +8714,14 @@ impl Daemon {
                         });
                 if named && !hooked {
                     self.identity_pending.remove(&key);
-                } else if d.ready.is_ok() {
+                } else if readiness.is_ok() {
                     match named {
                         true => debug!(
                             "path {key:?} not ready: the offload objects still hook the device that had its name"
                         ),
                         false => debug!("path {key:?} not ready: its device waits for the table that names it"),
                     }
-                    d.ready = Err(Reason::RouteInstallFailed);
+                    readiness = Err(Reason::RouteInstallFailed);
                 }
             }
             // The interface's settings are part of the path's installation:
@@ -8740,13 +8729,13 @@ impl Daemon {
             // while they fail.
             if let Some(i) = &interface
                 && self.sysctls_unapplied(&SysctlScope::Interface(i.clone()), Some(key.family))
-                && d.ready.is_ok()
+                && readiness.is_ok()
             {
                 debug!(
                     "path {key:?} not ready: sysctls of {i} pending ({})",
                     self.sysctls_failed.get(i).map_or("not applied yet", String::as_str)
                 );
-                d.ready = Err(Reason::RouteInstallFailed);
+                readiness = Err(Reason::RouteInstallFailed);
             }
             // A path a reload adds while unavailable may carry labelled
             // flows (its uplink's id retained from before, whatever recovery
@@ -8822,7 +8811,7 @@ impl Daemon {
                 self.pending_events.push(retention_event(&u.name, key.family, e));
                 self.status_dirty = true;
             }
-            let reason = d.ready.as_ref().err().copied().unwrap_or(Reason::Startup);
+            let reason = readiness.as_ref().err().copied().unwrap_or(Reason::Startup);
             // FR-HEALTH-3's roaming hold (started by the continuity check
             // at the loss): decided before the readiness change; a failure
             // that is only an unconfirmed expiry waits for its re-read.
@@ -8830,7 +8819,7 @@ impl Daemon {
             let decision = p
                 .hold
                 .as_ref()
-                .map(|h| match h.decide(&raw, d.ready.as_ref().ok(), boottime_ms) {
+                .map(|h| match h.decide(&raw, readiness.as_ref().ok(), boottime_ms) {
                     crate::hold::Decision::Ended if !h.expired(boottime_ms) && unconfirmed => {
                         crate::hold::Decision::Held
                     }
@@ -8847,10 +8836,10 @@ impl Daemon {
                 Some(crate::hold::Decision::Ended) => {
                     info!(uplink = key.uplink.get(), family = %key.family, "roaming hold ended");
                     p.hold = None;
-                    p.machine.set_ready(d.ready.is_ok(), reason)
+                    p.machine.set_ready(readiness.is_ok(), reason)
                 }
                 // Held: the path is not ready, and stays so.
-                Some(crate::hold::Decision::Held) | None => p.machine.set_ready(d.ready.is_ok(), reason),
+                Some(crate::hold::Decision::Held) | None => p.machine.set_ready(readiness.is_ok(), reason),
             };
             let _ = p.note_cause();
             // FR-DISC-5: the link state, reported with the health
@@ -8866,12 +8855,13 @@ impl Daemon {
                 .then(|| self.route_failed.get(&key).map(|(_, f)| f.clone()))
                 .flatten();
             let old_link = p.link.replace(link.clone());
+            let local_addresses = raw.local_addresses.clone();
             p.discovered = Some(raw);
             input.paths.insert(
                 key,
                 PathInput {
-                    ready: d.ready.as_ref().ok().copied(),
-                    local_addresses: d.local_addresses.clone(),
+                    ready: readiness.ok(),
+                    local_addresses,
                     healthy: p.machine.is_up(),
                     drained: self.drained.contains(&key.uplink),
                 },
@@ -9002,7 +8992,7 @@ impl Daemon {
         found.extend(self.vpn.detections().cloned());
         found.extend(self.offload_routing());
         found.extend(self.discovery_detections());
-        if refresh(&mut self.route_findings, &found).is_some() {
+        if refresh(&mut self.route_findings, &found) {
             self.status_dirty = true;
         }
     }
@@ -9110,7 +9100,7 @@ impl Daemon {
             // No stale evidence for when the reads resume.
             self.marked.clear();
             self.udp_unreadable = false;
-            if refresh(&mut self.socket_findings, &[]).is_some() {
+            if refresh(&mut self.socket_findings, &[]) {
                 self.status_dirty = true;
             }
             return;
@@ -9218,7 +9208,7 @@ impl Daemon {
                 self.marked = crate::sockets::marked(self.cfg.routing.fwmark_mask.mask(), &r.sockets, &r.owners);
                 self.udp_unreadable = r.udp_unreadable;
                 let found = crate::sockets::detections(&self.cfg, &self.nft_inputs.transports, &r.sockets, &r.owners);
-                if refresh(&mut self.socket_findings, &found).is_some() {
+                if refresh(&mut self.socket_findings, &found) {
                     self.status_dirty = true;
                 }
             }
@@ -9824,11 +9814,9 @@ impl Daemon {
     /// The wanted settings of every scope, and whether they are managed.
     fn wanted_sysctls(&self) -> BTreeMap<SysctlScope, SysctlJob> {
         let manage = self.cfg.routing.manage_sysctls;
-        let mut m: BTreeMap<SysctlScope, SysctlJob> = self
-            .sysctl_scopes()
-            .into_iter()
-            .map(|s| (s, (Vec::new(), manage)))
-            .collect();
+        // The global scope even without a setting; each interface's with
+        // its first one.
+        let mut m: BTreeMap<SysctlScope, SysctlJob> = BTreeMap::from([(SysctlScope::Global, (Vec::new(), manage))]);
         for s in sysctl::desired(&self.cfg, &self.identification) {
             m.entry(sysctl_scope(&s))
                 .or_insert_with(|| (Vec::new(), manage))
@@ -11162,7 +11150,7 @@ impl Daemon {
         if rt.state.reasons().contains_key(&reason) == present {
             return;
         }
-        let since = events::rfc3339(std::time::SystemTime::now());
+        let since = events::now_rfc3339();
         rt.state.set(reason, present, &since);
         self.dirty = true;
     }
@@ -11983,7 +11971,7 @@ impl Daemon {
         if self.reload.is_some() {
             return;
         }
-        let since = events::rfc3339(std::time::SystemTime::now());
+        let since = events::now_rfc3339();
         let changed = if c.state.digest() == Some(self.cfg.digest.as_str()) {
             self.file_differs_since = None;
             false
@@ -11994,7 +11982,7 @@ impl Daemon {
         let mut findings = file_findings(&path, &self.cfg.digest, &c, changed, &since);
         // FR-CFG-13, on the system as observed.
         let unmanaged = checks::unmanaged_family(&self.cfg.config, &self.system, &c.forwarding);
-        findings.extend(unmanaged.items.iter().filter_map(|d| d.status_finding(&since)));
+        findings.extend(unmanaged.status_findings(&since));
         self.refresh_kill_switch();
         let findings = keep_since(&self.file_findings, findings);
         if findings != self.file_findings {
@@ -12526,7 +12514,7 @@ impl Daemon {
             error!("reload rejected: {} {e}", e.code.as_str());
         }
         self.last_reload = Some(status::LastReload {
-            at: events::rfc3339(std::time::SystemTime::now()),
+            at: events::now_rfc3339(),
             result: ReloadResult::Rejected,
             digest: digest.clone(),
         });
@@ -12927,7 +12915,7 @@ impl Daemon {
         info!("the reloaded configuration is committed; PolyWAN applies it");
         // `partial` once the application completes with a failed step (E1).
         self.last_reload = Some(status::LastReload {
-            at: events::rfc3339(std::time::SystemTime::now()),
+            at: events::now_rfc3339(),
             result: ReloadResult::Applied,
             digest: Some(self.cfg.digest.clone()),
         });

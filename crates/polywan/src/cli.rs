@@ -578,11 +578,16 @@ fn next_cursor(after: Option<u64>, reset: bool, last: Option<u64>, latest: u64) 
 /// listening, gone, or closed during the exchange) rather than because
 /// access was denied or the daemon refused it.
 fn unavailable(e: &client::Error) -> bool {
-    use std::io::ErrorKind;
     match e {
-        client::Error::Connect(e) => matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused),
+        client::Error::Connect(e) => no_daemon(e),
         client::Error::Exchange(_) => true,
     }
+}
+
+/// Whether connecting failed because nothing listens on the socket.
+fn no_daemon(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
 }
 
 /// `drain` and `undrain` (FR-API-3): complete only once applied.
@@ -866,12 +871,7 @@ pub async fn forget(
     let answer = match call(socket, Method::POST, "/v1/forget", Some(body), api::DEADLINE, json).await {
         Ok(r) if r.status != StatusCode::OK => return Err(r.refused(&what)),
         Ok(r) => r.value,
-        Err(client::Error::Connect(e))
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-            ) =>
-        {
+        Err(client::Error::Connect(e)) if no_daemon(&e) => {
             let answer = forget_offline(config, kind, name, lock).await?;
             if json {
                 answer.print();

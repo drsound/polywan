@@ -99,7 +99,7 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
                 launch: crate::status::text(&n.launch),
                 scope: crate::status::text(&n.scope),
                 pid: n.pid,
-                reason: failure_of(&n.reason).0,
+                reason: failure_of(&n.reason),
             })
             .collect(),
         launches_not_followable: s
@@ -127,13 +127,12 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
     }
 }
 
-/// A not-followed reason as `group_attachment_failed`'s reasons, with its
-/// detail.
-fn failure_of(r: &NotFollowedReason) -> (AttachmentFailure, String) {
+/// A not-followed reason as `group_attachment_failed`'s reasons.
+fn failure_of(r: &NotFollowedReason) -> AttachmentFailure {
     match r {
-        NotFollowedReason::Conflict { .. } => (AttachmentFailure::GroupConflict, r.to_string()),
-        NotFollowedReason::Capacity(d) => (AttachmentFailure::Capacity, d.clone()),
-        NotFollowedReason::Failed(d) => (AttachmentFailure::KernelError, d.clone()),
+        NotFollowedReason::Conflict { .. } => AttachmentFailure::GroupConflict,
+        NotFollowedReason::Capacity(_) => AttachmentFailure::Capacity,
+        NotFollowedReason::Failed(_) => AttachmentFailure::KernelError,
     }
 }
 

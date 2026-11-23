@@ -38,8 +38,8 @@ const MSG_DONTWAIT: i32 = 0x40;
 /// The netlink header and `struct nfgenmsg`.
 const HEADER: usize = 16;
 const NFGENMSG: usize = 4;
-/// Transactions whose generation message has not arrived yet, at most: an
-/// older one is dropped (its generation message was lost with an overrun).
+/// Transactions whose generation message has not arrived yet, at most: the
+/// oldest is dropped (its generation message was lost with an overrun).
 const OPEN: usize = 64;
 
 /// `NFPROTO_INET`, the family of PolyWAN's table.
@@ -127,12 +127,11 @@ fn messages(datagram: &[u8], own: u32) -> Vec<Message> {
             continue;
         }
         if let Some((_, v)) = attrs.find(|(k, _)| *k == 1) {
-            let name = String::from_utf8_lossy(v.split(|b| *b == 0).next().unwrap_or(&[])).into_owned();
             out.push(Message::Object {
                 port,
                 table: Table {
                     family: message[HEADER],
-                    name,
+                    name: string(v),
                 },
             });
         }
@@ -154,7 +153,11 @@ pub(crate) fn fuzz_datagram(datagram: &[u8]) {
 /// Groups messages into transactions by port id (see the module).
 #[derive(Debug, Default)]
 struct Transactions {
-    open: BTreeMap<u32, Vec<Table>>,
+    /// The open transactions by port id, each with its opening number (the
+    /// order of its first object message) and its tables.
+    open: BTreeMap<u32, (u64, Vec<Table>)>,
+    /// The opening number of the next transaction.
+    opened: u64,
     /// The socket's port, and the answers to its requests received.
     own: u32,
     answers: Vec<u32>,
@@ -173,16 +176,23 @@ impl Transactions {
                     }
                 }
                 Message::Object { port, table } => {
-                    if !self.open.contains_key(&port) && self.open.len() >= OPEN {
-                        self.open.pop_first();
+                    // Full: the oldest open transaction is dropped, not the
+                    // lowest port id, which may be one still running.
+                    if !self.open.contains_key(&port)
+                        && self.open.len() >= OPEN
+                        && let Some(oldest) = self.open.iter().min_by_key(|(_, (n, _))| *n).map(|(p, _)| *p)
+                    {
+                        self.open.remove(&oldest);
                     }
-                    let tables = self.open.entry(port).or_default();
+                    let n = self.opened;
+                    self.opened += 1;
+                    let (_, tables) = self.open.entry(port).or_insert_with(|| (n, Vec::new()));
                     if !tables.contains(&table) {
                         tables.push(table);
                     }
                 }
                 Message::Generation { port, pid } => {
-                    if let Some(tables) = self.open.remove(&port) {
+                    if let Some((_, tables)) = self.open.remove(&port) {
                         out.push(Event::Transaction { port, pid, tables });
                     }
                 }
@@ -235,14 +245,8 @@ impl Subscription {
     /// answer the full socket drops shows as an overrun.
     pub fn mark(&mut self) -> io::Result<()> {
         self.seq = self.seq.wrapping_add(1);
-        let mut m = Vec::with_capacity(HEADER + NFGENMSG);
-        m.extend_from_slice(&((HEADER + NFGENMSG) as u32).to_ne_bytes());
-        m.extend_from_slice(&((SUBSYSTEM << 8) | GET_GENERATION).to_ne_bytes());
-        m.extend_from_slice(&REQUEST.to_ne_bytes());
-        m.extend_from_slice(&self.seq.to_ne_bytes());
-        m.extend_from_slice(&0u32.to_ne_bytes());
         // AF_UNSPEC, NFNETLINK_V0, resource id 0.
-        m.extend_from_slice(&[0; NFGENMSG]);
+        let m = super::conntrack::nfnetlink_message(SUBSYSTEM, GET_GENERATION, REQUEST, self.seq, 0, &[]);
         self.socket.socket_ref().send(&m, 0)?;
         self.transactions.answers.clear();
         self.marker = Some(self.seq);
@@ -812,6 +816,27 @@ mod tests {
             ]
         );
         assert!(t.open.is_empty());
+    }
+
+    #[test]
+    fn a_full_set_of_open_transactions_drops_the_oldest() {
+        let mut t = Transactions::default();
+        // Opened from the highest port id down: the lowest is the newest.
+        let ports: Vec<u32> = (0..).map(|i| 1000 - i).take(OPEN).collect();
+        let opened: Vec<u8> = ports.iter().flat_map(|&p| object(6, INET, p, "polywan")).collect();
+        assert!(t.feed(&opened).is_empty());
+        assert!(t.feed(&object(6, INET, 2000, "polywan")).is_empty());
+        assert_eq!(t.open.len(), OPEN);
+        let newest = ports[OPEN - 1];
+        assert_eq!(
+            t.feed(&generation(newest, 9)),
+            [Event::Transaction {
+                port: newest,
+                pid: 9,
+                tables: vec![table(INET, "polywan")]
+            }]
+        );
+        assert!(t.feed(&generation(1000, 9)).is_empty(), "the oldest was dropped");
     }
 
     #[test]

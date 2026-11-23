@@ -147,7 +147,8 @@ pub async fn check(cfg: &Resolved, invocation: Invocation) -> Checked {
     let terminal_slices = terminal_slices(&groups);
     let unguarded_terminals = unguarded_terminals(&groups);
     let mask = cfg.routing.fwmark_mask;
-    let bus_missing = groups.iter().any(|g| g.unit().is_some()) && !manager::bus_present();
+    let has_units = groups.iter().any(|g| g.unit().is_some());
+    let bus_missing = has_units && !manager::bus_present();
     let keys: Vec<crate::model::GroupKey> = groups.iter().map(|g| g.key.clone()).collect();
     // The child's test and the online checks are independent: run together.
     let test = async {
@@ -159,7 +160,6 @@ pub async fn check(cfg: &Resolved, invocation: Invocation) -> Checked {
             None
         }
     };
-    let has_units = groups.iter().any(|g| g.unit().is_some());
     let online = async {
         if bus_missing {
             (super::online::judge(&keys, &super::online::View::default()).items, None)

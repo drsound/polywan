@@ -1327,9 +1327,8 @@ async fn persist_lane(
             },
         };
         let dir2 = dir.clone();
-        // A copy: a job that panics leaves the lane's manifest as it was.
-        let m = manifest.clone();
-        let run = tokio::task::spawn_blocking(move || persist(job, &dir2, m)).await;
+        // Lent to the job and taken back: a job that panics ends the lane.
+        let run = tokio::task::spawn_blocking(move || persist(job, &dir2, manifest)).await;
         let report = match run {
             Ok((report, m)) => {
                 manifest = m;
@@ -1591,7 +1590,7 @@ pub fn forget(
 ) -> Result<ForgetAnswer, (ErrorCode, String)> {
     let internal = |e: String| (ErrorCode::Internal, e);
     let mut changed = manifest.clone();
-    let now = crate::events::rfc3339(std::time::SystemTime::now());
+    let now = crate::events::now_rfc3339();
     let outcome = changed.forget(kind, name, config, &now)?;
     let answer = |result, number: u8, reason: Option<String>| ForgetAnswer {
         result,

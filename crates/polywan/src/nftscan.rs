@@ -12,25 +12,13 @@ use serde_json::Value;
 
 use crate::model::Family;
 use crate::nft::TABLE;
+use crate::nftctl::{address, objects, place};
 
 /// A rule of another table: where it is and its expressions.
 struct Foreign<'a> {
     /// `FAMILY TABLE CHAIN`.
     place: String,
     expr: &'a [Value],
-}
-
-fn objects(listing: &Value) -> impl Iterator<Item = &Value> {
-    listing.get("nftables").and_then(Value::as_array).into_iter().flatten()
-}
-
-fn place(o: &Value, chain: &str) -> String {
-    format!(
-        "{} {} {}",
-        o.get("family").and_then(Value::as_str).unwrap_or("?"),
-        o.get("table").and_then(Value::as_str).unwrap_or("?"),
-        o.get(chain).and_then(Value::as_str).unwrap_or("?")
-    )
 }
 
 fn foreign(ruleset: &Value) -> Vec<Foreign<'_>> {
@@ -412,28 +400,15 @@ pub(crate) fn matches_name(listed: &str, name: &str) -> bool {
 type Interval = (bool, u128, u128);
 
 fn interval_of(n: &IpNet) -> Interval {
-    match n {
-        IpNet::V4(n) => (
-            true,
-            u128::from(u32::from(n.network())),
-            u128::from(u32::from(n.broadcast())),
-        ),
-        IpNet::V6(n) => (false, u128::from(n.network()), u128::from(n.broadcast())),
-    }
-}
-
-fn address(v: &Value) -> Option<(bool, u128)> {
-    Some(match v.as_str()?.parse::<IpAddr>().ok()? {
-        IpAddr::V4(a) => (true, u128::from(u32::from(a))),
-        IpAddr::V6(a) => (false, u128::from(a)),
-    })
+    let (first, last) = crate::nftctl::interval(n);
+    (matches!(n, IpNet::V4(_)), first, last)
 }
 
 /// The source intervals a rule's `ip saddr`/`ip6 saddr` matches restrict it
 /// to, `None` when it has no such positive match.
 fn sources(expr: &[Value]) -> Option<Vec<Interval>> {
     fn intervals(v: &Value) -> Vec<Interval> {
-        if let Some((f, a)) = address(v) {
+        if let Some((a, f)) = address(v) {
             return vec![(f, a, a)];
         }
         if let Some(p) = v.get("prefix") {
@@ -446,7 +421,7 @@ fn sources(expr: &[Value]) -> Option<Vec<Interval>> {
         }
         if let Some([a, b]) = v.get("range").and_then(Value::as_array).map(Vec::as_slice) {
             return match (address(a), address(b)) {
-                (Some((f, a)), Some((g, b))) if f == g => vec![(f, a, b)],
+                (Some((a, f)), Some((b, g))) if f == g => vec![(f, a, b)],
                 _ => Vec::new(),
             };
         }

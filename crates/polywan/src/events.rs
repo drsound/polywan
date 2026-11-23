@@ -236,7 +236,7 @@ impl Bus {
         let event = Arc::new(Event {
             seq: self.seq,
             instance: self.instance.clone(),
-            time: rfc3339(SystemTime::now()),
+            time: now_rfc3339(),
             body: new.body,
             object: new.object,
             message: Bounded::new(new.message),
@@ -478,6 +478,20 @@ pub fn finding_changes(before: &Substances, after: &Substances) -> Vec<FindingCh
         .collect()
 }
 
+/// The [`Substances`] of `findings`: each by code and object, with its
+/// severity and substance.
+pub fn substances<'a>(findings: impl IntoIterator<Item = &'a crate::doc::Finding>) -> Substances {
+    findings
+        .into_iter()
+        .map(|f| {
+            (
+                (f.code(), f.object().clone()),
+                (f.severity(), f.substance().into_owned()),
+            )
+        })
+        .collect()
+}
+
 /// RFC 3339 in UTC with milliseconds (`2026-10-05T01:02:03.456Z`).
 pub fn rfc3339(t: SystemTime) -> String {
     let d = t.duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -491,6 +505,11 @@ pub fn rfc3339(t: SystemTime) -> String {
         rem % 60,
         d.subsec_millis()
     )
+}
+
+/// The current time as [`rfc3339`] writes it.
+pub fn now_rfc3339() -> String {
+    rfc3339(SystemTime::now())
 }
 
 /// The time [`rfc3339`] wrote; `None` for any other form.

@@ -72,9 +72,6 @@ pub(super) fn place_uid(path: &str) -> Option<u32> {
 /// (below `app.slice` or `app-graphical.slice` of its manager, through
 /// slices).
 pub(super) fn app_shape(path: &str, id: &str) -> bool {
-    let Some(uid) = place_uid(path) else {
-        return false;
-    };
     let Some(c) = cgroup::components(path) else {
         return false;
     };
@@ -82,7 +79,7 @@ pub(super) fn app_shape(path: &str, id: &str) -> bool {
     for (i, name) in c.iter().enumerate() {
         match place.child(name) {
             tree::Child::Node(p) => place = p,
-            tree::Child::Unit(u) if u == uid && i + 1 == c.len() => {
+            tree::Child::Unit(_) if i + 1 == c.len() => {
                 return matches!(super::super::apps::parse(name), super::super::apps::Parsed::App(a) if a.id == id);
             }
             _ => return false,

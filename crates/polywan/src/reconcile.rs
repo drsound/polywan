@@ -689,10 +689,17 @@ pub fn kill_switch_kinds(layout: Layout) -> BTreeSet<RuleKind> {
 /// non-zero selector: a stray rule at an escape's priority never puts an
 /// element into the kill switch's transport sets (PKC-15).
 pub fn escaped_transports(system: &System, layout: Layout, protocol: u8) -> BTreeSet<(u32, u32)> {
-    observed_rules(system, layout, protocol)
-        .into_iter()
-        .filter(|o| layout.kind(o.priority).is_some_and(follows_element) && has_role(layout, o))
-        .filter_map(|o| element_transport(layout, layout.kind(o.priority)?, &o.shape.as_ref()?.0))
+    system
+        .rules
+        .iter()
+        .filter(|o| is_own_rule(o, layout, protocol))
+        .filter_map(|o| {
+            let kind = layout.kind(o.priority).filter(|&k| follows_element(k))?;
+            if !has_role(layout, o) {
+                return None;
+            }
+            element_transport(layout, kind, &o.shape.as_ref()?.0)
+        })
         .filter(|&(v, m)| v != 0 && m != 0)
         .collect()
 }

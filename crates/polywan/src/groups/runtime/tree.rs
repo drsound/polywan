@@ -326,12 +326,10 @@ fn structural(place: Place) -> bool {
 /// Whether the directory at `path` and its whole subtree sort before the
 /// cursor (a resumed walk skips them).
 fn before(path: &str, cursor: &[String]) -> bool {
-    let c: Vec<String> = cgroup::components(path)
-        .unwrap_or_default()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    c.as_slice() < cursor && !cursor.starts_with(&c)
+    let c = cgroup::components(path).unwrap_or_default();
+    // The cursor's directory or one above it: not wholly before it.
+    let holds_cursor = c.len() <= cursor.len() && c.iter().zip(cursor).all(|(a, b)| *a == b.as_str());
+    c.iter().copied().lt(cursor.iter().map(String::as_str)) && !holds_cursor
 }
 
 /// What a walk visits, in the order of the paths: a directory of the tree,

@@ -294,9 +294,10 @@ impl<K: Kernel> Task<K> {
                     .groups
                     .iter()
                     .filter(|o| o.number != number && self.setup.usable(o))
-                    .find_map(|o| match self.resolution(o) {
-                        Some(Ok(Some(p))) if cgroup::nested(&p, path) => Some((o.key.clone(), p)),
-                        _ => None,
+                    .find_map(|o| {
+                        self.resolved(o)
+                            .filter(|p| cgroup::nested(p, path))
+                            .map(|p| (o.key.clone(), p))
                     })
             })
     }

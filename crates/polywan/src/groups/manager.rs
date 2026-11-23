@@ -158,35 +158,29 @@ impl Manager {
     /// Resolves `name` afresh (a handshake's request, F2); fails at once
     /// when not connected.
     pub async fn resolve(&self, name: String) -> Result<Unit, String> {
-        let (tx, rx) = oneshot::channel();
         let asked = tokio::time::Instant::now();
-        self.tx
-            .send(Command::Resolve(name, asked, tx))
-            .await
-            .map_err(|_| "the system manager connection ended".to_owned())?;
-        rx.await.map_err(|_| "the system manager connection ended".to_owned())?
+        self.ask(|tx| Command::Resolve(name, asked, tx)).await
     }
 
     /// The effective handshakes of those of `names` the manager knows, each
     /// read afresh; fails at once when not connected.
     pub async fn handshakes(&self, names: Vec<String>) -> Result<BTreeMap<String, Handshake>, String> {
-        let (tx, rx) = oneshot::channel();
-        self.tx
-            .send(Command::Handshakes(names, tx))
-            .await
-            .map_err(|_| "the system manager connection ended".to_owned())?;
-        rx.await.map_err(|_| "the system manager connection ended".to_owned())?
+        self.ask(|tx| Command::Handshakes(names, tx)).await
     }
 
     /// `Manager.Reload()` (FR-GRP-2), answered once the manager re-read its
     /// units.
     pub async fn reload(&self) -> Result<(), String> {
+        self.ask(Command::Reload).await
+    }
+
+    /// Sends the command `command` builds around its reply channel and
+    /// waits for the answer.
+    async fn ask<T>(&self, command: impl FnOnce(oneshot::Sender<Result<T, String>>) -> Command) -> Result<T, String> {
+        const ENDED: &str = "the system manager connection ended";
         let (tx, rx) = oneshot::channel();
-        self.tx
-            .send(Command::Reload(tx))
-            .await
-            .map_err(|_| "the system manager connection ended".to_owned())?;
-        rx.await.map_err(|_| "the system manager connection ended".to_owned())?
+        self.tx.send(command(tx)).await.map_err(|_| ENDED.to_owned())?;
+        rx.await.map_err(|_| ENDED.to_owned())?
     }
 }
 
@@ -203,13 +197,7 @@ pub(super) async fn proxy<'a>(
     path: &'a str,
     interface: &'a str,
 ) -> zbus::Result<zbus::Proxy<'a>> {
-    zbus::proxy::Builder::new(c)
-        .destination(SYSTEMD)
-        .path(path)
-        .interface(interface)
-        .cache_properties(zbus::proxy::CacheProperties::No)
-        .build()
-        .await
+    crate::managers::proxy_of(c, SYSTEMD, path, interface).await
 }
 
 /// The interface that carries a unit's `ControlGroup`, by its type.
@@ -612,22 +600,21 @@ enum Dirt {
 
 fn dirt(m: &zbus::Message) -> Dirt {
     let header = m.header();
-    let member = header.member().map(|m| m.as_str().to_owned()).unwrap_or_default();
     let body = m.body();
-    match member.as_str() {
-        "JobRemoved" => match body.deserialize::<(u32, zbus::ObjectPath<'_>, String, String)>() {
+    match header.member().map(|m| m.as_str()) {
+        Some("JobRemoved") => match body.deserialize::<(u32, zbus::ObjectPath<'_>, String, String)>() {
             Ok((_, _, unit, _)) => Dirt::Unit(unit),
             Err(_) => Dirt::All,
         },
-        "UnitNew" | "UnitRemoved" => match body.deserialize::<(String, zbus::ObjectPath<'_>)>() {
+        Some("UnitNew" | "UnitRemoved") => match body.deserialize::<(String, zbus::ObjectPath<'_>)>() {
             Ok((unit, _)) => Dirt::Unit(unit),
             Err(_) => Dirt::All,
         },
-        "Reloading" => match body.deserialize::<bool>() {
+        Some("Reloading") => match body.deserialize::<bool>() {
             Ok(true) => Dirt::Nothing,
             _ => Dirt::All,
         },
-        "PropertiesChanged" => match header.path() {
+        Some("PropertiesChanged") => match header.path() {
             Some(p) => Dirt::Object(p.as_str().to_owned()),
             None => Dirt::Nothing,
         },
@@ -746,17 +733,18 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Un
     }
     // Commands while not connected: watched names kept, resolutions and
     // reloads refused at once.
+    const UNREACHABLE: &str = "the system manager is not reachable";
     let disconnected = |c: Command, watched: &mut Watched| match c {
         Command::Watch(n) => watched.names = n,
         Command::Resync => {}
         Command::Resolve(_, _, tx) => {
-            let _ = tx.send(Err("the system manager is not reachable".into()));
+            let _ = tx.send(Err(UNREACHABLE.into()));
         }
         Command::Reload(tx) => {
-            let _ = tx.send(Err("the system manager is not reachable".into()));
+            let _ = tx.send(Err(UNREACHABLE.into()));
         }
         Command::Handshakes(_, tx) => {
-            let _ = tx.send(Err("the system manager is not reachable".into()));
+            let _ = tx.send(Err(UNREACHABLE.into()));
         }
     };
     loop {
@@ -950,20 +938,15 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Un
                         let _ = tx.send(error.map_or(Ok(read), Err));
                     }
                     Some(Command::Reload(tx)) => {
-                        let r = match proxy(&c, MANAGER_PATH, MANAGER).await {
-                            Ok(m) => {
-                                // The reply comes once the units were
-                                // re-read. FR-GRP-1: every call within 10 s; a reload
-                                // still running after it ends by itself and
-                                // its `Reloading(false)` reads the handshakes
-                                // again.
-                                match tokio::time::timeout(DEADLINE, m.call::<_, _, ()>("Reload", &())).await {
-                                    Ok(r) => r.map_err(|e| format!("Manager.Reload(): {e}")),
-                                    Err(_) => Err(format!("Manager.Reload(): no answer within {} s", DEADLINE.as_secs())),
-                                }
-                            }
-                            Err(e) => Err(format!("the system manager: {e}")),
-                        };
+                        let r: Result<(), String> = async {
+                            let m = within("the system manager", proxy(&c, MANAGER_PATH, MANAGER)).await?;
+                            // The reply comes once the units were re-read.
+                            // FR-GRP-1: every call within 10 s; a reload still
+                            // running after it ends by itself and its
+                            // `Reloading(false)` reads the handshakes again.
+                            within("Manager.Reload()", m.call::<_, _, ()>("Reload", &())).await
+                        }
+                        .await;
                         let _ = tx.send(r);
                     }
                     None => return,

@@ -22,11 +22,7 @@ pub const WINDOW_MS: u64 = 60_000;
 
 /// The named counters' packets from `nft -j list counters`, by name.
 pub fn packets(listing: &Value) -> BTreeMap<String, u64> {
-    listing
-        .get("nftables")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    crate::nftctl::objects(listing)
         .filter_map(|o| o.get("counter"))
         .filter_map(|c| Some((c.get("name")?.as_str()?.to_owned(), c.get("packets")?.as_u64()?)))
         .collect()

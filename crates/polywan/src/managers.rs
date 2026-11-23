@@ -182,7 +182,9 @@ async fn proxy<'a>(c: &zbus::Connection, path: &'a str, interface: &'a str) -> z
     proxy_of(c, NM, path, interface).await
 }
 
-async fn proxy_of<'a>(
+/// A proxy for `destination`'s `interface` at `path`, with no property
+/// cache (every read asks afresh); also the systemd client's.
+pub(crate) async fn proxy_of<'a>(
     c: &zbus::Connection,
     destination: &'a str,
     path: &'a str,

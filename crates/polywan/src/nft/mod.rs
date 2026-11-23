@@ -170,11 +170,7 @@ impl Snapshot {
     /// empty runtime sets: what the system shows before any derivation.
     pub fn of(config: &Resolved, identification: &crate::identify::Identification) -> Snapshot {
         Snapshot {
-            uplinks: config
-                .uplinks
-                .iter()
-                .filter_map(|u| Some((u.id, identification.uplink(u.id)?.to_owned())))
-                .collect(),
+            uplinks: crate::plan::Input::current_interfaces(config, identification),
             downlinks: identification.downlinks().map(|(k, n)| (k, n.to_owned())).collect(),
             overlays: config.overlays.iter().map(|o| (o.id, o.interface.clone())).collect(),
             ..Snapshot::default()

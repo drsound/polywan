@@ -5285,25 +5285,39 @@ fn as82_a_listed_name_taken_over_moves_the_offload_objects() -> Result<()> {
         );
         std::thread::sleep(Duration::from_millis(250));
     }
-    let failing = f.log()[failing_since..].to_owned();
-    assert!(
-        failing.contains("injected nft failure"),
-        "the applications failed\n{failing}"
-    );
     // On a kernel that keeps a flowtable on the device it hooked, an
     // inspection meanwhile saw the veth under its new name and judged it
     // the kernel's doing (Codex PK12T-C7); later kernels list the name.
     // Read from the listing, not the version: 6.1 and 6.12 keep the
     // device, 6.18 and 7.x follow the name (measured; the release between
-    // is not established).
-    let keeps_devices = listed_flowtable(&t, false)?.contains("wnew");
-    if keeps_devices {
-        assert!(
-            failing.contains("the flowtable lists the devices it hooked under their current names"),
-            "an inspection judged the renamed-away veth\n{}\n{failing}",
-            offload_objects(&t)
-        );
+    // is not established). An inspection overlapping an application (here
+    // every failing retry) is repeated: under load on min the only one in
+    // the first 12 s was repeated (2026-11-23), so the judgement is awaited
+    // up to 30 s more, a's path still not ready meanwhile.
+    let judged = "the flowtable lists the devices it hooked under their current names";
+    if listed_flowtable(&t, false)?.contains("wnew") {
+        let until = Instant::now() + Duration::from_secs(30);
+        while !f.log()[failing_since..].contains(judged) {
+            assert!(
+                Instant::now() < until,
+                "an inspection judged the renamed-away veth\n{}\n{}",
+                offload_objects(&t),
+                &f.log()[failing_since..]
+            );
+            assert!(
+                !a4_ready(&f)?,
+                "a ready while the objects hook the renamed-away veth\n{}\n{}",
+                offload_objects(&t),
+                log_tail(&f)
+            );
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
+    let failing = f.log()[failing_since..].to_owned();
+    assert!(
+        failing.contains("injected nft failure"),
+        "the applications failed\n{failing}"
+    );
     assert!(
         !failing.contains("changed by a third party"),
         "the kernel's rename attributed to a third party\n{}\n{failing}",

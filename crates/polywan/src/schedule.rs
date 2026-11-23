@@ -183,6 +183,7 @@ impl Schedule {
         self.immediate = true;
     }
 
+    #[cfg(test)]
     pub fn immediate_pending(&self) -> bool {
         self.immediate
     }

@@ -55,7 +55,7 @@ pub fn place(path: &str) -> Option<Place<'_>> {
         // zero), the same in the slice and the manager.
         let uid = cgroup::uid_in(c[2], "user@", ".service");
         if let Some(uid) = uid
-            && c[1] == format!("user-{uid}.slice")
+            && cgroup::uid_in(c[1], "user-", ".slice") == Some(uid)
         {
             manager = Manager::User(uid);
             rest = &c[3..];
