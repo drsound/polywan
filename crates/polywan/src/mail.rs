@@ -1094,6 +1094,12 @@ async fn flush(mail: &mut Mail, notify: &Notify, running: Option<Running>, pendi
                 written_changed(&mut w).await;
             }
             let m = mail.message(&out, email);
+            // A test tells this attempt from an ordinary retry still
+            // running at the stop (AS-85).
+            tracing::debug!(
+                "the shutdown flush submits {}",
+                if backlog { "the backlog" } else { "a waiting message" }
+            );
             let (id, r) = submission(m, email.clone(), mail.times.deadline, permit).await;
             let failed = !matches!(r, Submitted::Accepted);
             mail.finished(&id, r, true);

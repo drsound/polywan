@@ -278,9 +278,13 @@ mod tests {
     #[tokio::test]
     async fn a_refused_answer_is_not_waited_for() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let dir = std::env::temp_dir().join(format!("polywan-tailscale-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        // A directory of its own, created atomically (Codex SF-3).
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("polywan-tailscale-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
         let socket = dir.join("sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         tokio::spawn(async move {

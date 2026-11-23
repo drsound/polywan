@@ -3865,7 +3865,12 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
     // and its immediate retry puts the table back (the load reproduction
     // on min, 2026-11-23: 1.2 s after its nft returned). Either way the
     // deletion is repaired.
-    let own_failed = "No such file or directory";
+    // An own nft transaction failing on the missing table: one log line
+    // with both (Codex SF-5).
+    let own_failed = |log: &str| {
+        log.lines()
+            .any(|l| l.contains("nft failed") && l.contains("No such file or directory"))
+    };
     t.wait_for(
         "the deletion read as another's, or repaired by a failed own transaction",
         Duration::from_secs(5),
@@ -3874,7 +3879,7 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
             let back = r
                 .output("nft", ["list", "table", "inet", "polywan"])
                 .is_ok_and(|o| o.status.success());
-            Ok(log.contains(other) || (back && log[since..].contains(own_failed)))
+            Ok(log.contains(other) || (back && own_failed(&log[since..])))
         },
     )
     .with_context(|| {

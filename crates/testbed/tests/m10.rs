@@ -1003,22 +1003,41 @@ fn as85_the_shutdown_flush_fails_and_the_state_survives_a_restart() -> Result<()
     use std::os::unix::fs::PermissionsExt;
     let t = build();
     let stub = Stub::new(&t, "sendmail")?;
-    let mut f = mail_polywan(&t, &stub, 1000, "", "")?;
+    // As mail_polywan, the daemon at debug: the flush's attempt is logged.
+    let to = ["admin@example.com", "noc@example.org"];
+    let mut f = t.prepare_polywan(&with(&notify_email(&stub.path, "coalesce = \"1s\"\n", &to, "")))?;
+    f.set_env("POLYWAN_TEST_MAIL_TIMES", "1000,2000");
+    f.set_env("POLYWAN_LOG", "debug");
+    f.start(&t)?;
+    mail_ready(&t, &f, &stub)?;
     stub.script(&[Mode::Exit(75); 40])?;
     succeeded(f.drain("a", true, false)?)?;
     // The first failure and the retry at 1 s: the next is 4 s away.
     f.wait_log(&t, "email submission failed", 2, Duration::from_secs(15))
         .with_context(|| evidence(&stub, &f))?;
     let before = stub.calls()?.len();
+    let since = f.log().len();
     let status = f.stop()?;
     assert!(status.success(), "{status:?}\n{}", evidence(&stub, &f));
     let calls = stub.calls()?;
     // FR-MAIL-3: a running ordinary submission finishes, then the backlog
     // is submitted once. Under load on min the stop came when the next
-    // retry was due (2026-11-23): that retry (here its snapshot already
-    // held the stop's change) ran first, then the flush's attempt.
+    // retry was due (2026-11-23): that retry ran first, then the flush's
+    // attempt. The log tells them apart (Codex SF-4): one flush attempt,
+    // and with two attempts the retry's failure logged before it.
     let during = &calls[before..];
-    let retried = during.len() == 2 && subject(&during[0]).starts_with("PolyWAN delayed notifications");
+    let log = f.log()[since..].to_owned();
+    let flush = "the shutdown flush submits";
+    assert_eq!(
+        log.matches(flush).count(),
+        1,
+        "one flush attempt\n{}",
+        evidence(&stub, &f)
+    );
+    let retried = during.len() == 2
+        && log
+            .find("email submission failed")
+            .is_some_and(|i| i < log.find(flush).unwrap_or(0));
     if retried {
         eprintln!("MEASURE a retry was running at the stop: two attempts");
     }
