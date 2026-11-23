@@ -3673,7 +3673,15 @@ fn as68_flows_in_place_and_dns_through_the_router() -> Result<()> {
     let mut f = t.prepare_polywan(&config(false))?;
     f.start(&t)?;
     f.wait_installed(&t)?;
-    let dns = t.start_dns(&[("svc.test", testbed::plan::server(fam, 5))])?;
+    // The names the queries below ask, each served (the server answers
+    // exact names only).
+    let svc = testbed::plan::server(fam, 5);
+    let dns = t.start_dns(&[
+        ("u1.svc.test", svc),
+        ("u2.svc.test", svc),
+        ("w1.svc.test", svc),
+        ("w2.svc.test", svc),
+    ])?;
     let upstream = testbed::plan::dns_server(fam);
     // Flows in clear before the kill switch.
     let tcp = t.start_flow(Node::Client, testbed::plan::server(fam, 1), Duration::from_millis(100))?;

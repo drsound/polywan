@@ -328,8 +328,9 @@ impl Topology {
     }
 
     /// A DNS server on the internet node ([`plan::dns_server`], both
-    /// families) answering `names` with their addresses, and the router's
-    /// `/etc/resolv.conf` pointing to it (FR-KS-10's scenarios).
+    /// families) answering `names` (exact names) with their addresses, and
+    /// the router's `/etc/resolv.conf` pointing to it (FR-KS-10's
+    /// scenarios).
     pub fn start_dns(&self, names: &[(&str, IpAddr)]) -> Result<DnsServer> {
         self.owned_router("the router's /etc/netns entries")?;
         let (v4, v6) = (plan::dns_server(Family::V4), plan::dns_server(Family::V6));

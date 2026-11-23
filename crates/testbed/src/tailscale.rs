@@ -242,10 +242,15 @@ impl Topology {
     /// approved; its tailnet IPv4 address.
     pub fn start_exit_node(&self, hs: &Headscale) -> Result<(Tailscaled, IpAddr)> {
         let exit = self.start_tailscaled(plan::Node::Inet, "tsexit0", 41642)?;
+        // The scenarios' fixture, not their subject: up to 60 s (its login
+        // by address took over 20 s under the load reproduction on min,
+        // 2026-11-23), the time printed.
+        let began = std::time::Instant::now();
         self.tailscale(
             &exit,
-            &up_args(&hs.address_url, hs, "exit", &["--advertise-exit-node"], 20),
+            &up_args(&hs.address_url, hs, "exit", &["--advertise-exit-node"], 60),
         )?;
+        eprintln!("MEASURE the exit node logged in after {:?}", began.elapsed());
         let nodes: serde_json::Value =
             serde_json::from_str(&self.headscale_cli(&hs.config, &["nodes", "list", "-o", "json"])?)?;
         let id = nodes

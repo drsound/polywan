@@ -3857,11 +3857,27 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
     ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::NftPathForks);
     // A third party's deletion is still another's, and repaired.
     let r = t.router();
+    let since = f.log().len();
     r.sh("nft delete table inet polywan")?;
-    // On a timeout: whether the table came back anyway (repaired after a
-    // full reconciliation rather than the deletion's notification) and
-    // the daemon's last lines (min, the gate of b8fac85).
-    f.wait_log(&t, other, 1, Duration::from_secs(5)).with_context(|| {
+    // A deletion that lands while PolyWAN's own transaction runs is counted
+    // as that transaction's (a forking script hides the committing process,
+    // night decision 12); the transaction then fails on the missing table
+    // and its immediate retry puts the table back (the load reproduction
+    // on min, 2026-11-23: 1.2 s after its nft returned). Either way the
+    // deletion is repaired.
+    let own_failed = "No such file or directory";
+    t.wait_for(
+        "the deletion read as another's, or repaired by a failed own transaction",
+        Duration::from_secs(5),
+        || {
+            let log = f.log();
+            let back = r
+                .output("nft", ["list", "table", "inet", "polywan"])
+                .is_ok_and(|o| o.status.success());
+            Ok(log.contains(other) || (back && log[since..].contains(own_failed)))
+        },
+    )
+    .with_context(|| {
         let back = r
             .output("nft", ["list", "table", "inet", "polywan"])
             .is_ok_and(|o| o.status.success());
@@ -3872,6 +3888,10 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
             tail.into_iter().rev().collect::<Vec<_>>().join("\n")
         )
     })?;
+    let read_as_other = f.log().contains(other);
+    if !read_as_other {
+        eprintln!("MEASURE the deletion landed during PolyWAN's own transaction, repaired by its retry");
+    }
     t.wait_for("the table back", Duration::from_secs(3), || {
         Ok(r.output("nft", ["list", "table", "inet", "polywan"])?.status.success())
     })
@@ -3879,7 +3899,7 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(
         f.log().matches(other).count(),
-        1,
+        usize::from(read_as_other),
         "the repair itself is PolyWAN's:\n{}",
         f.log()
     );

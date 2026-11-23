@@ -5,9 +5,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::{Body, Bytes};
+use hyper::body::{Body, Bytes, Incoming};
 use hyper::client::conn::http1::SendRequest;
-use hyper::{Method, Request, StatusCode};
+use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 
 /// Responses larger than this are refused (an events response holds at
@@ -100,17 +100,31 @@ pub(crate) async fn send<B>(
 where
     B: Body + 'static,
 {
-    let res = sender
+    let res = head(sender, req).await?;
+    let status = res.status();
+    Ok((status, body(res, limit).await?))
+}
+
+/// Sends `req` on a connection of [`connect`]: the response before its
+/// body, so that a caller can judge the status first (the Tailscale local
+/// API's reader, Codex SF-1).
+pub(crate) async fn head<B>(sender: &mut SendRequest<B>, req: Request<B>) -> Result<Response<Incoming>, Error>
+where
+    B: Body + 'static,
+{
+    sender
         .send_request(req)
         .await
-        .map_err(|e| Error::Exchange(format!("request: {e}")))?;
-    let status = res.status();
-    let body = Limited::new(res.into_body(), limit)
+        .map_err(|e| Error::Exchange(format!("request: {e}")))
+}
+
+/// A response's body, refused beyond `limit` bytes.
+pub(crate) async fn body(res: Response<Incoming>, limit: usize) -> Result<Bytes, Error> {
+    Ok(Limited::new(res.into_body(), limit)
         .collect()
         .await
         .map_err(|e| Error::Exchange(format!("response: {e}")))?
-        .to_bytes();
-    Ok((status, body))
+        .to_bytes())
 }
 
 #[cfg(test)]

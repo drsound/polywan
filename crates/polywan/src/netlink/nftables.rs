@@ -19,7 +19,7 @@ use netlink_sys::{AsyncSocket, AsyncSocketExt, TokioSocket, protocols::NETLINK_N
 
 use super::nfnl::{Error, ack_error, each_dump_part, each_part, nfnetlink_message, recv, socket};
 use super::raw::attribute;
-use super::{ENOBUFS, MSG_DONTWAIT, attributes};
+use super::{ENOBUFS, MSG_DONTWAIT, attributes, c_string};
 
 /// `NFNLGRP_NFTABLES`.
 const GROUP: u32 = 7;
@@ -128,7 +128,7 @@ fn messages(datagram: &[u8], own: u32) -> Vec<Message> {
                 port,
                 table: Table {
                     family: message[HEADER],
-                    name: string(v),
+                    name: c_string(v),
                 },
             });
         }
@@ -153,7 +153,7 @@ struct Transactions {
     /// The open transactions by port id, each with its opening number (the
     /// order of its first object message) and its tables.
     open: BTreeMap<u32, (u64, Vec<Table>)>,
-    /// The opening number of the next transaction.
+    /// The opening number of the last transaction opened.
     opened: u64,
     /// The socket's port, and the answers to its requests received.
     own: u32,
@@ -173,17 +173,21 @@ impl Transactions {
                     }
                 }
                 Message::Object { port, table } => {
-                    // Full: the oldest open transaction is dropped, not the
-                    // lowest port id, which may be one still running.
+                    // Full: the transaction opened first is dropped, not the
+                    // lowest port id, which may be one still running (a
+                    // port whose generation message was lost keeps its
+                    // first opening when it writes again).
                     if !self.open.contains_key(&port)
                         && self.open.len() >= OPEN
                         && let Some(oldest) = self.open.iter().min_by_key(|(_, (n, _))| *n).map(|(p, _)| *p)
                     {
                         self.open.remove(&oldest);
                     }
-                    let n = self.opened;
-                    self.opened += 1;
-                    let (_, tables) = self.open.entry(port).or_insert_with(|| (n, Vec::new()));
+                    let opened = &mut self.opened;
+                    let (_, tables) = self.open.entry(port).or_insert_with(|| {
+                        *opened += 1;
+                        (*opened, Vec::new())
+                    });
                     if !tables.contains(&table) {
                         tables.push(table);
                     }
@@ -531,17 +535,13 @@ pub fn table_xt(datagrams: &[Vec<u8>], generation: u32) -> Result<TableXt, Error
     }
 }
 
-fn string(v: &[u8]) -> String {
-    String::from_utf8_lossy(v.split(|b| *b == 0).next().unwrap_or(&[])).into_owned()
-}
-
 /// One rule message's (chain, handle) and `xt` expressions.
 fn rule_xt(payload: &[u8]) -> Result<((String, u64), Vec<Xt>), Error> {
     let (mut chain, mut handle, mut xts) = (None, None, Vec::new());
     for a in attributes(payload, NFGENMSG) {
         let (kind, v) = a.map_err(|_| Error::Malformed("rule"))?;
         match kind {
-            RULE_CHAIN => chain = Some(string(v)),
+            RULE_CHAIN => chain = Some(c_string(v)),
             RULE_HANDLE => {
                 handle = Some(u64::from_be_bytes(
                     <[u8; 8]>::try_from(v).map_err(|_| Error::Malformed("rule"))?,
@@ -554,7 +554,7 @@ fn rule_xt(payload: &[u8]) -> Result<((String, u64), Vec<Xt>), Error> {
                     for x in attributes(e, 0) {
                         let (kind, v) = x.map_err(|_| Error::Malformed("rule"))?;
                         match kind {
-                            EXPR_NAME => name = Some(string(v)),
+                            EXPR_NAME => name = Some(c_string(v)),
                             EXPR_DATA => data = Some(v),
                             _ => {}
                         }
@@ -568,7 +568,7 @@ fn rule_xt(payload: &[u8]) -> Result<((String, u64), Vec<Xt>), Error> {
                     for x in attributes(data.ok_or(Error::Malformed("xt expression"))?, 0) {
                         let (kind, v) = x.map_err(|_| Error::Malformed("xt expression"))?;
                         match kind {
-                            XT_NAME => name = Some(string(v)),
+                            XT_NAME => name = Some(c_string(v)),
                             XT_REVISION => {
                                 let b = <[u8; 4]>::try_from(v).map_err(|_| Error::Malformed("xt revision"))?;
                                 revision = Some(u32::from_be_bytes(b));

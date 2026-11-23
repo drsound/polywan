@@ -158,8 +158,9 @@ impl Manager {
     /// Resolves `name` afresh (a handshake's request, F2); fails at once
     /// when not connected.
     pub async fn resolve(&self, name: String) -> Result<Unit, String> {
-        let asked = tokio::time::Instant::now();
-        self.ask(|tx| Command::Resolve(name, asked, tx)).await
+        // The queue's time from the send on, as the logs report it.
+        self.ask(|tx| Command::Resolve(name, tokio::time::Instant::now(), tx))
+            .await
     }
 
     /// The effective handshakes of those of `names` the manager knows, each
@@ -939,7 +940,9 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Un
                     }
                     Some(Command::Reload(tx)) => {
                         let r: Result<(), String> = async {
-                            let m = within("the system manager", proxy(&c, MANAGER_PATH, MANAGER)).await?;
+                            let m = proxy(&c, MANAGER_PATH, MANAGER)
+                                .await
+                                .map_err(|e| format!("the system manager: {e}"))?;
                             // The reply comes once the units were re-read.
                             // FR-GRP-1: every call within 10 s; a reload still
                             // running after it ends by itself and its

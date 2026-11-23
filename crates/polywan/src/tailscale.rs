@@ -138,10 +138,12 @@ async fn get(socket: &Path, path: &str) -> Result<Value, String> {
         .header(hyper::header::HOST, "local-tailscaled.sock")
         .body(Empty::<Bytes>::new())
         .map_err(|e| e.to_string())?;
-    let (status, body) = client::send(&mut sender, req, BODY).await.map_err(text)?;
-    if !status.is_success() {
-        return Err(format!("status {}", status.as_u16()));
+    // The status before the body: a refusal is not waited for (Codex SF-1).
+    let res = client::head(&mut sender, req).await.map_err(text)?;
+    if !res.status().is_success() {
+        return Err(format!("status {}", res.status().as_u16()));
     }
+    let body = client::body(res, BODY).await.map_err(text)?;
     serde_json::from_slice(&body).map_err(|e| format!("JSON: {e}"))
 }
 
@@ -268,6 +270,45 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Codex SF-1: a refused preferences answer whose body never comes is
+    /// not waited for: the status read before it stands, without a control
+    /// server (collecting the body first spent the whole deadline and lost
+    /// the status).
+    #[tokio::test]
+    async fn a_refused_answer_is_not_waited_for() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = std::env::temp_dir().join(format!("polywan-tailscale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let (mut buf, mut n) = (vec![0u8; 4096], 0);
+                    while !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                        match s.read(&mut buf[n..]).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(r) => n += r,
+                        }
+                    }
+                    let answer = if String::from_utf8_lossy(&buf[..n]).contains("/status") {
+                        let body = r#"{"BackendState":"NeedsLogin"}"#;
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+                    } else {
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 100\r\n\r\n".to_owned()
+                    };
+                    let _ = s.write_all(answer.as_bytes()).await;
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                });
+            }
+        });
+        let state = read(&socket).await.expect("the status without the preferences");
+        assert_eq!(state.backend, "NeedsLogin");
+        assert!(state.control.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn status_and_prefs_read_their_fields_only() {

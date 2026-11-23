@@ -1013,13 +1013,21 @@ fn as85_the_shutdown_flush_fails_and_the_state_survives_a_restart() -> Result<()
     let status = f.stop()?;
     assert!(status.success(), "{status:?}\n{}", evidence(&stub, &f));
     let calls = stub.calls()?;
-    assert_eq!(
-        calls.len(),
-        before + 1,
-        "exactly one attempt during the stop\n{}",
+    // FR-MAIL-3: a running ordinary submission finishes, then the backlog
+    // is submitted once. Under load on min the stop came when the next
+    // retry was due (2026-11-23): that retry (here its snapshot already
+    // held the stop's change) ran first, then the flush's attempt.
+    let during = &calls[before..];
+    let retried = during.len() == 2 && subject(&during[0]).starts_with("PolyWAN delayed notifications");
+    if retried {
+        eprintln!("MEASURE a retry was running at the stop: two attempts");
+    }
+    assert!(
+        during.len() == 1 || retried,
+        "exactly one attempt during the stop, after a running retry\n{}",
         evidence(&stub, &f)
     );
-    let attempt = &calls[before];
+    let attempt = &calls[calls.len() - 1];
     assert!(
         subject(attempt).starts_with("PolyWAN delayed notifications")
             && body(attempt).contains(" daemon_stopping")
