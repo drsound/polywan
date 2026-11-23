@@ -4432,11 +4432,26 @@ fn as72_reply_only_udp_and_a_reused_tuple() -> Result<()> {
     let ruleset = "offload retirement completed: cause ruleset";
     let before = f.log().matches(ruleset).count();
     t.router().sh("nft add table inet m7retire")?;
-    f.wait_log(&t, ruleset, before + 1, Duration::from_secs(2))?;
+    retired_by_ruleset(&t, &f, before)?;
     let _replies = reply_only()?;
     reply.never_accelerated(&t, "the reused tuple after a retirement", 0, period)?;
     let _ = tracer.kill();
     let _ = tracer.wait();
+    Ok(())
+}
+
+/// Waits for the retirement a foreign ruleset change starts to complete
+/// (the `before`+1-th "cause ruleset" completion). Its two nft runs took
+/// over 2 s under the load reproduction on u2604 (2026-11-23,
+/// `as72_reply_only_udp_and_a_reused_tuple`); no bound of the SPEC is
+/// tested here, so the wait is 10 s, the delay printed, the log's tail
+/// given on a timeout.
+fn retired_by_ruleset(t: &Topology, f: &Polywan, before: usize) -> Result<()> {
+    let ruleset = "offload retirement completed: cause ruleset";
+    let took = f
+        .wait_log(t, ruleset, before + 1, Duration::from_secs(10))
+        .with_context(|| log_tail(f))?;
+    eprintln!("MEASURE ruleset retirement completed after {took:?}");
     Ok(())
 }
 
@@ -4492,7 +4507,7 @@ fn as72_a_connection_another_forward_chain_drops_is_never_admitted() -> Result<(
         "table inet m7drop {{\n  counter c {{}}\n  chain drop_replies {{\n    type filter hook forward priority 0; policy accept;\n    ip saddr {dropped} tcp sport {} counter name c drop\n  }}\n}}\n",
         plan::TCP_PORT
     ))?;
-    f.wait_log(&t, ruleset, before + 1, Duration::from_secs(2))?;
+    retired_by_ruleset(&t, &f, before)?;
     flows.wait(&t, other, true, Duration::from_secs(5))?;
     flows.never(&t, "the dropped connection", dropped, Duration::from_secs(3))?;
     assert!(t.router().counter("inet", "m7drop", "c")? > 0, "nothing dropped");
