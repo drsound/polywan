@@ -1086,18 +1086,238 @@ fn through_tailscale(r: &[testbed::traffic::ConnResult]) -> bool {
 
 /// The router's tailscaled logged in to `hs` through the exit node
 /// `exit`, with the administrator's masquerade on tailscale0 so that the
-/// exit node accepts the downlinks' forwarded traffic.
+/// exit node accepts the downlinks' forwarded traffic; with the running
+/// PolyWAN `f`, its derivation measured during the login
+/// ([`tailscale_up_derived`]).
 fn tailscale_router(
     t: &Topology,
     hs: &testbed::tailscale::Headscale,
     exit: IpAddr,
+    f: Option<&polywan::Polywan>,
 ) -> Result<testbed::tailscale::Tailscaled> {
-    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
-    t.tailscale_up(&ts, hs, "router", &["--exit-node", &exit.to_string()])?;
+    let extra = ["--exit-node", &exit.to_string()];
+    let ts = match f {
+        Some(f) => tailscale_up_derived(t, f, hs, &extra)?,
+        None => {
+            let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
+            t.tailscale_up(&ts, hs, "router", &extra)?;
+            ts
+        }
+    };
     t.router().nft(
         "table inet tsnat {\n  chain post {\n    type nat hook postrouting priority 100; policy accept;\n    oifname \"tailscale0\" masquerade\n  }\n}\n",
     )?;
     Ok(ts)
+}
+
+/// PolyWAN's derivation of the router's tailscale0 under the kill switch,
+/// sampled while tailscaled starts (through
+/// [`Topology::start_tailscaled_polling`]) and while it logs in
+/// ([`Derivation::login`]): every 100 ms, the kernel state the derivation
+/// reads ([`tailscale_derivable`]) and the status's derivation. The
+/// longest stretch in which that kernel state held without `derived` must
+/// stay within 5 s, from its first appearance and again after any loss
+/// (measured 55 ms once; a 17 s delay was hidden by a login slower than
+/// 20 s on min's load, since the derivation was awaited only after the
+/// login, Codex DOC3-R4). Stretches between samples taken elsewhere (a
+/// test's own waits) count whole, so the figure is an upper bound. One
+/// line with the times, tailscaled's state and the kill switch's
+/// rejections goes to the gate's output on every run, failures included.
+struct Derivation {
+    began: Instant,
+    first_state: Option<Duration>,
+    first_derived: Option<Duration>,
+    waiting_since: Option<Instant>,
+    longest: Duration,
+    losses: u32,
+    was_derived: bool,
+}
+
+impl Derivation {
+    const BOUND: Duration = Duration::from_secs(5);
+
+    fn new() -> Self {
+        Derivation {
+            began: Instant::now(),
+            first_state: None,
+            first_derived: None,
+            waiting_since: None,
+            longest: Duration::ZERO,
+            losses: 0,
+            was_derived: false,
+        }
+    }
+
+    /// One sample.
+    fn poll(&mut self, t: &Topology, f: &polywan::Polywan) -> Result<()> {
+        let state = tailscale_derivable(t)?;
+        let derived = overlay_named(&f.status()?, "tailscale0")["derivation"] == "derived";
+        let now = Instant::now();
+        if state {
+            self.first_state.get_or_insert(now - self.began);
+        }
+        if derived {
+            self.first_derived.get_or_insert(now - self.began);
+        } else if self.was_derived {
+            self.losses += 1;
+        }
+        self.was_derived = derived;
+        if let Some(w) = self.waiting_since {
+            self.longest = self.longest.max(now - w);
+        }
+        self.waiting_since = match (state && !derived, self.waiting_since) {
+            (true, w) => w.or(Some(now)),
+            (false, _) => None,
+        };
+        Ok(())
+    }
+
+    /// Logs `ts` in to `hs` with `extra` flags (`tailscale up`, at most the
+    /// CLI's 60 s), sampling until it has exited and tailscale0 is derived
+    /// (at most 70 s), then checks the bound and the login.
+    fn login(
+        mut self,
+        t: &Topology,
+        f: &polywan::Polywan,
+        ts: &testbed::tailscale::Tailscaled,
+        hs: &testbed::tailscale::Headscale,
+        extra: &[&str],
+    ) -> Result<()> {
+        let mut up = t.tailscale_up_child(ts, hs, "router", extra, 60)?;
+        let started = Instant::now();
+        let mut exited = None;
+        let polled = (|| -> Result<()> {
+            loop {
+                self.poll(t, f)?;
+                if exited.is_none() {
+                    exited = up.exited()?.map(|ok| (started.elapsed(), ok));
+                }
+                if self.longest > Self::BOUND
+                    || (exited.is_some() && self.was_derived)
+                    || started.elapsed() > Duration::from_secs(70)
+                {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })();
+        let blocked = f
+            .status()
+            .map(|s| s["kill_switch"]["blocked"]["entries"].clone())
+            .unwrap_or_default();
+        let packets: u64 = blocked
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["packets"].as_u64())
+            .sum();
+        let backend = backend_state(t, ts).unwrap_or_else(|e| format!("unreadable ({e})"));
+        let Derivation {
+            first_state,
+            first_derived,
+            longest,
+            losses,
+            ..
+        } = self;
+        notice(&format!(
+            "MEASURE tailscale0 derivation from tailscaled's start: kernel state at {first_state:?}, derived at {first_derived:?}, longest wait {longest:?}, derivation lost {losses} times; tailscale up {exited:?} (elapsed, success), backend state {backend}, {packets} rejected packets in {} blocked entries",
+            blocked.as_array().map_or(0, Vec::len)
+        ));
+        let report = || {
+            let keys = [
+                "overlay",
+                "tailscale",
+                "derivation",
+                "lost",
+                "overrun",
+                "resync",
+                "full reconciliation",
+                "re-reading",
+            ];
+            format!(
+                "== tailscale up\n{}\n== tailscaled's dials\n{}\n== blocked\n{blocked}\n== rules, tailscale0, table 52\n{}\n== PolyWAN's log\n{}",
+                std::fs::read_to_string(&up.log).unwrap_or_default(),
+                tailscaled_dials(&ts.daemon.log),
+                t.router()
+                    .sh("ip rule; ip -br addr show dev tailscale0; ip route show table 52")
+                    .unwrap_or_default(),
+                f.log()
+                    .lines()
+                    .filter(|l| keys.iter().any(|k| l.contains(k)))
+                    .take(400)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        };
+        polled.with_context(report)?;
+        if longest > Self::BOUND || first_derived.is_none() {
+            anyhow::bail!(
+                "tailscale0 not derived within {:?} of the kernel state its derivation reads (longest wait {longest:?}, kernel state at {first_state:?}, derived at {first_derived:?})\n{}",
+                Self::BOUND,
+                report()
+            );
+        }
+        match exited {
+            Some((_, true)) => Ok(()),
+            Some((after, false)) => anyhow::bail!("tailscale up failed after {after:?}\n{}", report()),
+            None => anyhow::bail!("tailscale up still running after 70 s\n{}", report()),
+        }
+    }
+}
+
+/// The router's tailscaled started and logged in to `hs` with `extra`
+/// flags, PolyWAN's derivation sampled throughout ([`Derivation`]).
+fn tailscale_up_derived(
+    t: &Topology,
+    f: &polywan::Polywan,
+    hs: &testbed::tailscale::Headscale,
+    extra: &[&str],
+) -> Result<testbed::tailscale::Tailscaled> {
+    let mut d = Derivation::new();
+    let ts = t.start_tailscaled_polling(Node::Router, "tailscale0", 41641, &mut || d.poll(t, f))?;
+    d.login(t, f, &ts, hs, extra)?;
+    Ok(ts)
+}
+
+/// Whether the router's kernel holds what PolyWAN's derivation of a
+/// Tailscale overlay reads (FR-ROUTE-7, overlay.rs `tailscale`): the
+/// device tailscale0, a rule looking up table 52 with no selector, and
+/// table 52 routing through tailscale0, or (before the login) routing
+/// nothing but `throw` routes while tailscale0 has no address other than
+/// an IPv6 link-local one.
+fn tailscale_derivable(t: &Topology) -> Result<bool> {
+    let out = t.router().sh(
+        "for c in 'link show dev tailscale0' 'addr show dev tailscale0' '-4 rule' '-6 rule' '-4 route show table 52' '-6 route show table 52'; do printf @; ip -j $c 2>/dev/null | tr -d '\\n'; echo; done",
+    )?;
+    // One line per command, each marked, an absent object's empty.
+    let parsed: Vec<serde_json::Value> = out
+        .lines()
+        .filter_map(|l| l.strip_prefix('@'))
+        .map(|l| serde_json::from_str(l).unwrap_or(serde_json::Value::Array(Vec::new())))
+        .collect();
+    let [link, addrs, rules4, rules6, routes4, routes6] = &parsed[..] else {
+        anyhow::bail!("unexpected output: {out}");
+    };
+    let all = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    if all(link).is_empty() {
+        return Ok(false);
+    }
+    let rule = all(rules4).into_iter().chain(all(rules6)).any(|r| {
+        r["table"] == "52"
+            && r["src"] == "all"
+            && r.as_object().is_some_and(|o| {
+                o.keys()
+                    .all(|k| ["priority", "src", "table", "protocol"].contains(&k.as_str()))
+            })
+    });
+    let routes: Vec<_> = all(routes4).into_iter().chain(all(routes6)).collect();
+    let through = routes.iter().any(|r| r["dev"] == "tailscale0");
+    let bare = all(addrs)
+        .iter()
+        .flat_map(|a| all(&a["addr_info"]))
+        .all(|a| a["family"] == "inet6" && a["scope"] == "link");
+    let nothing = routes.iter().all(|r| r["type"] == "throw");
+    Ok(rule && (through || (bare && nothing)))
 }
 
 /// FR-OFL-8's validation corpus (design note 11 D15), run by hand:
@@ -1200,7 +1420,7 @@ fn tailscale_under_the_kill_switch(port: u16) -> Result<()> {
     let mut egress = t.capture_uplinks()?;
     let mark = egress.mark()?;
     let started = Instant::now();
-    let up = tailscale_router(&t, &hs, exit_ip);
+    let up = tailscale_router(&t, &hs, exit_ip, Some(&f));
     eprintln!("tailscale up after {:?}", started.elapsed());
     let dials = || tailscaled_dials(&t.dir().join("tailscaled-tailscale0/log"));
     let _ts = up.with_context(|| {
@@ -1512,10 +1732,8 @@ fn as69_a_killed_tailscaled_logs_in_again_under_the_kill_switch() -> Result<()> 
     f.start(&t)?;
     f.wait_installed(&t)?;
     let exit = exit_ip.to_string();
-    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
-    t.tailscale_up(&ts, &hs, "router", &["--exit-node", &exit])?;
+    let ts = tailscale_up_derived(&t, &f, &hs, &["--exit-node", &exit])?;
     let derived = |s: &serde_json::Value| overlay_named(s, "tailscale0")["derivation"] == "derived";
-    f.wait_status(&t, "tailscale0 derived", Duration::from_secs(15), derived)?;
     // Table 52's routes of both families, one line each (`TYPE DESTINATION`):
     // every route read, then those of table 52 (a family without it has none).
     let table52 = || -> Result<String> {
@@ -1558,7 +1776,8 @@ fn as69_a_killed_tailscaled_logs_in_again_under_the_kill_switch() -> Result<()> 
     // Without its state the next tailscaled needs its login before it
     // routes anything.
     std::fs::remove_dir_all(&dir)?;
-    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
+    let mut d = Derivation::new();
+    let ts = t.start_tailscaled_polling(Node::Router, "tailscale0", 41641, &mut || d.poll(&t, &f))?;
     let lines = || {
         f.log()
             .lines()
@@ -1582,14 +1801,13 @@ fn as69_a_killed_tailscaled_logs_in_again_under_the_kill_switch() -> Result<()> 
     })?;
     t.wait_for("its transport's element", Duration::from_secs(5), element)?;
     assert_ne!(backend_state(&t, &ts)?, "Running", "before its login");
-    t.tailscale_up(&ts, &hs, "router", &["--exit-node", &exit])
-        .with_context(|| {
-            format!(
-                "== tailscaled's dials\n{}\n== PolyWAN's lines\n{}",
-                tailscaled_dials(&ts.daemon.log),
-                lines()
-            )
-        })?;
+    d.login(&t, &f, &ts, &hs, &["--exit-node", &exit]).with_context(|| {
+        format!(
+            "== tailscaled's dials\n{}\n== PolyWAN's lines\n{}",
+            tailscaled_dials(&ts.daemon.log),
+            lines()
+        )
+    })?;
     assert_eq!(backend_state(&t, &ts)?, "Running");
     Ok(())
 }
@@ -2613,8 +2831,9 @@ fn as69_tailscale_beside_wireguard_resolves_its_control_server_through_it() -> R
     let mark = egress.mark()?;
     wg_quick(&t, Family::V4, Some(1))?;
     t.wait_wireguard_handshake("wg0", Duration::from_secs(15))?;
-    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
-    t.tailscale_up(&ts, &hs, "router", &["--exit-node", &exit_ip.to_string()])
+    let mut d = Derivation::new();
+    let ts = t.start_tailscaled_polling(Node::Router, "tailscale0", 41641, &mut || d.poll(&t, &f))?;
+    d.login(&t, &f, &ts, &hs, &["--exit-node", &exit_ip.to_string()])
         // Seen under the gate's kind of load (2026-11-08): the first login
         // not running within its 20 s, tailscaled's marked dials rejected
         // as tailscale0's transport while PolyWAN derived tailscale0 only
@@ -4341,7 +4560,7 @@ fn as69_a_wireguard_overlay_without_mtu_beside_a_tailscale_exit_node() -> Result
     let t = build();
     let hs = t.start_headscale(8080, None)?;
     let (_exit, exit_ip) = t.start_exit_node(&hs)?;
-    let _ts = tailscale_router(&t, &hs, exit_ip)?;
+    let _ts = tailscale_router(&t, &hs, exit_ip, None)?;
     // A name of its own: /etc/wireguard is the host's.
     let wg = format!("wgm{}", std::process::id() % 100_000);
     let peer = t.start_wireguard_peer(1)?;

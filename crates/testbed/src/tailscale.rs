@@ -175,6 +175,30 @@ impl Topology {
     /// [`Topology::start_tailscaled`] with its firewall mode
     /// (`TS_DEBUG_FIREWALL_MODE`: `nftables`, `iptables` or `auto`).
     pub fn start_tailscaled_mode(&self, node: plan::Node, tun: &str, port: u16, mode: &str) -> Result<Tailscaled> {
+        self.start_tailscaled_with(node, tun, port, mode, &mut || Ok(()))
+    }
+
+    /// [`Topology::start_tailscaled`] calling `during` at each poll of
+    /// its wait for the socket (every 100 ms), so that a test can sample
+    /// what tailscaled's start-up changes, such as its device and rules.
+    pub fn start_tailscaled_polling(
+        &self,
+        node: plan::Node,
+        tun: &str,
+        port: u16,
+        during: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Tailscaled> {
+        self.start_tailscaled_with(node, tun, port, "nftables", during)
+    }
+
+    fn start_tailscaled_with(
+        &self,
+        node: plan::Node,
+        tun: &str,
+        port: u16,
+        mode: &str,
+        during: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Tailscaled> {
         let dir = self.dir().join(format!("tailscaled-{tun}"));
         fs::create_dir_all(&dir)?;
         let socket = dir.join("sock");
@@ -204,24 +228,27 @@ impl Topology {
         // socket within 15 s, its log stopped after "logpolicy"), with the
         // stacks of its goroutines, which Go writes to standard error on
         // SIGQUIT, to show where its start-up waits.
-        self.wait_for("tailscaled's socket", Duration::from_secs(15), || Ok(socket.exists()))
-            .with_context(|| {
-                let pid = i32::try_from(daemon.child.id()).ok().map(nix::unistd::Pid::from_raw);
-                if pid.is_some_and(|p| nix::sys::signal::kill(p, nix::sys::signal::Signal::SIGQUIT).is_ok()) {
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-                // The log's last 64 KiB, where the stacks are.
-                let tail = || -> std::io::Result<String> {
-                    use std::io::{Read as _, Seek as _};
-                    let mut f = fs::File::open(&daemon.log)?;
-                    let len = f.metadata()?.len();
-                    f.seek(std::io::SeekFrom::Start(len.saturating_sub(64 * 1024)))?;
-                    let mut b = Vec::new();
-                    f.take(64 * 1024).read_to_end(&mut b)?;
-                    Ok(String::from_utf8_lossy(&b).into_owned())
-                };
-                tail().unwrap_or_else(|e| format!("tailscaled's log unreadable: {e}"))
-            })?;
+        self.wait_for("tailscaled's socket", Duration::from_secs(15), || {
+            during()?;
+            Ok(socket.exists())
+        })
+        .with_context(|| {
+            let pid = i32::try_from(daemon.child.id()).ok().map(nix::unistd::Pid::from_raw);
+            if pid.is_some_and(|p| nix::sys::signal::kill(p, nix::sys::signal::Signal::SIGQUIT).is_ok()) {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            // The log's last 64 KiB, where the stacks are.
+            let tail = || -> std::io::Result<String> {
+                use std::io::{Read as _, Seek as _};
+                let mut f = fs::File::open(&daemon.log)?;
+                let len = f.metadata()?.len();
+                f.seek(std::io::SeekFrom::Start(len.saturating_sub(64 * 1024)))?;
+                let mut b = Vec::new();
+                f.take(64 * 1024).read_to_end(&mut b)?;
+                Ok(String::from_utf8_lossy(&b).into_owned())
+            };
+            tail().unwrap_or_else(|e| format!("tailscaled's log unreadable: {e}"))
+        })?;
         Ok(Tailscaled { daemon, socket, node })
     }
 
@@ -237,10 +264,9 @@ impl Topology {
     /// done in 1 s took 15 s more to run, tailscaled waiting on its own
     /// "subscriber for controlclient.AutoUpdate is slow"); its output on
     /// failure, and the time when over 20 s. 60 s is the CLI's own timeout
-    /// (`--timeout`). On the router under test a login past 20 s passes:
-    /// a derivation delay hidden by it is not yet measured independently
-    /// of the CLI (once 17 s, unexplained; 55 ms after tailscaled's rules
-    /// when measured), a test for package 19h.
+    /// (`--timeout`). On the router under test with PolyWAN running, the
+    /// scenarios measure PolyWAN's derivation during the login instead
+    /// (m5.rs `Derivation`), so that a slow login cannot hide it.
     pub fn tailscale_up(&self, t: &Tailscaled, hs: &Headscale, hostname: &str, extra: &[&str]) -> Result<()> {
         let began = std::time::Instant::now();
         self.tailscale(t, &up_args(&hs.url, hs, hostname, extra, 60))?;
