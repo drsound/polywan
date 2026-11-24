@@ -39,8 +39,8 @@ restarted() {
 }
 
 report() {
-	echo "polywan: $1; PolyWAN's rules, routes, nftables table and sysctl changes may remain." >&2
-	echo "polywan: to remove them, install PolyWAN again (the package or the static binary), make $CONFIG describe this installation and run: polywan cleanup" >&2
+	echo "polywan: $1; PolyWAN's routing (its rules, routes, nftables table and system settings) may still be installed." >&2
+	echo "polywan: ${2:-to remove it, install PolyWAN again (the package or the static binary), put back at $CONFIG the configuration this installation used, then run: polywan cleanup}" >&2
 }
 
 cleanup() {
@@ -48,12 +48,13 @@ cleanup() {
 	# system's.
 	if systemd-detect-virt --quiet --chroot; then
 		if [ -e "$STATE/manifest.json" ]; then
-			report "cleanup skipped: the networking of this environment may not be the target system's (a chroot or an alternative root)"
+			report "cleanup skipped: the networking of this environment may not be the target system's (a chroot or an alternative root)" \
+				"to remove it, boot the target system, install PolyWAN there again (the package or the static binary, as this removal deletes the binary), stop PolyWAN there, put back at $CONFIG the configuration this installation used, then run there: polywan cleanup --config $CONFIG"
 		fi
 		return 0
 	fi
 	if systemd_running && systemctl is-active --quiet polywan.service; then
-		report "cleanup skipped: polywan.service is still running (its stop was denied or failed)"
+		report "cleanup skipped: polywan.service is still running (its stop was denied or failed); first stop it: systemctl stop polywan"
 		return 0
 	fi
 	if [ ! -e "$CONFIG" ]; then

@@ -746,7 +746,9 @@ fn check_summary(c: &Call, needles: &[&str], ctx: &str) {
 /// the lines come back the end is an event with its duration and paths, and
 /// within the coalescing window plus 2 s one message is accepted, the
 /// `PolyWAN outage summary`, with the delayed changes and the `outage_ended`
-/// line, and nothing else is sent separately.
+/// line; no delayed notifications are sent separately, and an ordinary
+/// message in the window (a line back after the summary was composed)
+/// repeats none of the summary's changes.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as85_a_total_outage_gives_one_summary() -> Result<()> {
@@ -808,16 +810,52 @@ fn as85_a_total_outage_gives_one_summary() -> Result<()> {
         &[" uplink_drained a", " uplink_undrained a", " outage_ended"],
         &ctx(),
     );
-    std::thread::sleep(Duration::from_secs(2));
+    // The whole window, however early the summary came.
+    let end = seen + COALESCE + Duration::from_secs(2);
+    if let Ok(left) = end.duration_since(SystemTime::now()) {
+        std::thread::sleep(left + Duration::from_millis(200));
+    }
     let calls = stub.calls()?;
     let later = &calls[mark..];
     let window: Vec<&Call> = later
         .iter()
         .filter(|c| after(c.at, seen) <= COALESCE + Duration::from_secs(2))
         .collect();
+    // One summary; a line that comes back after the summary was composed
+    // (the outage ends with the first line back) is a later change, sent
+    // in an ordinary message of its own (seen under load: b up 1.5 s after
+    // a): such a message may follow, but it must carry none of the
+    // outage's changes and repeat none of the summary's (a change line
+    // starts with its time, so an equal line is the same event).
+    let changes = |c: &Call| -> Vec<String> {
+        body(c)
+            .lines()
+            .filter(|l| l.starts_with(|ch: char| ch.is_ascii_digit()))
+            .map(str::to_owned)
+            .collect()
+    };
+    let summarised = changes(&summary);
+    let outage_lines = [
+        " uplink_drained a",
+        " uplink_undrained a",
+        " outage_started",
+        " outage_ended",
+    ];
     assert!(
-        window.iter().all(|c| accepted(c)) && window.iter().filter(|c| accepted(c)).count() == 1,
-        "exactly one accepted message after the end\n{}",
+        window.iter().all(|c| accepted(c))
+            && window
+                .iter()
+                .filter(|c| subject(c).starts_with("PolyWAN outage summary"))
+                .count()
+                == 1
+            && window
+                .iter()
+                .filter(|c| !subject(c).starts_with("PolyWAN outage summary"))
+                .all(|c| {
+                    !outage_lines.iter().any(|l| body(c).contains(l))
+                        && !changes(c).iter().any(|l| summarised.contains(l))
+                }),
+        "exactly one summary after the end, and the outage's changes in it alone\n{}",
         ctx()
     );
     assert!(

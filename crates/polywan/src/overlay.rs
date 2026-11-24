@@ -564,7 +564,9 @@ fn tailscale(
                     .any(|r| !kernels(r) && r.nexthops.iter().any(|h| h.ifindex == link.index))
             })
     };
-    if pre_login && link.kind.as_deref() == Some("tun") && bare() {
+    let tun = link.kind.as_deref() == Some("tun");
+    let is_bare = pre_login && tun && bare();
+    if is_bare {
         let empty: Vec<u32> = candidates
             .iter()
             .copied()
@@ -579,6 +581,9 @@ fn tailscale(
         }
     }
     if tables.is_empty() {
+        if tun {
+            tracing::debug!(overlay = %link.name, bare = is_bare, ?candidates, "tailscale not derived: no candidate table routes through the device, and the bare-device fallback did not select a unique empty candidate");
+        }
         return None;
     }
     let bypass: BTreeSet<(u32, u32)> = system
@@ -596,6 +601,7 @@ fn tailscale(
     let mut ours = bypass.iter().filter(|(_, m)| *m == TAILSCALE_MASK);
     Some(match (ours.next(), ours.next(), tables.len()) {
         (Some((v, _)), None, 1) if pre_login && (*v != TAILSCALE_MARK || tables.first() != Some(&TAILSCALE_TABLE)) => {
+            tracing::debug!(overlay = %link.name, mark = format_args!("{v:#x}"), ?tables, "tailscale not derived: empty-table fallback, but the observed mark and table differ from Tailscale's own");
             return None;
         }
         (Some((v, _)), None, 1) => Ok(Derivation {
@@ -604,7 +610,12 @@ fn tailscale(
         }),
         (None, _, _) => match bypass.first() {
             Some((_, m)) => Err(Refusal::TailscaleMask { mask: *m }),
-            None => return None,
+            None => {
+                if tun {
+                    tracing::debug!(overlay = %link.name, ?tables, "tailscale not derived: no bypass rule to the main table");
+                }
+                return None;
+            }
         },
         _ => Err(Refusal::Ambiguous),
     })

@@ -47,10 +47,10 @@ purge_state() {
 	) || status=$?
 	case $status in
 	0) ;;
-	73) kept "it holds a manifest: PolyWAN's routing may still be installed. Install PolyWAN again, run polywan cleanup, then delete $STATE" ;;
-	74) kept "it cannot be inspected" ;;
-	75) kept "the instance lock is held: a PolyWAN daemon or command is running" ;;
-	*) kept "purging it failed (status $status)" ;;
+	73) kept "it holds a manifest: PolyWAN's routing may still be installed. Install PolyWAN again, run polywan cleanup, then purge the package again: the purge checks $STATE again under the instance lock" ;;
+	74) kept "it cannot be inspected; leave it in place, resolve the cause, then install the package again and purge it" ;;
+	75) kept "the instance lock is held: a PolyWAN daemon or command is running; leave it in place, resolve the cause (let it end), then install the package again and purge it" ;;
+	*) kept "purging it failed (status $status); leave it in place, resolve the cause, then install the package again and purge it" ;;
 	esac
 }
 

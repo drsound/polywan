@@ -14,8 +14,8 @@
 # the removal.
 
 _polywan_report() {
-	echo "polywan: $1; PolyWAN's rules, routes, nftables table and sysctl changes may remain." >&2
-	echo "polywan: to remove them, install PolyWAN again (the package or the static binary), make /etc/polywan/config.toml describe this installation and run: polywan cleanup" >&2
+	echo "polywan: $1; PolyWAN's routing (its rules, routes, nftables table and system settings) may still be installed." >&2
+	echo "polywan: ${2:-to remove it, install PolyWAN again (the package or the static binary), put back at /etc/polywan/config.toml the configuration this installation used, then run: polywan cleanup}" >&2
 }
 
 post_upgrade() {
@@ -31,7 +31,8 @@ pre_remove() {
 	systemctl --no-reload disable polywan.service >/dev/null 2>&1 || true
 	if systemd-detect-virt --quiet --chroot; then
 		if [ -e "$state/manifest.json" ]; then
-			_polywan_report "cleanup skipped: the networking of this environment may not be the target system's (a chroot or an alternative root)"
+			_polywan_report "cleanup skipped: the networking of this environment may not be the target system's (a chroot or an alternative root)" \
+				"to remove it, boot the target system, install PolyWAN there again (the package or the static binary, as this removal deletes the binary), stop PolyWAN there, put back at /etc/polywan/config.toml the configuration this installation used, then run there: polywan cleanup --config /etc/polywan/config.toml"
 		fi
 		return 0
 	fi
@@ -39,7 +40,7 @@ pre_remove() {
 		# systemctl's error, if any, goes to standard error.
 		systemctl --system stop polywan.service >/dev/null || true
 		if systemctl is-active --quiet polywan.service; then
-			_polywan_report "cleanup skipped: polywan.service is still running (its stop was denied or failed)"
+			_polywan_report "cleanup skipped: polywan.service is still running (its stop was denied or failed); first stop it: systemctl stop polywan"
 			return 0
 		fi
 	fi

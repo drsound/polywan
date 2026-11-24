@@ -23,7 +23,7 @@ table inet router {
 }
 ```
 
-Load it with your other rules, for example from `/etc/nftables.conf`, and keep that file from deleting PolyWAN's table: with `flush ruleset` at its top (as in Debian's default file), every start, reload and stop of `nftables.service` removes PolyWAN's table too, which PolyWAN restores only at its next full reconciliation. Delete and recreate only your own tables instead:
+Load it with your other rules, for example from `/etc/nftables.conf`, and keep that file from deleting PolyWAN's table: with `flush ruleset` at its top (as in Debian's default file), every start, reload and stop of `nftables.service` removes PolyWAN's table too: PolyWAN restores it within a second, but new connections in that moment get no uplink, and when it happens more than three times in five minutes PolyWAN restores it only at its full reconciliations (see [keeping the kernel in line](../how-it-works.md#keeping-the-kernel-in-line)). Delete and recreate only your own tables instead:
 
 ```nft
 table inet router
@@ -35,14 +35,14 @@ followed by the table itself (the first line makes the second one work also when
 What matters for PolyWAN:
 
 - DNAT runs at priority `dstnat` (−100), after PolyWAN's marking at −150, which is what makes the replies follow the arrival uplink. Do not move it before −150.
-- The forward chain accepts the forwarded connections (`ct status dnat`) and the LAN's outgoing traffic; PolyWAN never accepts or drops anything itself.
+- The forward chain accepts the forwarded connections (`ct status dnat`) and the LAN's outgoing traffic; PolyWAN never accepts anything itself, and drops or rejects only with the kill switch or a terminal local policy (see [the nftables table](../how-it-works.md#the-nftables-table)).
 - PolyWAN's own source NAT (`nat` of each path) applies only to connections from the downlinks, so it does not touch these inbound connections. If you also write source NAT rules for the uplinks yourself, set `nat = "none"` on those paths: the first NAT chain that matches decides.
 
 ## Through the uplinks
 
 - **IPv4 behind CGNAT**: an uplink whose provider translates your address again (most 5G and satellite services) cannot receive inbound IPv4 connections, unless the provider forwards a port to you.
 - **IPv6**: with masquerade, LAN hosts are reached through the uplinks' own addresses, as above; with `nat = "none"` and public addresses on the LAN, forward to the host's own address and only accept in the forward chain.
-- **Uplinks reserved to inbound traffic**: an uplink without `priority` carries no new outgoing connections but receives inbound ones, and its replies leave through it.
+- **Uplinks reserved to inbound traffic**: an uplink without `priority` carries no new outgoing connections but receives inbound ones, and its replies leave through it (see [the active set](../how-it-works.md#the-active-set)).
 - The router's own services (a VPN server, SSH) need no DNAT: PolyWAN answers connections to an uplink's address through that uplink.
 
 ## What was tested

@@ -5,7 +5,7 @@ contact_links:
     about: Privately, never in a public issue.
   - name: Documentation
     url: https://github.com/drsound/polywan/tree/main/docs
-    about: Installation, configuration, how PolyWAN works, recipes and troubleshooting.
+    about: Installation, configuration, how PolyWAN works, VPNs and the kill switch, local policies, flow offload, recipes and troubleshooting.
   - name: Limits and compatibility
     url: https://github.com/drsound/polywan/blob/main/docs/limits.md
     about: What PolyWAN does not do, or does only under conditions, with the remedies.

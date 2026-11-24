@@ -75,7 +75,7 @@ cat >"$work/polywan.spec" <<EOF
 Name: polywan
 Version: $rpmversion
 Release: 1
-Summary: Multi-uplink policy routing daemon for Linux routers
+Summary: Multi-WAN routing and failover for Linux
 License: MIT OR Apache-2.0
 URL: https://github.com/drsound/polywan
 Requires: nftables >= 1.0.6
@@ -84,12 +84,16 @@ Suggests: msmtp
 AutoReqProv: no
 
 %description
-PolyWAN balances new outgoing connections across the healthy internet
-uplinks of a Linux router with hash-based multipath routing, keeps every
-connection on the uplink it started on, and probes every uplink for IPv4
-and IPv6 independently. It manages its own policy routing rules, routing
-tables and nftables table, and offers a status API, a command line
-interface, Prometheus metrics, event hooks and email notifications.
+PolyWAN balances new connections across the healthy internet uplinks of
+a Linux router, server or laptop with hash-based multipath routing,
+pins tracked connections to their selected path, and probes every
+uplink for IPv4 and IPv6 independently. It routes through declared
+WireGuard and Tailscale VPNs with an optional kill switch, accelerates
+forwarded connections with flow offload, and applies policies to
+forwarded traffic and to the machine's own services and programs. It
+manages its own policy routing rules, routing tables and nftables table,
+and offers a status API, a command line interface, Prometheus metrics,
+event hooks and email notifications.
 
 The service is installed neither enabled nor started; the example
 configuration is /usr/share/doc/polywan/examples/config.toml.

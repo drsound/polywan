@@ -1,4 +1,4 @@
-//! PolyWAN 2.0: a multi-uplink policy routing daemon for Linux
+//! PolyWAN: multi-WAN routing and failover for Linux
 //! routers. The behaviour is specified in SPEC.md; requirement identifiers
 //! (for example FR-ROUTE-3) in comments refer to it.
 //!

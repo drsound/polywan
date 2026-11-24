@@ -6,7 +6,7 @@ A machine with two or more lines that also runs containers or virtual machines, 
 
 Two ways work, and they differ in what PolyWAN does for the guests' traffic.
 
-**With a LAN, or with the bridges declared**: the machine is a router (any `[[downlink]]` makes it one). Declare as downlinks the bridges whose guests should be treated like the LAN: their traffic can then be chosen by forwarded policies, translated by PolyWAN, moved by [UDP recovery](../how-it-works.md#udp-recovery) when its line fails, and accelerated by [flow offload](../how-it-works.md#flow-offload):
+**With a LAN, or with the bridges declared**: the machine is a router (any `[[downlink]]` makes it one). Declare as downlinks the bridges whose guests should be treated like the LAN: their traffic can then be chosen by forwarded policies, translated by PolyWAN, moved by [UDP recovery](../flow-offload.md#udp-recovery) when its line fails, and accelerated by [flow offload](../flow-offload.md#flow-offload):
 
 ```toml
 # The LAN.
@@ -21,7 +21,7 @@ interface = "docker0"
 interface = "virbr0"
 
 [[uplink]]
-name = "fiber"
+name = "fibre"
 interface = "wan0"
 priority = 1
 
@@ -37,9 +37,13 @@ priority = 2
 nat = "masquerade"
 ```
 
-A bridge that is not declared is still routed over the lines, balanced and kept on the line each connection started on, but its UDP flows are not moved when their line fails: the status counts them by interface (`udp_undeclared_flows`) and names the bridges to declare. Bridges whose name the engine chooses each time (Docker Compose's `br-…`) cannot be declared by name: give the network a fixed bridge name in its definition (Docker's `com.docker.network.bridge.name` option) if it needs to be a downlink.
+A bridge that is not declared is still routed over the lines, balanced and kept on the line each connection started on, but its UDP flows are not moved when their line fails: the status counts them by interface ([`udp_undeclared_flows`](../limits.md#udp_undeclared_flows)) and names the bridges to declare. Bridges whose name the engine chooses each time (Docker Compose's `br-…`) cannot be declared by name: give the network a fixed bridge name in its definition (Docker's `com.docker.network.bridge.name` option) if it needs to be a downlink.
 
 **Without any downlink** (host mode): PolyWAN routes the guests' traffic like the machine's own, and their engine translates it. It is balanced over the lines, keeps its line and follows the kill switch; forwarded policies, UDP recovery and flow offload do not apply. See [host mode](../configuration.md#host-mode).
+
+## Docker's forward policy
+
+Docker sets the policy of iptables' `FORWARD` chain to `drop` when it enables forwarding itself, which stops the LAN's traffic through the router: allow it in Docker's `DOCKER-USER` chain and set Docker's `ip-forward-no-drop`, as [`forwarding_blocked`](../limits.md#forwarding_blocked) explains; the status shows that finding meanwhile.
 
 ## NAT
 
@@ -51,7 +55,7 @@ Ports that Docker publishes (`-p 8080:80`) answer through each line, in both fam
 
 ## Flow offload
 
-Docker's bridges, libvirt's networks and the bridges of virtual machines' TAP devices can be accelerated. Bridges that filter VLANs, as Incus's and Proxmox VE's VLAN-aware bridges do, can be accelerated when their ports send the bridge's own VLAN untagged, which is how those engines set them up; see [bridges that filter VLANs](../how-it-works.md#interfaces-that-can-be-accelerated). A bridge you do not want accelerated takes `offload = false` on its `[[downlink]]`.
+Docker's bridges, libvirt's networks and the bridges of virtual machines' TAP devices can be accelerated. Bridges that filter VLANs, as Incus's and Proxmox VE's VLAN-aware bridges do, can be accelerated when their ports send the bridge's own VLAN untagged, which is how those engines set them up; see [bridges that filter VLANs](../flow-offload.md#interfaces-that-can-be-accelerated). A bridge you do not want accelerated takes `offload = false` on its `[[downlink]]`.
 
 ## Bridge filtering
 

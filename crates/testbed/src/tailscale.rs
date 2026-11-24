@@ -201,9 +201,27 @@ impl Topology {
         )?;
         let daemon = Daemon { child, log };
         // A timeout gives tailscaled's log (seen under load on min: no
-        // socket within 15 s, its log not kept).
+        // socket within 15 s, its log stopped after "logpolicy"), with the
+        // stacks of its goroutines, which Go writes to standard error on
+        // SIGQUIT, to show where its start-up waits.
         self.wait_for("tailscaled's socket", Duration::from_secs(15), || Ok(socket.exists()))
-            .with_context(|| fs::read_to_string(&daemon.log).unwrap_or_default())?;
+            .with_context(|| {
+                let pid = i32::try_from(daemon.child.id()).ok().map(nix::unistd::Pid::from_raw);
+                if pid.is_some_and(|p| nix::sys::signal::kill(p, nix::sys::signal::Signal::SIGQUIT).is_ok()) {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                // The log's last 64 KiB, where the stacks are.
+                let tail = || -> std::io::Result<String> {
+                    use std::io::{Read as _, Seek as _};
+                    let mut f = fs::File::open(&daemon.log)?;
+                    let len = f.metadata()?.len();
+                    f.seek(std::io::SeekFrom::Start(len.saturating_sub(64 * 1024)))?;
+                    let mut b = Vec::new();
+                    f.take(64 * 1024).read_to_end(&mut b)?;
+                    Ok(String::from_utf8_lossy(&b).into_owned())
+                };
+                tail().unwrap_or_else(|e| format!("tailscaled's log unreadable: {e}"))
+            })?;
         Ok(Tailscaled { daemon, socket, node })
     }
 
@@ -215,10 +233,21 @@ impl Topology {
     }
 
     /// Logs `t` in to `hs` as `hostname` with `extra` flags (`tailscale
-    /// up`, at most 25 s); its output on failure.
+    /// up`, at most 60 s: under the gate's kind of load on min, a login
+    /// done in 1 s took 15 s more to run, tailscaled waiting on its own
+    /// "subscriber for controlclient.AutoUpdate is slow"); its output on
+    /// failure, and the time when over 20 s. 60 s is the CLI's own timeout
+    /// (`--timeout`). On the router under test a login past 20 s passes:
+    /// a derivation delay hidden by it is not yet measured independently
+    /// of the CLI (once 17 s, unexplained; 55 ms after tailscaled's rules
+    /// when measured), a test for package 19h.
     pub fn tailscale_up(&self, t: &Tailscaled, hs: &Headscale, hostname: &str, extra: &[&str]) -> Result<()> {
-        self.tailscale(t, &up_args(&hs.url, hs, hostname, extra, 20))
-            .map(|_| ())
+        let began = std::time::Instant::now();
+        self.tailscale(t, &up_args(&hs.url, hs, hostname, extra, 60))?;
+        if began.elapsed() > Duration::from_secs(20) {
+            eprintln!("MEASURE tailscale up as {hostname} after {:?}", began.elapsed());
+        }
+        Ok(())
     }
 
     /// [`Topology::tailscale_up`] in the background, for at most `seconds`.

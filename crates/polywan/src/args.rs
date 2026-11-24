@@ -23,7 +23,7 @@ pub fn version() -> &'static str {
 #[command(
     name = "polywan",
     version = VERSION,
-    about = "Multi-uplink policy routing daemon for Linux routers"
+    about = "Multi-WAN routing and failover for Linux"
 )]
 pub struct Cli {
     /// Instance lock (tests run several daemons on one host).
@@ -40,11 +40,10 @@ pub enum Command {
         /// The configuration file.
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH)]
         config: PathBuf,
-        /// Compute and log every artifact change without applying it, then exit.
+        /// Log every change a start would make to rules, routes and system settings, apply nothing, then exit.
         #[arg(long)]
         dry_run: bool,
-        /// Discard the drain state and health checkpoints, and a corrupt or
-        /// unknown-version manifest (never a valid one).
+        /// Discard the drain state and the health checkpoint before starting; never the manifest.
         #[arg(long)]
         reset_state: bool,
     },
@@ -63,8 +62,7 @@ pub enum Command {
     },
     /// Print the commented example configuration that the packages install.
     GenerateConfig,
-    /// List the machine's network interfaces, with the line that
-    /// identifies each in the configuration (read-only, no daemon needed).
+    /// List the machine's network interfaces, with the configuration line that identifies each (read-only, no daemon needed).
     Interfaces {
         /// Print the listing as one JSON object.
         #[arg(long)]
@@ -89,15 +87,13 @@ pub enum Command {
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH)]
         config: PathBuf,
     },
-    /// Remove every PolyWAN artifact listed in the manifest and the
-    /// configuration (refused while the daemon runs).
+    /// Remove everything PolyWAN installed, as the state directory records it and the configuration describes it (refused while the daemon runs).
     Cleanup {
         /// The configuration file.
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_PATH)]
         config: PathBuf,
     },
-    /// Remove PolyWAN's offload objects with the transaction the daemon
-    /// prepared at startup (the unit runs it after any exit of the daemon).
+    /// Remove flow offload's flowtable after the daemon has exited (the unit runs it after every exit of the daemon).
     RemoveOffload,
     /// Show the daemon's status (through the status socket by default).
     Status {
@@ -108,8 +104,7 @@ pub enum Command {
         /// offload, UDP recovery, incidents).
         #[arg(long, conflicts_with = "json")]
         details: bool,
-        /// The API socket to use: the status socket by default, the control
-        /// socket when the status socket is disabled.
+        /// The socket to ask: the status socket by default, or the control socket when the status socket is disabled.
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_STATUS_SOCKET)]
         socket: PathBuf,
     },
@@ -122,8 +117,7 @@ pub enum Command {
         /// One JSON object per line.
         #[arg(long)]
         json: bool,
-        /// The API socket to use: the status socket by default, the control
-        /// socket when the status socket is disabled.
+        /// The socket to ask: the status socket by default, or the control socket when the status socket is disabled.
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_STATUS_SOCKET)]
         socket: PathBuf,
     },
@@ -144,8 +138,7 @@ pub enum Command {
         /// The configuration file [default: /etc/polywan/config.toml].
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
-        /// The API socket [default: the status socket,
-        /// /run/polywan/status.sock].
+        /// The socket to ask [default: the status socket, /run/polywan/status.sock].
         #[arg(long, value_name = "PATH")]
         socket: Option<PathBuf>,
     },
@@ -290,10 +283,9 @@ pub enum Command {
         #[arg(long, value_name = "PATH", default_value = config::DEFAULT_API_SOCKET)]
         socket: PathBuf,
     },
-    /// Run PROGRAM in the launcher group NAME: a scope of its own, attached
-    /// before PROGRAM starts (FR-GRP-3).
+    /// Run PROGRAM in the launcher group NAME: in a scope of its own, attached before PROGRAM starts.
     Launch {
-        /// The launcher group (policy[].launcher).
+        /// The launcher group: a policy's launcher name.
         #[arg(value_name = "NAME")]
         name: String,
         /// The control socket.

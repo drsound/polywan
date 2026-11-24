@@ -6,9 +6,9 @@ PolyWAN changes the routing of a whole machine, so it runs as root. This page sa
 
 PolyWAN is meant for routers and servers whose local accounts are administrators and service accounts, not for machines where untrusted people log in. Its defaults follow from that:
 
-- **Members of `api.group`** (default `polywan`, created with no members) control the daemon: they can drain every line, reload the configuration and run the notification tests, whose hooks and mail program then run. Treat membership like root access to the network.
+- **Members of `api.group`** (default `polywan`, created with no members) control the daemon: they can drain every line, reload the configuration, run the notification tests (whose hooks and mail program then run), open a portal-login window, which lets traffic leave a line outside the VPN under the kill switch, and launch any program in a `launcher` group with that group's policies ([the command line](api.md#the-command-line)). Treat membership like root access to the network.
 - **Every local user can read the status** through the status socket, which shows the lines' addresses, their health, recent events and, with the kill switch on, the destinations it blocked. Where accounts you do not trust exist, restrict it with `api.status_group` or turn it off: see [who can do what](api.md#who-can-do-what).
-- **The metrics endpoint** is off by default and has no access control when you turn it on: bind it to a loopback or management address.
+- **The metrics listener** is off by default and has no access control when you turn it on: bind it to a loopback or management address.
 - **The configuration and the state directory** must belong to root and not be writable by others; PolyWAN refuses them otherwise, so another account cannot steer it through its files.
 
 ## What runs, as whom
@@ -20,7 +20,7 @@ PolyWAN is meant for routers and servers whose local accounts are administrators
 | Hooks (`[[notify.hook]]`) | the daemon, for each selected event and at `notify-test` | `notify.hook_user` (default `nobody`), without capabilities or supplementary groups | the unit's sandbox |
 | The mail program (`notify.email.sendmail`) | the daemon, for each message | root, without supplementary groups | the unit's sandbox |
 | The generator (`polywan-generator`) | systemd, at boot and at every `systemctl daemon-reload` | root | the restrictions systemd applies to every generator, not the unit's sandbox; it reads only `/etc/polywan/config.toml`, writes only the drop-ins of registered services into the directory systemd gives it, and its diagnostics into the kernel log |
-| The start-up handshake (`polywan attach --unit`) | systemd, as `ExecStartPre=+` of each [registered service](how-it-works.md#services-and-slices) | root, without the service's user, capability and file system restrictions (that is what `+` means); settings that apply to the service's whole control group still apply | it only asks the daemon, over the control socket, to attach the service, and exits |
+| The start-up handshake (`polywan attach --unit`) | systemd, as `ExecStartPre=+` of each [registered service](local-policies.md#services-and-slices) | root, without the service's user, capability and file system restrictions (that is what `+` means); settings that apply to the service's whole control group still apply | it only asks the daemon, over the control socket, to attach the service, and exits |
 | `polywan launch`, `polywan attach --pid` | you | your account, which must be a member of `api.group` | your account's rights; the daemon checks that the process is yours |
 | Other commands (`status`, `drain`, `check-config`...) | you | your account | the sockets' permissions; offline commands that change the system need root |
 | The packages' installation scripts | the package manager | root | none |
@@ -38,7 +38,7 @@ The generator reads the configuration offline: it opens no network connection, d
 | `CAP_SETUID`, `CAP_SETGID` | running hooks as `notify.hook_user` |
 | `CAP_KILL` | ending the process group of a hook (which runs as another user) or of the mail program when it times out |
 | `CAP_CHOWN` | giving the API sockets their groups |
-| `CAP_BPF` (with the `bpf` system call) | loading and attaching the programs of [local policies on services and programs](how-it-works.md#services-and-slices), and pinning them in `/sys/fs/bpf/polywan`; without groups in the configuration, nothing is loaded |
+| `CAP_BPF` (with the `bpf` system call) | loading and attaching the programs of [local policies on services and programs](local-policies.md#services-and-slices), and pinning them in `/sys/fs/bpf/polywan`; without groups in the configuration, nothing is loaded |
 
 Root's other capabilities are removed from the service's bounding set; the seven it keeps are still powerful over the network, and root still owns most files. The other settings of the unit, each of which also applies to hooks and the mail program:
 
@@ -75,9 +75,9 @@ What the score still counts against the unit, and why it stays:
 
 **The kernel.** PolyWAN reads the network state through netlink (links, addresses, routes, rules, neighbours, WireGuard, conntrack, sockets) and nftables listings. What it changes falls in three kinds:
 
-- **Objects it owns**: its rules in its priority range, its routing tables and route protocol, its nftables table `inet polywan`, the flowtable of [flow offload](how-it-works.md#flow-offload) and the BPF programs of groups. Other software's rules, routes, tables and chains are never modified or deleted: conflicts with them are reported as findings.
+- **Artifacts it owns**: its rules in its priority range, its routing tables and route protocol, its nftables table `inet polywan`, the flowtable of [flow offload](flow-offload.md#flow-offload) and the BPF programs of groups. Other software's rules, routes, tables and chains are never modified or deleted: conflicts with them are reported as findings.
 - **Shared settings**: the network sysctls listed in [system settings](how-it-works.md#system-settings), which affect the whole machine. Their previous values are recorded and restored at cleanup, except forwarding, which PolyWAN turns on in a configuration with downlinks and never turns off. `routing.manage_sysctls = false` leaves them all to you.
-- **Connection state**: conntrack entries that PolyWAN deletes so that UDP flows choose a working line again ([UDP recovery](how-it-works.md#udp-recovery), `polywan reset-udp-flows`) or whose uplink label it clears (`polywan forget uplink`), connections the kill switch resets, and cached IPv6 route exceptions that would let traffic bypass the kill switch.
+- **Connection state**: conntrack entries that PolyWAN deletes so that UDP flows choose a working line again ([UDP recovery](flow-offload.md#udp-recovery), `polywan reset-udp-flows`) or whose uplink label it clears (`polywan forget uplink`), connections the kill switch resets, and cached IPv6 route exceptions that would let traffic bypass the kill switch.
 
 **NetworkManager and systemd-resolved**, over the system message bus: read only. PolyWAN reads devices, their IPv6 addresses, name servers and active connections (a PPPoE line's parent device), to identify lines and their resolvers. It never changes a connection or a setting.
 
@@ -94,7 +94,7 @@ What the score still counts against the unit, and why it stays:
 - **The network.** Health check replies count only when they come from the target, carry the probe's identifier and sequence number and its 16 random bytes, and (IPv4) a valid checksum; anything else is ignored. Someone who sees the probes on the path can still answer them, which is true of every health check: PolyWAN cannot tell a forged reply from a real one. Router Advertisements received on the lines make PolyWAN read the kernel's routes again, and their router lifetime refreshes, shortens or ends what PolyWAN remembers of a line's last gateway when that gateway was learnt from the same router ([gateway retention](how-it-works.md#discovery)); the routes themselves count only once the kernel or the network manager has installed them. DHCP and PPP reach PolyWAN only as the addresses and routes their clients install.
 - **Local users**, through the API sockets: control and status are separate sockets with their own permissions; connections, time, headers and bodies are bounded per request, with the exceptions and the queueing of commands listed in [limits and overload](api.md#limits-and-overload); status requests never wait for the routing.
 - **The configuration**, read only from a file that root owns and others cannot write, through directories with the same property; it is validated whole before anything changes, and a reload that fails validation changes nothing.
-- **The state directory** (`/var/lib/polywan`, mode 0700) and runtime directory (`/run/polywan`): files are read only if they are regular files of root that others cannot write, never through a symbolic link and never beyond a size bound per kind. A data file of another format is discarded, never interpreted; a manifest that cannot be used stops the start and is kept untouched, for the [clean start](limits.md#state_unrecognised).
+- **The state directory** (`/var/lib/polywan`, mode 0700) and runtime directory (`/run/polywan`): files are read only if they are regular files of root that others cannot write, never through a symbolic link and never beyond a size bound per kind. A data file of another format is discarded, never interpreted; a manifest that cannot be used stops the start and is kept untouched, for the [clean start](installation.md#upgrades-and-downgrades).
 - **D-Bus peers** (NetworkManager, systemd-resolved, the system manager): the system bus's own policy decides who may own those names; PolyWAN decodes their values into the types it expects, and a value it cannot decode is left out or fails that reading.
 - **tailscaled's answers**: bounded and reduced to the fields PolyWAN uses; an unreadable answer raises nothing.
 
@@ -121,8 +121,13 @@ PolyWAN's own code is Rust that forbids `unsafe` (`#![forbid(unsafe_code)]` in e
 
 ## When PolyWAN stops, crashes or hangs
 
-- **Stop.** With the default `routing.on_shutdown = "keep"`, the routing stays as it was, without health checks, until PolyWAN starts again; with the kill switch on, its filter stays installed, but nothing repairs it meanwhile. With `"cleanup"`, or `polywan cleanup`, everything PolyWAN installed is removed and the kill switch's protection ends. See [starting, stopping and cleaning up](how-it-works.md#starting-stopping-and-cleaning-up).
-- **Crash.** Routing and filtering live in the kernel, not in the daemon: they stay exactly as PolyWAN last installed them, the kill switch's stages included where they were installed and intact. After any exit, SIGKILL included, the unit runs `polywan remove-offload`, so that no accelerated connection outlives the daemon that retires them; if that removal fails, or is killed with the whole service, the flowtable stays until the next start removes it, and `polywan remove-offload` removes it at once (see [troubleshooting](troubleshooting.md#stopping-or-removing-left-routing-behind)). systemd starts PolyWAN again after 5 seconds, and the new daemon adopts what is intact and repairs the rest.
-- **Hang.** The [watchdog](installation.md#the-watchdog) restarts a daemon whose routing tasks stop making progress for 30 seconds; the routing stays as it was meanwhile. The core dump it leaves holds the configuration and the queued email: share it only with someone you trust.
-- **Kernel panic or power loss**: nothing of PolyWAN's survives in the kernel; at the next boot the enabled service installs everything again from its configuration and state directory, and until it does, the machine routes as the operating system configures it.
-- **A configuration error** stops the daemon with exit status 78 and systemd does not restart it; the routing it installed stays as it was until it starts again or `polywan cleanup` removes it.
+| What happens | Routing and filtering | Kill switch | What brings PolyWAN back |
+|---|---|---|---|
+| Stop, `on_shutdown = "keep"` (the default) | stay as they were, without health checks or repair; the daemon attempts to remove flow offload's flowtable | its filter stays, unrepaired | the next start adopts what is intact |
+| Stop with `on_shutdown = "cleanup"`, or `polywan cleanup` | removed | protection ends when the cleanup begins | the next start installs everything |
+| Crash | stay as last installed; flow offload's flowtable can remain (see below) | stays where installed and intact | systemd after 5 seconds; the new daemon adopts what is intact and repairs the rest |
+| Hang | stay as they were | stays | the [watchdog](installation.md#the-watchdog) after 30 seconds |
+| Kernel panic or power loss | gone; the machine routes as the operating system configures it | none until PolyWAN starts | the enabled service at boot |
+| Configuration error | stay as they were | stays, unrepaired | nothing: exit status 78; fix the configuration and start it, or remove the routing with `polywan cleanup` |
+
+The packaged unit runs `polywan remove-offload` after the daemon exits. If the instance lock is busy or the removal fails, the offload objects can remain until a later removal succeeds; the next start attempts the removal again (see [stopping, crashes and other service managers](flow-offload.md#stopping-crashes-and-other-service-managers)). The core dump of a hang holds the configuration and the queued email: share it only with someone you trust. The kill switch while PolyWAN is stopped is described in [the kill switch](vpns-and-kill-switch.md#the-kill-switch), the order of a stop and a cleanup in [starting, stopping and cleaning up](how-it-works.md#starting-stopping-and-cleaning-up).

@@ -5,7 +5,7 @@
 # exceptions.
 
 [Unit]
-Description=PolyWAN multi-uplink policy routing
+Description=PolyWAN multi-WAN routing and failover
 Documentation=man:polywan(8) https://github.com/drsound/polywan
 After=nftables.service network.target
 # Restarts (Restart=always below, also after the watchdog) are never

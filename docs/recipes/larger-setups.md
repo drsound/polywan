@@ -1,8 +1,9 @@
 # Larger setups
 
-The packaged example has two uplinks and one LAN. This page shows a fuller configuration: an office with three uplinks, a LAN and a DMZ, policies, email and a hook, and metrics. Every part is described in the [configuration reference](../configuration.md).
+The packaged example has two uplinks and one LAN. This page shows a fuller configuration: an office with four uplinks (two fixed lines, a metered 5G backup and a business line reserved to the mail server), a LAN and a DMZ, policies, email and a hook, and metrics. Every part is described in the [configuration reference](../configuration.md).
 
 ```toml
+# The default, written out: when every line fails its checks at once, keep using the best tier.
 [routing]
 all_down_policy = "ready"
 
@@ -14,8 +15,8 @@ interface = "dmz0"
 
 # Two fixed lines share the traffic, roughly 2 to 1.
 [[uplink]]
-name = "fiber"
-description = "Fiber 1 Gbps (provider A)"
+name = "fibre"
+description = "Fibre 1 Gbps (provider A)"
 interface = "wan0"
 priority = 1
 weight = 10
@@ -66,12 +67,14 @@ source = "203.0.113.25"
 gateway = "203.0.113.1"
 nat = "snat"
 
+# The defaults, written out for reference.
 [health]
 interval = "5s"
 timeout = "1s"
 attempts = 2
 required_reachable = 2
 
+# A line that loses more than a fifth of its probes counts as failed.
 [health.quality]
 max_loss = 0.2
 
@@ -94,24 +97,29 @@ family = "ipv4"
 input_interface = "lan0"
 protocol = "udp"
 destination_port = "3478-3481"
-uplink = "fiber"
+uplink = "fibre"
 
+# Collect changes for 30 s into one email.
 [notify]
 coalesce = "30s"
 
+# Email through msmtp (owned by root, as PolyWAN requires).
 [notify.email]
 from = "router@example.com"
 to = ["noc@example.com"]
 sendmail = "/usr/bin/msmtp"
 
+# A chat message for changes of the lines and of the status.
 [[notify.hook]]
 command = ["/usr/local/bin/polywan-to-chat", "--channel", "network"]
 events = ["path_state_changed", "active_set_changed", "status_degraded", "status_recovered"]
 timeout = "5s"
 
+# Members of the Unix group monitoring can read the status and the events.
 [api]
 status_group = "monitoring"
 
+# Prometheus metrics, on the loopback only.
 [metrics]
 listen = "127.0.0.1:9750"
 ```
@@ -120,5 +128,9 @@ Notes:
 
 - The 5G line carries only IPv4 here: IPv6 uses only the two fixed lines. When both lose their link, new IPv6 connections are rejected while IPv4 ones use the 5G line, and hosts with both families fall back to IPv4. When both are only failing their checks, IPv4 uses the healthy 5G line, while IPv6, which has no healthy uplink left, keeps using the fixed lines under `all_down_policy = "ready"`.
 - The business line has no `priority`: inbound connections to its addresses (port forwarding to the DMZ, see [port forwarding](port-forwarding.md)), its probes and the `smtp-out` policy use it; nothing else does. With `fallback = "block"`, mail waits in the server's queue while the line is down instead of leaving from an address with the wrong reverse DNS.
-- `max_loss = 0.2` takes a line out of use when more than a fifth of its probes are lost over the last six rounds, even if enough targets still answer.
-- Members of `monitoring` can read the status and events; members of `polywan` control the daemon (see [API](../api.md)).
+- `max_loss = 0.2` makes a round fail when more than a fifth of the probes of the last six rounds were lost, even if enough targets still answer; after `fall` such rounds in a row the line is taken out of use.
+- Members of `monitoring` can read the status and events; members of `polywan` control the daemon (see [who can do what](../api.md#who-can-do-what)).
+
+## What was tested
+
+The configuration is validated by the test suite against the parser; it is not run as a whole. Each part follows the behaviour described in the [configuration reference](../configuration.md) and [how PolyWAN works](../how-it-works.md).

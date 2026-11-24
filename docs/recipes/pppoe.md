@@ -32,7 +32,7 @@ The password goes in `/etc/ppp/chap-secrets` (or `pap-secrets`), readable by roo
 
 Start it with `pon dsl`, or at boot from `/etc/network/interfaces` (`auto dsl` / `iface dsl inet ppp` / `provider dsl`) or a systemd unit of your own.
 
-- `noauth`: the router authenticates itself to the provider with the password below, but does not ask the provider to authenticate itself, which providers normally do not do. Without it, pppd demands that authentication whenever the router already has a default route, as it has through the other uplinks, and the session never comes up.
+- `noauth`: the router authenticates itself to the provider with the password in `chap-secrets`, but does not ask the provider to authenticate itself, which providers normally do not do. Without it, pppd demands that authentication whenever the router already has a default route, as it has through the other uplinks, and the session never comes up.
 - `unit 0` names the interface `ppp0`, so that the name in PolyWAN's configuration stays right across reconnections; another PPP link on the router takes another unit number.
 - `nodefaultroute`: PolyWAN needs no default route for IPv4 over a point-to-point link; it routes through `ppp0` directly. pppd's `defaultroute` is harmless if you want one, for the router's own use when PolyWAN is stopped.
 - `persist`, `maxfail 0` and `holdoff` make pppd reconnect forever; `lcp-echo-interval` and `lcp-echo-failure` make it notice a dead session in about 30 seconds. PolyWAN's probes usually notice it first and take the uplink out of use.
@@ -40,7 +40,7 @@ Start it with `pon dsl`, or at boot from `/etc/network/interfaces` (`auto dsl` /
 
 ## IPv6 over PPP
 
-With `+ipv6`, pppd negotiates link-local addresses; the provider then sends Router Advertisements over the link, and the kernel must process them to configure an address and the default route. Because PolyWAN enables IPv6 forwarding, the kernel ignores Router Advertisements on interfaces with the default `accept_ra = 1`; and because `ppp0` is created anew at each connection, the setting must be the default for new interfaces. In `/etc/sysctl.d/90-ppp-ra.conf`:
+With `+ipv6`, pppd negotiates link-local addresses; the provider then sends Router Advertisements over the link, and the kernel must process them to configure an address and the default route. Because PolyWAN enables IPv6 forwarding on a router (see [Router Advertisements on the uplinks](ipv6.md#router-advertisements-on-the-uplinks)), the kernel ignores Router Advertisements on interfaces with the default `accept_ra = 1`; and because `ppp0` is created anew at each connection, the setting must be the default for new interfaces. In `/etc/sysctl.d/90-ppp-ra.conf`:
 
 ```text
 net.ipv6.conf.default.accept_ra = 2
@@ -87,14 +87,16 @@ Then `nmcli connection reload` and `nmcli connection up dsl`. `nmcli connection 
 
 ## PolyWAN
 
-The PPPoE line as a third uplink, the last resort, next to two Ethernet uplinks:
+The PPPoE line as a third uplink, used only while both Ethernet uplinks are unusable:
 
 ```toml
+# The LAN.
 [[downlink]]
 interface = "lan0"
 
+# wan0 and wan1 share the preferred priority.
 [[uplink]]
-name = "fiber"
+name = "fibre"
 interface = "wan0"
 priority = 1
 
@@ -115,6 +117,7 @@ nat = "masquerade"
 [uplink.ipv6]
 nat = "masquerade"
 
+# The PPPoE line, used only while wan0 and wan1 are unusable.
 [[uplink]]
 name = "dsl"
 interface = "ppp0"
@@ -144,13 +147,13 @@ table inet mss {
 
 ## Flow offload
 
-With [flow offload](../how-it-works.md#flow-offload) on (the default), PolyWAN accelerates the line's established connections once it knows the Ethernet device under the session, which the kernel does not tell. Here it reads it from the options of the line's pppd (`plugin pppoe.so` and `nic-wan2` in `/etc/ppp/peers/dsl`); a line of NetworkManager is identified through NetworkManager instead. The daemon's log confirms it:
+With [flow offload](../flow-offload.md#flow-offload) in effect (`routing.flow_offload = "auto"`, the default), PolyWAN accelerates the line's established connections once it knows the Ethernet device under the session, which the kernel does not tell. Here it reads it from the options of the line's pppd (`plugin pppoe.so` and `nic-wan2` in `/etc/ppp/peers/dsl`); a line of NetworkManager is identified through NetworkManager instead. The daemon's log confirms it:
 
 ```text
 ppp0: a PPPoE line over wan2, as its pppd's options say
 ```
 
-and `polywan status` shows the uplink as eligible. After editing the line's options, restart the connection (`poff dsl`, then `pon dsl`): PolyWAN does not trust options files changed after pppd started. On Linux 6.19 to 7.0 (Ubuntu 26.04's kernel among them) the line is not accelerated, with the reason `kernel_pppoe`, because these kernels send accelerated PPPoE packets without the provider's hardware address; its connections take the normal path, and from Linux 7.1 the line is accelerated. [PPPoE lines](../how-it-works.md#pppoe-lines) lists the cases PolyWAN cannot identify.
+and `polywan status --json` shows the uplink's `offload` as `eligible`. After editing the line's options, restart the connection (`poff dsl`, then `pon dsl`): PolyWAN does not trust options files changed after pppd started. On Linux 6.19 to 7.0 (Ubuntu 26.04's kernel among them) the line is not accelerated, with the reason `kernel_pppoe`, because these kernels send accelerated PPPoE packets without the provider's hardware address; its connections take the normal path, and from Linux 7.1 the line is accelerated. [PPPoE lines](../flow-offload.md#pppoe-lines) lists the cases PolyWAN cannot identify.
 
 ## What was tested
 

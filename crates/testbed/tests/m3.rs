@@ -1802,7 +1802,8 @@ fn as25_sendmail_failures_are_bounded_and_retried() -> Result<()> {
         let expected = Duration::from_millis(500 * minutes);
         assert!(
             since >= expected && since < expected + Duration::from_millis(1500),
-            "{minutes}: {since:?}"
+            "{minutes}: {since:?} (the first attempt at {:?}, for the load's latency record)",
+            tries[0].at
         );
     }
     f.wait_log(&t, "email submitted", submitted + 1, Duration::from_secs(5))?;

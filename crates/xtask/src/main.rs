@@ -3,6 +3,8 @@
 //! they cannot drift from the CLI, and the third-party notices. Never part
 //! of a release binary.
 
+#![forbid(unsafe_code)]
+
 mod licenses;
 mod schema;
 
@@ -192,9 +194,9 @@ fn synopsis(c: &clap::Command) -> Vec<roff::Inline> {
 }
 
 const DESCRIPTION: &[&str] = &[
-    "PolyWAN runs on a Linux router with several internet uplinks. It balances new outgoing connections across the healthy uplinks of the preferred priority group with the kernel's hash-based multipath routing, keeps every connection on the uplink it started on with connection marks and policy routing, and answers inbound connections through the uplink they arrived on. It probes the internet through every uplink, for IPv4 and IPv6 independently, and can apply policies that route selected traffic through a chosen uplink. Uplinks may use static, DHCP, SLAAC or PPP addressing; PolyWAN discovers their addresses and gateways and coexists with the default routes of the operating system.",
+    "PolyWAN routes a Linux machine's connections over several internet uplinks: a router's, with internal networks (downlinks), or a single machine's, such as a laptop (host mode). It balances new outgoing connections across the healthy uplinks of the best tier with the kernel's hash-based multipath routing, pins tracked connections to their selected path with connection marks and policy routing, and answers inbound connections through the uplink they arrived on. UDP recovery can end eligible flows on a failed line so their next packet is routed again. It probes the internet through every uplink, for IPv4 and IPv6 independently. Policies route selected traffic, forwarded or the machine's own (by user, service, program or application), through chosen uplinks; declared WireGuard and Tailscale overlays can carry it, and the optional kill switch keeps it from leaving outside them. Uplinks may use static, DHCP, SLAAC or PPP addressing; PolyWAN discovers their addresses and gateways and coexists with the default routes of the operating system.",
     "The daemon (polywan run) manages routing rules and routes in its own ranges, the sysctls it needs, and, in the managed firewall mode, its own nftables table. It normally runs as the systemd service polywan.service, which waits for its readiness and reloads it with systemctl reload polywan. The configuration is /etc/polywan/config.toml; the packages install a commented example, which polywan generate-config also prints.",
-    "The other commands talk to the running daemon through its API sockets, or act offline while it is stopped. status and events use the status socket, readable by every local user unless api.status_group restricts it; drain, undrain, reload, notify-test and forget use the control socket, which root and the members of the polywan group (api.group) can use: membership of that group grants full control. The commands never read the configuration to find a socket; --socket selects another path.",
+    "The other commands talk to the running daemon through its control and status sockets, or work without it. status and events use the status socket, readable by every local user unless api.status_group restricts it; drain, undrain, portal-login, reload, notify-test, forget, reset-udp-flows, launch and attach --pid use the control socket, which root and the members of the polywan group (api.group) can use: membership of that group grants full control. attach --unit is the start-up handshake that systemd runs, as root, for each registered service. The commands never read the configuration to find a socket; --socket selects another path.",
 ];
 
 const SECTIONS: &[(&str, &[(&str, &str)])] = &[
@@ -211,7 +213,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "/var/lib/polywan",
-                "The state directory (state_dir): the manifest of the installed artifacts and of the numbers given to uplinks, overlays, selections and groups, the window record, the drain state and the health checkpoint; mode 0700.",
+                "The state directory (state_dir): the manifest of the installed artifacts and of the numbers given to uplinks, overlays, selections and groups, the drain state, the health checkpoint, and the records the daemon keeps across restarts (the DNS bootstrap window, the overlays, the attached groups) and the email state; mode 0700.",
             ),
             (
                 "/run/polywan/api.sock",
@@ -222,8 +224,12 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "The status socket (api.status_socket), mode 0666, or 0660 with api.status_group.",
             ),
             (
+                "/run/polywan/sockets.json",
+                "The record of the sockets PolyWAN published, which tells it which socket files are its own.",
+            ),
+            (
                 "/run/polywan/lock",
-                "The instance lock, held by the daemon and by the offline commands (cleanup, notify-test --offline, forget without a running daemon).",
+                "The instance lock, held by polywan run and by cleanup, notify-test --offline, forget without a running daemon, and remove-offload.",
             ),
         ],
     ),
@@ -236,7 +242,11 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ),
             (
                 "NOTIFY_SOCKET",
-                "Set by systemd: the daemon reports READY=1 once its API sockets are open and its first reconciliation attempt has completed or reported a failure, STATUS= with a one-line summary, and STOPPING=1 at shutdown; never with --dry-run.",
+                "Set by systemd: the daemon reports READY=1 once its control and status sockets are open and its first reconciliation attempt has completed or reported a failure, STATUS= with a one-line summary, and STOPPING=1 at shutdown; never with --dry-run.",
+            ),
+            (
+                "WATCHDOG_USEC",
+                "Set by systemd with WatchdogSec= (30 s in the packaged unit): the daemon sends WATCHDOG=1 through NOTIFY_SOCKET while it works normally, and systemd restarts it when the keep-alives stop; see the installation guide.",
             ),
         ],
     ),
@@ -261,7 +271,11 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("2", "A usage error."),
             (
                 "78",
-                "polywan run only: the configuration refused startup. It cannot be read, parsed or validated, a configured path fails the ownership and permission checks, a configured account is absent or prohibited, or it conflicts with the structural settings or uplink identities recorded in the manifest. The service does not restart after this status.",
+                "polywan run only: the configuration refused startup. It cannot be read, parsed or validated; a configured path fails the ownership and permission checks; a configured account is absent or prohibited; it conflicts with the structural settings recorded in the manifest; it has local policies that need groups while groups are unavailable; the state directory holds a manifest this release does not recognise, or PolyWAN's objects exist without a manifest; or a socket path is occupied by something PolyWAN cannot identify as its own. The service does not restart after this status.",
+            ),
+            (
+                "126, 127",
+                "polywan launch only: PolyWAN accepted the launch, but PROGRAM cannot be run (126) or is not found (127).",
             ),
         ],
     ),

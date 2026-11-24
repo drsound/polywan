@@ -4,7 +4,7 @@ A reverse-path filter drops packets whose source address would not be routed bac
 
 ## IPv4: the kernel's filter
 
-For IPv4, PolyWAN sets the kernel's filter on each uplink to loose mode (`rp_filter = 2`) together with `src_valid_mark = 1`: a packet is accepted if any route leads back to its source, and the check uses the mark PolyWAN gives to the connection on arrival. Leave both as PolyWAN sets them; PolyWAN never changes `net.ipv4.conf.all.rp_filter`, which the kernel combines with each interface's value by taking the higher. Strict mode (`rp_filter = 1`) on an uplink would drop inbound traffic of connections whose replies PolyWAN routes by mark.
+For IPv4, PolyWAN sets (with `routing.manage_sysctls = true`, the default) the kernel's filter on each uplink to loose mode (`rp_filter = 2`) together with `src_valid_mark = 1`: a packet is accepted if any route leads back to its source, and the check uses the mark PolyWAN gives to the connection on arrival. Leave both as PolyWAN sets them, or set them yourself with `manage_sysctls = false`; PolyWAN never changes `net.ipv4.conf.all.rp_filter`, which the kernel combines with each interface's value by taking the higher. Strict mode (`rp_filter = 1`) on an uplink would drop inbound traffic of connections whose replies PolyWAN routes by mark.
 
 The `from` rules that PolyWAN installs for every uplink address also serve this check: replies to the probes carry no mark, and pass the check through the rule of the probe's source address. Do not remove or override those rules.
 
@@ -33,7 +33,7 @@ table inet rpfilter {
 ```
 
 - `fib saddr . mark . iif oif missing` looks up the route back to the source, with the packet's mark, constrained to the arrival interface, and drops the packet when there is none. Thanks to the mark, inbound connections and the replies of outgoing ones pass through the uplink they belong to; thanks to PolyWAN's `from` rules, so do probe replies, which carry no mark.
-- Neighbor discovery, Router Advertisements and duplicate address detection, including solicitations from the unspecified address, pass without exceptions.
+- Neighbour discovery, Router Advertisements and duplicate address detection, including solicitations from the unspecified address, pass without exceptions.
 
 Without the mark in the lookup (the common `fib saddr . iif oif missing drop`), the check ignores which uplink a connection belongs to. Traffic addressed to an uplink's own address still passes, through that address's `from` rule, but traffic for other addresses does not: with `nat = "none"`, for example, packets arriving on an uplink for a LAN host are checked against the balancing route, and dropped on every uplink but the one the hash happens to choose, and on all of them while the active set is empty.
 

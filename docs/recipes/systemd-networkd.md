@@ -1,10 +1,10 @@
 # Debian with systemd-networkd
 
-A Debian router whose interfaces systemd-networkd configures: two uplinks with DHCP and Router Advertisements, and a LAN. PolyWAN works with any systemd-networkd that keeps its hands off PolyWAN's rules and routes, which takes one setting.
+A Debian router whose interfaces systemd-networkd configures: two uplinks with DHCP and Router Advertisements, and a LAN. PolyWAN works with any systemd-networkd that keeps its hands off PolyWAN's rules and routes, which takes one drop-in with two settings.
 
 ## Keep systemd-networkd off PolyWAN's rules and routes
 
-By default, systemd-networkd deletes every routing rule and route that its `.network` files do not describe, PolyWAN's included. PolyWAN refuses to start while systemd-networkd runs with that behaviour, and `polywan check-config` reports it. Turn it off with a drop-in, `/etc/systemd/networkd.conf.d/polywan.conf`:
+By default, systemd-networkd deletes every routing rule and route that its `.network` files do not describe, PolyWAN's included. PolyWAN refuses to start while systemd-networkd runs with that behaviour, and `polywan check-config` reports it ([`networkd_manages_foreign`](../limits.md#networkd_manages_foreign)). Turn it off with a drop-in, `/etc/systemd/networkd.conf.d/polywan.conf`:
 
 ```ini
 [Network]
@@ -71,11 +71,13 @@ LAN hosts then get IPv6 addresses from the ULA prefix, which PolyWAN masquerades
 `/etc/polywan/config.toml`:
 
 ```toml
+# The LAN configured above.
 [[downlink]]
 interface = "lan0"
 
+# wan0, with weight 10: twice the new connections of wan1.
 [[uplink]]
-name = "fiber"
+name = "fibre"
 interface = "wan0"
 priority = 1
 weight = 10
@@ -83,9 +85,11 @@ weight = 10
 [uplink.ipv4]
 nat = "masquerade"
 
+# The LAN's ULA prefix (fd00:1::/64) is translated to the uplink's address.
 [uplink.ipv6]
 nat = "masquerade"
 
+# wan1, same priority, weight 5.
 [[uplink]]
 name = "cable"
 interface = "wan1"

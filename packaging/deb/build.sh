@@ -81,13 +81,17 @@ Suggests: msmtp
 Section: net
 Priority: optional
 Homepage: https://github.com/drsound/polywan
-Description: multi-uplink policy routing daemon for Linux routers
- PolyWAN balances new outgoing connections across the healthy internet
- uplinks of a Linux router with hash-based multipath routing, keeps every
- connection on the uplink it started on, and probes every uplink for IPv4
- and IPv6 independently. It manages its own policy routing rules, routing
- tables and nftables table, and offers a status API, a command line
- interface, Prometheus metrics, event hooks and email notifications.
+Description: multi-WAN routing and failover for Linux
+ PolyWAN balances new connections across the healthy internet uplinks of
+ a Linux router, server or laptop with hash-based multipath routing,
+ pins tracked connections to their selected path, and probes every
+ uplink for IPv4 and IPv6 independently. It routes through declared
+ WireGuard and Tailscale VPNs with an optional kill switch, accelerates
+ forwarded connections with flow offload, and applies policies to
+ forwarded traffic and to the machine's own services and programs. It
+ manages its own policy routing rules, routing tables and nftables table,
+ and offers a status API, a command line interface, Prometheus metrics,
+ event hooks and email notifications.
  .
  The service is installed neither enabled nor started; the example
  configuration is /usr/share/doc/polywan/examples/config.toml.

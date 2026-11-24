@@ -58,13 +58,13 @@ apt install ./polywan_2.1.0-1_amd64.deb
 The package installs:
 
 - `/usr/bin/polywan`, the man page `polywan(8)` and completions for bash, zsh and fish;
-- the unit `polywan.service`, neither enabled nor started, and the [generator](how-it-works.md#services-and-slices) `/usr/lib/systemd/system-generators/polywan-generator`, a link to the binary, which gives registered services their start-up handshake;
+- the unit `polywan.service`, neither enabled nor started, and the [generator](local-policies.md#services-and-slices) `/usr/lib/systemd/system-generators/polywan-generator`, a link to the binary, which gives registered services their start-up handshake;
 - the group `polywan` (through `systemd-sysusers`), with no members: its members control the daemon (see [API](api.md#who-can-do-what));
 - the example configuration `/usr/share/doc/polywan/examples/config.toml`, not an active configuration.
 
 It depends on `nftables` and `netbase`, recommends the system and user message buses and `libpam-systemd` (for local policies on services, the launcher and applications), and suggests `msmtp`, for [email](email.md). Then [configure and start it](#configuring-and-starting).
 
-**Upgrade** by installing the newer package the same way: `apt install ./polywan_2.1.1-1_amd64.deb`. The package restarts the daemon only if it was running, keeps the unit's enablement and masking, and reloads systemd, so that the registered services' handshakes run the new binary. See [upgrades and downgrades](#upgrades-and-downgrades).
+**Upgrade** by installing the newer package the same way: `apt install ./polywan_2.1.1-1_amd64.deb`; a running daemon is restarted, a stopped one stays stopped (see [upgrades and downgrades](#upgrades-and-downgrades)).
 
 **Remove** with `apt remove polywan`, or `apt purge polywan` to delete the state directory too: see [removing PolyWAN](#removing-polywan).
 
@@ -76,7 +76,7 @@ For Fedora, and for RHEL 10 and its derivatives (AlmaLinux 10, Rocky Linux 10), 
 dnf install ./polywan-2.1.0-1.x86_64.rpm
 ```
 
-It installs the same files as the Debian package, at the same paths, and depends on `nftables` and `systemd`; it suggests `msmtp`. The package is tested with SELinux enforcing, with Fedora 44's and AlmaLinux 10's default policy, and needs no policy module. Then [configure and start it](#configuring-and-starting).
+It installs the same files as the Debian package (the zsh completion and the licences at Fedora's usual paths), and depends on `nftables` and `systemd`; it suggests `msmtp`. The package is tested with SELinux enforcing, with Fedora 44's and AlmaLinux 10's default policy, and needs no policy module. Then [configure and start it](#configuring-and-starting).
 
 The `.rpm` is not signed with an OpenPGP key: its checksum and attestation (see [verifying a download](#verifying-a-download)) take that role. dnf does not check the signatures of local package files unless `localpkg_gpgcheck` is turned on, which is not the default. If your system turns it on, dnf refuses the package as unsigned: after verifying it, install it with that one check off for this one command, which leaves the checks of your repositories' packages in place:
 
@@ -86,9 +86,9 @@ dnf --setopt=localpkg_gpgcheck=0 install ./polywan-2.1.0-1.x86_64.rpm
 
 A system whose rpm policy itself requires signed packages refuses it all the same; use the static binary there.
 
-**Upgrade** with `dnf upgrade ./polywan-2.1.1-1.x86_64.rpm`: as with the Debian package, a running daemon is restarted, a stopped one stays stopped, enablement and masking are kept and systemd is reloaded.
+**Upgrade** with `dnf upgrade ./polywan-2.1.1-1.x86_64.rpm`; as with the Debian package, a running daemon is restarted (see [upgrades and downgrades](#upgrades-and-downgrades)).
 
-**Remove** with `dnf remove polywan`: it stops the daemon, disables the unit, runs `polywan cleanup` (see [removing PolyWAN](#removing-polywan)) and reloads systemd. There is no purge: once the cleanup succeeded, delete `/var/lib/polywan` yourself if you no longer need it.
+**Remove** with `dnf remove polywan`, which also runs `polywan cleanup` (see [removing PolyWAN](#removing-polywan)). There is no purge: once the cleanup succeeded, delete `/var/lib/polywan` yourself if you no longer need it.
 
 ## From the AUR
 
@@ -106,7 +106,7 @@ It depends on `nftables` and `systemd`, and lists `msmtp` as optional. The `poly
 
 **Upgrade** as any AUR package (your helper, or `git pull` and `makepkg -si` again). Following Arch Linux's convention, the upgrade **leaves a running daemon running the earlier version** and says so: run `systemctl restart polywan` to use the new one. Until then, registered services that start run the new handshake, which works with the earlier daemon.
 
-**Remove** with `pacman -R polywan-bin`: it stops and disables the daemon and runs `polywan cleanup` (see [removing PolyWAN](#removing-polywan)). There is no purge: once the cleanup succeeded, delete `/var/lib/polywan` yourself if you no longer need it.
+**Remove** with `pacman -R polywan-bin`, which also runs `polywan cleanup` (see [removing PolyWAN](#removing-polywan)). There is no purge: once the cleanup succeeded, delete `/var/lib/polywan` yourself if you no longer need it.
 
 ## From the static binary
 
@@ -175,7 +175,7 @@ With a Rust toolchain (1.89 or later), `cargo install polywan` builds the latest
    install -D -m 0600 /usr/share/doc/polywan/examples/config.toml /etc/polywan/config.toml
    ```
 
-   Edit it: the interfaces of your downlinks and uplinks, their ids, names, priorities and weights, and NAT (see the [configuration reference](configuration.md) and the [recipes](recipes/)). The file and its directories must belong to root and not be writable by others.
+   Edit it: the interfaces of your downlinks and uplinks, the uplinks' names, priorities and weights, and NAT (PolyWAN numbers the uplinks itself) (see the [configuration reference](configuration.md) and the [recipes](recipes/)). The file and its directories must belong to root and not be writable by others.
 2. If systemd-networkd manages the router's interfaces, disable its management of foreign rules and routes, or PolyWAN refuses to start (see the [systemd-networkd recipe](recipes/systemd-networkd.md)).
 3. Check the configuration and the system:
 
@@ -183,8 +183,8 @@ With a Rust toolchain (1.89 or later), `cargo install polywan` builds the latest
    polywan check-config
    ```
 
-   It reports errors (the daemon would refuse to start) and warnings (things to know about).
-4. Optionally, see what PolyWAN would do: `polywan export-nft` prints its nftables table, and `polywan run --dry-run` computes every routing change once, logs it and exits without applying anything.
+   It reports findings: errors, warnings and information, each explained by its code in [limits and compatibility](limits.md). Resolve the errors before starting, apart from [`kill_switch_unmanaged_family`](limits.md#kill_switch_unmanaged_family) with global addresses, which a start accepts in a degraded state.
+4. Optionally, see what PolyWAN would do: `polywan export-nft` prints its nftables table, and `polywan run --dry-run` computes every routing change once, logs it and exits without applying anything (see [the command line](api.md#the-command-line)).
 5. Start it, now and at every boot:
 
    ```sh
@@ -194,11 +194,11 @@ With a Rust toolchain (1.89 or later), `cargo install polywan` builds the latest
 
 `systemctl start` returns once PolyWAN has opened its sockets and made its first attempt to install its routing, successful or not. That the service is running, or that a reload succeeded, says nothing about the uplinks' health: `polywan status` does. If the configuration is refused, the service fails with exit status 78 and systemd does not restart it until you start it again; other failures are restarted after 5 seconds. See [troubleshooting](troubleshooting.md#the-daemon-does-not-start).
 
-Membership of `polywan` is needed for `drain`, `undrain`, `reload`, `notify-test`, `launch` and `attach`; `status` and `events` work for every local user unless you restrict them (see [API](api.md)).
+Membership of `polywan` is needed for the commands that act on the daemon (`drain`, `reload`, `portal-login` and the others listed in [the command line](api.md#the-command-line)); `status` and `events` work for every local user unless you restrict them (see [who can do what](api.md#who-can-do-what)).
 
 ## Without systemd
 
-`polywan run` runs the daemon in the foreground, logging to standard error; it creates `/var/lib/polywan` and `/run/polywan` if they are missing. Under another service manager, run it as root, restart it when it exits with a status other than 0 and 78 (it supports systemd's watchdog protocol, `WATCHDOG_USEC`, only through `NOTIFY_SOCKET`), and send SIGTERM to stop it and SIGHUP to reload its configuration (`polywan reload` reloads and waits for the result). After every exit of the daemon, whatever its status, run `polywan remove-offload` as root before starting it again, as the unit's `ExecStopPost=` does: it removes the flowtable of [flow offload](how-it-works.md#stopping-crashes-and-other-service-managers), which would otherwise keep accelerating connections after a crash along routes and filtering that nothing updates any more. It behaves the same as under systemd except for the sandbox, which only the unit provides. `polywan run --dry-run` is not a service mode: it computes one plan, logs it and exits.
+`polywan run` runs the daemon in the foreground, logging to standard error; it creates `/var/lib/polywan` and `/run/polywan` if they are missing. Under another service manager, run it as root, restart it when it exits with a status other than 0 and 78 (it supports systemd's watchdog protocol, `WATCHDOG_USEC`, only through `NOTIFY_SOCKET`), and send SIGTERM to stop it and SIGHUP to reload its configuration (`polywan reload` reloads and waits for the result). After every exit of the daemon, whatever its status, run `polywan remove-offload` as root before starting it again, as the unit's `ExecStopPost=` does: it removes the flowtable of [flow offload](flow-offload.md#stopping-crashes-and-other-service-managers), which would otherwise keep accelerating connections after a crash along routes and filtering that nothing updates any more. It behaves the same as under systemd except for the sandbox, which only the unit provides. `polywan run --dry-run` is not a service mode: it computes one plan, logs it and exits.
 
 ## Changing the unit
 
@@ -274,21 +274,21 @@ A binary built by `cargo install` does not match the release's debug files.
 
 ## Upgrades and downgrades
 
-An upgrade of the `.deb` or the `.rpm` restarts the daemon only if it was running; the AUR package leaves it running the earlier version until you restart it; with the static binary you restart it yourself. Every package keeps the unit's enablement and masking and reloads systemd, so that the registered services' handshakes run the new binary. With the default `routing.on_shutdown = "keep"`, the routing stays installed across the restart and the new daemon adopts what is intact: when the state files are of the new release's format and nothing else changed meanwhile, established connections continue and health checks resume after the restart. Separately, with the kill switch on, on the kernels that see a new interval set empty while they commit a ruleset (measured on 6.18.50, 7.0 and 7.1; later releases until they carry the upstream fix), a connection to a line's local network that sends at the instant the table is created again can be reset (see [connections break](troubleshooting.md#connections-break)). While the earlier daemon still runs after its binary was replaced, the handshake, the launcher and the command line keep working with it, between releases of 2.1 and later; when it exits, the unit's `ExecStopPost=` runs the new binary.
+An upgrade of the `.deb` or the `.rpm` restarts the daemon only if it was running; the AUR package leaves it running the earlier version until you restart it; with the static binary you restart it yourself. Every package keeps the unit's enablement and masking and reloads systemd, so that the registered services' handshakes run the new binary. With the default `routing.on_shutdown = "keep"`, the routing stays installed across the restart and the new daemon adopts what is intact: when the state files are of the new release's format and nothing else changed meanwhile, established connections continue and health checks resume after the restart. With the kill switch on, some recent kernels can reset a connection to a line's local network at the instant of the restart (see [connections break](troubleshooting.md#connections-break)). While the earlier daemon still runs after its binary was replaced, the handshake, the launcher and the command line keep working with it, between releases of 2.1 and later; when it exits, the unit's `ExecStopPost=` runs the new binary.
 
-From 2.1 on, within 2.x, the configuration, the command line, the `/v1` API and the metric names stay compatible. Every file in `/var/lib/polywan` starts with a line naming its kind and format. The manifest keeps one format for all of PolyWAN 2.x from 2.1 on, extended only by additions, so that every later 2.x release reads the manifests of earlier ones and keeps the numbers and settings they recorded. The other files (the drain state, the health checkpoint and the rest) are never converted: one of another format is discarded with a line in the log, and a discarded drain state is reported with the uplinks that were drained, which start undrained. What a discarded file recorded is then lost, which can interrupt connections: without the health checkpoint, for example, a line's gateway that PolyWAN was keeping after its provider withdrew it is forgotten (`gateway_lost`). The release notes say when a release changes a file's format. Downgrades are not supported: a manifest of a later format, of another major version, or one that cannot be read stops the daemon with exit status 78; see [`state_unrecognised`](limits.md#state_unrecognised).
+From 2.1 on, within 2.x, the configuration, the command line, the `/v1` API and the metric names stay compatible. Every file in `/var/lib/polywan` starts with a line naming its kind and format. The manifest keeps one format for all of PolyWAN 2.x from 2.1 on, extended only by additions, so that every later 2.x release reads the manifests of earlier ones and keeps the numbers and settings they recorded. The other files (the drain state, the health checkpoint and the rest) are never converted: one of another format is discarded with a line in the log, and a discarded drain state is reported with the uplinks that were drained, which start undrained. What a discarded file recorded is then lost, which can interrupt connections: without the health checkpoint, for example, a line's gateway that PolyWAN was keeping after its provider withdrew it is forgotten (`gateway_lost`). The [release notes](../CHANGELOG.md) say when a release changes a file's format. Downgrades are not supported: a manifest of a later format, of another major version, or one that cannot be read stops the daemon with exit status 78; see [`state_unrecognised`](limits.md#state_unrecognised). A **clean start** removes what an earlier installation left and starts PolyWAN from an empty state directory: with the release that installed the routing, `systemctl stop polywan` and `polywan cleanup`, then the start; when that release is no longer available, [`state_unrecognised`](limits.md#state_unrecognised) gives the steps.
 
-**Coming from 2.0.** PolyWAN 2.1 does not read the state of 2.0: started over 2.0's manifest, it stops with exit status 78 and the clean-start procedure. Upgrade in this order: with 2.0 still installed, `systemctl stop polywan`, then `polywan cleanup` (with `--config PATH` for a configuration elsewhere), which removes 2.0's routing and its manifest, and go on only once it succeeded; install 2.1; run `polywan check-config`, since some settings and defaults changed (the release notes list them), and start 2.1 only once it reports no error. Between the cleanup and the start, the machine routes as its operating system configures it.
+**Coming from 2.0.** PolyWAN 2.1 does not read the state of 2.0: started over 2.0's manifest, it stops with exit status 78 and asks for a clean start. Upgrade in this order instead, which is that clean start: with 2.0 still installed, `systemctl stop polywan`, then `polywan cleanup` (with `--config PATH` for a configuration elsewhere), which removes 2.0's routing and its manifest, and go on only once it succeeded; install 2.1; run `polywan check-config`, since some settings and defaults changed (the [release notes](../CHANGELOG.md) list them), and start 2.1 only once it reports no error. Between the cleanup and the start, the machine routes as its operating system configures it.
 
 ## Stopping
 
-`systemctl stop polywan` with the default `routing.on_shutdown = "keep"` leaves the routing as it is, without health checks: a failed uplink stays in use until the daemon is back. To remove PolyWAN's routing, stop the daemon and run `polywan cleanup`, which removes its rules, routes and nftables table and restores the system settings it changed (where they still have the value it set). With `on_shutdown = "cleanup"`, every stop does the same.
+`systemctl stop polywan` with the default `routing.on_shutdown = "keep"` leaves the routing as it is, without health checks: a failed uplink stays in use until the daemon is back. With the kill switch on, its filter stays too, unrepaired, so nothing leaves outside the VPN until PolyWAN starts again or `polywan cleanup` removes it ([the kill switch](vpns-and-kill-switch.md#the-kill-switch)). To remove PolyWAN's routing, stop the daemon and run `polywan cleanup`, which removes its rules, routes and nftables table and restores the system settings it changed (where they still have the value it set). With `on_shutdown = "cleanup"`, every stop does the same.
 
-The unit gives the daemon 30 seconds to stop. If a cleanup is interrupted (by that timeout, a crash or a failed kernel operation), the manifest in `/var/lib/polywan` keeps the record of what was installed: run `polywan cleanup` again, as many times as needed; it deletes the manifest only once everything is removed.
+The unit gives the daemon 30 seconds to stop. If a cleanup is interrupted (by that timeout, a crash or a failed kernel operation), the manifest in `/var/lib/polywan` keeps the record of what was installed: run `polywan cleanup` again, as many times as needed; it deletes the manifest only once everything is removed. The order of these steps is in [starting, stopping and cleaning up](how-it-works.md#starting-stopping-and-cleaning-up).
 
 ## Removing PolyWAN
 
-Removing a package (`apt remove polywan`, `dnf remove polywan`, `pacman -R polywan-bin`) stops the service and runs `polywan cleanup` with `/etc/polywan/config.toml` before removing the binary, then reloads systemd, so that the generator's drop-ins disappear from the registered services. It skips the cleanup, and says so with instructions, when the daemon could not be stopped, when the configuration file is missing, or in a chroot or an alternative root, where the networking may not be the system's; removal continues anyway. With a configuration elsewhere (see [changing the unit](#changing-the-unit)), stop the daemon and run `polywan cleanup --config PATH` yourself first. If routing was left behind, install PolyWAN again (a package or the static binary) and run `polywan cleanup --config PATH`.
+Removing a package (`apt remove polywan`, `dnf remove polywan`, `pacman -R polywan-bin`) stops the service and runs `polywan cleanup` with `/etc/polywan/config.toml` before removing the binary, then reloads systemd, so that the generator's drop-ins disappear from the registered services. It skips the cleanup, and says so with instructions, when the daemon could not be stopped, when the configuration file is missing, or in a chroot or an alternative root, where the networking may not be the system's; removal continues anyway. With a configuration elsewhere (see [changing the unit](#changing-the-unit)), stop the daemon and run `polywan cleanup --config PATH` yourself first. If routing was left behind, install PolyWAN again (a package or the static binary) and run `polywan cleanup --config PATH`. After a removal in a chroot or an alternative root, do it on the target system itself: boot it, stop PolyWAN there, restore the configuration this installation used, then run `polywan cleanup --config PATH` there, never inside the chroot, whose networking is not the system's.
 
 The `.rpm` and the AUR package also disable the unit; the Debian package forgets the enablement at purge.
 

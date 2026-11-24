@@ -1,6 +1,6 @@
 [package]
 name = "polywan"
-description = "Multi-uplink policy routing daemon for Linux routers"
+description = "Multi-WAN routing and failover for Linux"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

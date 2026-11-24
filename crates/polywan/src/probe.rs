@@ -25,6 +25,7 @@ use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until, timeout_at};
+use tracing::debug;
 
 use crate::config::Target;
 use crate::model::PathKey;
@@ -446,10 +447,28 @@ async fn target_attempts(spec: &Spec, name: &Name, icmp: Option<&Icmp>, target: 
     for _ in 0..spec.attempts {
         *tally.started.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         let deadline = Instant::now() + spec.timeout;
-        let rtt = match (target, icmp) {
+        let outcome = match (target, icmp) {
             (Target::Icmp(addr), Some(i)) => i.attempt(addr, deadline).await,
             (Target::Tcp(addr), _) => tcp_attempt(spec, name, addr, deadline).await,
-            (Target::Icmp(_), None) => None,
+            (Target::Icmp(_), None) => Err(Loss::new("no ICMP socket")),
+        };
+        // One line per lost attempt, with its path and its cause, so that
+        // paths probing the same target at once are told apart.
+        let rtt = match outcome {
+            Ok(rtt) => Some(rtt),
+            Err(loss) => {
+                let interface = name.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                debug!(
+                    path = ?spec.path,
+                    %interface,
+                    source = %spec.source,
+                    ?target,
+                    cause = loss.cause,
+                    error = loss.error.as_ref().map(tracing::field::display),
+                    "probe attempt lost"
+                );
+                None
+            }
         };
         tally
             .samples
@@ -483,6 +502,25 @@ fn probe_socket(spec: &Spec, name: &Name, ty: Type, protocol: Protocol) -> io::R
     Ok(s)
 }
 
+/// Why an attempt got no valid reply, for the log.
+struct Loss {
+    cause: &'static str,
+    error: Option<io::Error>,
+}
+
+impl Loss {
+    fn new(cause: &'static str) -> Loss {
+        Loss { cause, error: None }
+    }
+
+    fn with(cause: &'static str, error: io::Error) -> Loss {
+        Loss {
+            cause,
+            error: Some(error),
+        }
+    }
+}
+
 /// How a TCP connection attempt ended.
 enum Tcp {
     /// A SYN-ACK, after this long.
@@ -490,47 +528,53 @@ enum Tcp {
     /// A reset, after this long.
     Refused(Duration),
     /// A timeout or a local error.
-    Lost,
+    Lost(Loss),
 }
 
 /// One TCP connection from a socket bound and marked like a probe's, closed
 /// with a RST (no TIME_WAIT on the router).
 async fn tcp_connect(spec: &Spec, name: &Name, target: SocketAddr, deadline: Instant) -> Tcp {
     let start = Instant::now();
-    let Ok(s) = probe_socket(spec, name, Type::STREAM, Protocol::TCP) else {
-        return Tcp::Lost;
+    let s = match probe_socket(spec, name, Type::STREAM, Protocol::TCP) {
+        Ok(s) => s,
+        Err(e) => return Tcp::Lost(Loss::with("socket", e)),
     };
     let _ = s.set_linger(Some(Duration::ZERO));
     match s.connect(&SockAddr::from(target)) {
         Ok(()) => return Tcp::Accepted(start.elapsed()),
         Err(e) if e.raw_os_error() == Some(EINPROGRESS) => {}
-        Err(_) => return Tcp::Lost,
+        Err(e) => return Tcp::Lost(Loss::with("connect", e)),
     }
     // Tokio 1.53.3 deprecates the safe constructors (RUSTSEC-2026-0386: an
     // `AsyncFd` over a borrowed or closed descriptor); this one owns its
     // socket for its whole life, and `register` would need unsafe code.
     #[allow(deprecated)]
-    let Ok(fd) = AsyncFd::with_interest(s, Interest::WRITABLE) else {
-        return Tcp::Lost;
+    let fd = match AsyncFd::with_interest(s, Interest::WRITABLE) {
+        Ok(fd) => fd,
+        Err(e) => return Tcp::Lost(Loss::with("registration", e)),
     };
-    let Ok(Ok(mut guard)) = timeout_at(deadline, fd.writable()).await else {
-        return Tcp::Lost;
+    let mut guard = match timeout_at(deadline, fd.writable()).await {
+        Ok(Ok(guard)) => guard,
+        Ok(Err(e)) => return Tcp::Lost(Loss::with("readiness", e)),
+        Err(_) => return Tcp::Lost(Loss::new("timeout")),
     };
     let rtt = start.elapsed();
     guard.clear_ready();
     match fd.get_ref().take_error() {
         Ok(None) if fd.get_ref().peer_addr().is_ok() => Tcp::Accepted(rtt),
         Ok(Some(e)) if e.kind() == io::ErrorKind::ConnectionRefused => Tcp::Refused(rtt),
-        _ => Tcp::Lost,
+        Ok(Some(e)) => Tcp::Lost(Loss::with("connection error", e)),
+        Ok(None) => Tcp::Lost(Loss::new("writable without a peer")),
+        Err(e) => Tcp::Lost(Loss::with("socket error unreadable", e)),
     }
 }
 
 /// TCP attempt: a SYN-ACK or a RST on the attempt's own socket is a reply;
 /// anything else, including local errors, is a loss (FR-PROBE-2, 3).
-async fn tcp_attempt(spec: &Spec, name: &Name, target: SocketAddr, deadline: Instant) -> Option<Duration> {
+async fn tcp_attempt(spec: &Spec, name: &Name, target: SocketAddr, deadline: Instant) -> Result<Duration, Loss> {
     match tcp_connect(spec, name, target, deadline).await {
-        Tcp::Accepted(rtt) | Tcp::Refused(rtt) => Some(rtt),
-        Tcp::Lost => None,
+        Tcp::Accepted(rtt) | Tcp::Refused(rtt) => Ok(rtt),
+        Tcp::Lost(loss) => Err(loss),
     }
 }
 
@@ -576,7 +620,7 @@ impl Icmp {
         })
     }
 
-    async fn attempt(&self, target: IpAddr, deadline: Instant) -> Option<Duration> {
+    async fn attempt(&self, target: IpAddr, deadline: Instant) -> Result<Duration, Loss> {
         let token = random::<TOKEN_LEN>();
         let (tx, rx) = oneshot::channel();
         let seq = {
@@ -596,10 +640,14 @@ impl Icmp {
         };
         let _cleanup = Unregister(self, seq);
         let packet = echo_request(self.v6, self.id, seq, &token);
-        if self.fd.get_ref().send_to(&packet, SocketAddr::new(target, 0)).is_err() {
-            return None;
+        if let Err(e) = self.fd.get_ref().send_to(&packet, SocketAddr::new(target, 0)) {
+            return Err(Loss::with("send", e));
         }
-        timeout_at(deadline, rx).await.ok()?.ok()
+        match timeout_at(deadline, rx).await {
+            Ok(Ok(rtt)) => Ok(rtt),
+            Ok(Err(_)) => Err(Loss::new("reply channel closed")),
+            Err(_) => Err(Loss::new("timeout")),
+        }
     }
 
     async fn read_loop(&self) {

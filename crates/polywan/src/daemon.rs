@@ -11452,6 +11452,11 @@ impl Daemon {
         if self.batch_flight.take_if(|s| *s == done.seq).is_none() {
             return;
         }
+        debug!(
+            succeeded = done.succeeded.len(),
+            failed = done.failures.len(),
+            "batch executed"
+        );
         self.dirty = true;
         // FR-OFL-5: PolyWAN's own route and rule changes retire at the
         // batch's completion, never at its dispatch, so that no connection

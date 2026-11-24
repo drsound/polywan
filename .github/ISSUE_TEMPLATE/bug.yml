@@ -54,9 +54,9 @@ body:
     attributes:
       label: Diagnostic report
       description: |
-        Run `sudo polywan bug-report` on the router while the problem is visible (or right after), read the file it writes, then attach it here by dragging it into this box. It removes secrets, notification addresses, hook arguments and public addresses, but it cannot recognise everything: read it before you share it, and remove what you do not want to publish. Attachments to issues are public.
+        Run `sudo polywan bug-report` on the machine running PolyWAN while the problem is visible (or right after), read the file it writes, then attach it here by dragging it into this box. It removes secrets, notification addresses, hook arguments and public addresses, but it cannot recognise everything: read it before you share it, and remove what you do not want to publish. Attachments to issues are public.
 
-        If the command fails, paste its error instead. Never attach a core dump: it is not redacted (see "Debugging a crash or a hang" in the installation guide).
+        If the command fails, paste its error instead. Never attach a core dump: it is not redacted (see [debugging a crash or a hang](https://github.com/drsound/polywan/blob/main/docs/installation.md#debugging-a-crash-or-a-hang)).
     validations:
       required: false
   - type: checkboxes

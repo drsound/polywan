@@ -1,16 +1,16 @@
 # API, command line and access
 
-The running daemon is controlled and observed through an HTTP API on two Unix sockets, which the `polywan` command uses, and through an optional Prometheus endpoint. This page describes who can do what, the commands that talk to the daemon, every endpoint and field of the API, and the accounts PolyWAN looks up. `man 8 polywan` describes every command and option.
+The running daemon is controlled and observed through an HTTP API on two Unix sockets, which the `polywan` command uses, and through an optional Prometheus metrics listener. This page describes who can do what, every command, those that talk to the daemon and those that work without it, every endpoint and field of the API, and the accounts PolyWAN looks up. `man 8 polywan` describes every command and option.
 
 ## Who can do what
 
 | Endpoint | Default path | Owner and mode | Gives |
 |---|---|---|---|
-| Control socket (`api.socket`) | `/run/polywan/api.sock` | root, group `api.group` (default `polywan`), 0660 | every endpoint: status and events, drain, undrain, reload, forget a number, reset UDP flows, notification tests |
+| Control socket (`api.socket`) | `/run/polywan/api.sock` | root, group `api.group` (default `polywan`), 0660 | every endpoint: status and events, and the commands (drain, undrain, portal-login, reload, forget, reset-udp-flows, notify-test, launch, attach) |
 | Status socket (`api.status_socket`) | `/run/polywan/status.sock` | root:root, 0666; with `api.status_group`, root and that group, 0660 | status and events only |
 | Metrics (`metrics.listen`) | disabled | a TCP address, for example `127.0.0.1:9750` | `GET /metrics` only |
 
-**Membership of `api.group` is full control of the daemon.** A member can drain every uplink with `--force` (which leaves the network without new connections), reload the configuration and run the notification commands as root. Grant it only to administrators; the package creates the `polywan` group with no members.
+**Membership of `api.group` is full control of the daemon.** A member can drain every uplink with `--force` (which leaves the network without new connections), reload the configuration, and run the notification test, which runs the mail program as root and the hooks as `notify.hook_user`. Grant it only to administrators; the package creates the `polywan` group with no members.
 
 **The status socket is readable by every local user by default.** It discloses current and historical operational information about the network: the uplinks' addresses and gateways, their health and drain state, the reasons of transitions and the messages of the last 1000 events; and, while an overlay is declared or a VPN default is in use, the router's sockets marked outside PolyWAN's field with the process, its systemd unit and its pid, also where `/proc` is mounted with `hidepid` to hide other users' processes; and, with the kill switch on, the destinations it blocked in the last 10 minutes (address, port, protocol and line) for every local user's programs and every device behind the router, and the name of a WireGuard overlay's server read from its root-only configuration file. It discloses no configuration contents, notification addresses, credentials or output of hooks and sendmail. To restrict it to a group, name an existing group:
 
@@ -23,7 +23,7 @@ To disable it, set `status_socket = ""`; `polywan status` and `polywan events` t
 
 Like every listener, the status socket serves at most 16 connections at once (see [limits](#limits-and-overload)), and a client following the events holds one for up to a minute: any local user can therefore occupy it and keep other status clients waiting. The routing and the control socket are not affected. Where untrusted users log in on the router, restrict the status socket with `status_group`.
 
-The metrics endpoint has no access control: bind it to a loopback or management address, and filter it in your firewall if needed.
+The metrics listener has no access control: bind it to a loopback or management address, and filter it in your firewall if needed.
 
 Which socket answers decides what a request may do: authorisation does not depend on headers or methods, and the status socket answers 404 to every control endpoint, as if it did not exist.
 
@@ -41,10 +41,10 @@ Commands that talk to the daemon never read the configuration, so they work for 
 
 | Command | Socket | Needs |
 |---|---|---|
-| `polywan status [--json]` | status socket | access to the status socket |
+| `polywan status [--details \| --json]` | status socket | access to the status socket |
 | `polywan events [--follow] [--json]` | status socket | access to the status socket |
 | `polywan drain NAME [--force] [--json]`, `polywan undrain NAME [--json]` | control socket | membership of `api.group` |
-| `polywan portal-login UPLINK [--for DURATION] [--end] [--json]` | control socket | membership of `api.group` |
+| `polywan portal-login UPLINK [--for DURATION \| --end] [--json]` | control socket | membership of `api.group` |
 | `polywan reload [--if-digest HEX] [--json]` | control socket | membership of `api.group` |
 | `polywan notify-test [--json]` | control socket | membership of `api.group` |
 | `polywan forget KIND NAME [--json]` | control socket, or offline | membership of `api.group`, or root offline |
@@ -55,23 +55,23 @@ Commands that talk to the daemon never read the configuration, so they work for 
 
 `--socket PATH` selects another socket, for example the control socket when the status socket is disabled, or the sockets of a configuration with non-default paths. Commands exit with status 0 on success, 1 on failure and 2 on a usage error, which includes an uplink name that no configuration could hold and a malformed `--if-digest`, refused before anything is sent; output meant for scripts goes to standard output and diagnostics to standard error.
 
-With `--json`, a command prints the daemon's answer on standard output exactly as it arrived whenever the answer is JSON, a refusal or a failure included (with its `error` object, see [POST endpoints](#post-endpoints)), and then exits with status 1 if the answer is a refusal or a failure, with the message on standard error; when no answer arrived, it prints nothing on standard output. Two exceptions: `polywan reload --json` prints `{"result": "unknown", ...}` when the daemon answers `busy`, since the reload may or may not have been taken, and `polywan attach --unit --json` prints one object after its retries: the last answer, or the refusal it asked again about when the attempts after it got no answer (see [registered services](how-it-works.md)). Every JSON object the command line prints is described in [the schema](api/schema.json), those of `interfaces --json` and `applications --json` included. `polywan launch` exits with 127 or 126 when PolyWAN accepted the launch but PROGRAM cannot be run (see [launch](#launch)). `polywan run` additionally exits with status 78 when the configuration refuses startup (see [installation](installation.md)).
+With `--json`, a command prints the daemon's answer on standard output exactly as it arrived whenever the answer is JSON, a refusal or a failure included (with its `error` object, see [POST endpoints](#post-endpoints)), and then exits with status 1 if the answer is a refusal or a failure, with the message on standard error; when no answer arrived, it prints nothing on standard output. Two exceptions: `polywan reload --json` prints `{"result": "unknown", ...}` when the daemon answers `busy`, since the reload may or may not have been taken, and `polywan attach --unit --json` prints one object after its retries: the last answer, or the refusal it asked again about when the attempts after it got no answer (see [registered services](local-policies.md#services-and-slices)). Every JSON object the command line prints is described in [the schema](api/schema.json), those of `interfaces --json` and `applications --json` included. `polywan launch` exits with 127 or 126 when PolyWAN accepted the launch but PROGRAM cannot be run (see [launch](#launch)). `polywan run` additionally exits with status 78 when the configuration refuses startup (see [run](#run)).
 
-The other commands (`run`, `check-config`, `generate-config`, `export-nft`, `cleanup`, `remove-offload`, `notify-test --offline`, `interfaces`, `applications`, `bug-report`) work without the daemon; `remove-offload`, which the unit runs after every exit of the daemon, removes the flowtable of [flow offload](how-it-works.md#stopping-crashes-and-other-service-managers) and does nothing while the daemon runs; those that read the configuration take `--config PATH` (default `/etc/polywan/config.toml`), except `interfaces`, which reads the default one.
+The other commands work without the daemon: [run](#run), [check-config](#check-config), [generate-config](#generate-config), [export-nft](#export-nft), [cleanup](#cleanup), [remove-offload](#remove-offload), [interfaces](#interfaces), [applications](#applications) and [bug-report](#bug-report), and `notify-test --offline` and `forget` while the daemon is stopped (see [notify-test](#notify-test) and [forget](#forget)). Those that read the configuration take `--config PATH` (default `/etc/polywan/config.toml`), except `interfaces`, which reads the default one. The daemon, `cleanup`, `notify-test --offline` and an offline `forget` hold the instance lock `/run/polywan/lock`: while one of them runs, the others are refused.
 
 ### status
 
 ```text
 $ polywan status
-status degraded: flowtable inet fw4 ft of another program accelerates eth5, a port of the bridge downlink lan; active ipv4: fiber, fwa5g; active ipv6: fiber
+status degraded: flowtable inet fw4 ft of another program accelerates eth5, a port of the bridge downlink lan; active ipv4: fibre, fwa5g; active ipv6: fibre
 polywan 2.1.0, up 3 h 12 min, router mode, configuration 9c56cc51b374 (generation desired 14, applied 14)
 reduced: offload since 2026-10-06T09:40:02.118Z (5 min ago)
   degraded: flowtable inet fw4 ft of another program accelerates eth5, a port of the bridge downlink lan (foreign_flowtable, since 2026-10-06T09:40:02.118Z (5 min ago))
-path fiber/ipv4: up (probes recovered) since 2026-10-06T07:02:11.408Z (2 h 43 min ago), ready, active, in use, normal cadence, last round 4 s ago, source 203.0.113.10 via 203.0.113.1, rtt 8.1 ms, jitter 0.4 ms, loss 0%
-path fiber/ipv6: up (startup) since 2026-10-06T06:58:40.017Z (2 h 46 min ago), ready, active, in use, normal cadence, last round 4 s ago, source 2001:db8:10::2 via fe80::1, rtt 9.0 ms, jitter 0.3 ms, loss 0%
+path fibre/ipv4: up (probes recovered) since 2026-10-06T07:02:11.408Z (2 h 43 min ago), ready, active, in use, normal cadence, last round 4 s ago, source 203.0.113.10 via 203.0.113.1, rtt 8.1 ms, jitter 0.4 ms, loss 0%
+path fibre/ipv6: up (startup) since 2026-10-06T06:58:40.017Z (2 h 46 min ago), ready, active, in use, normal cadence, last round 4 s ago, source 2001:db8:10::2 via fe80::1, rtt 9.0 ms, jitter 0.3 ms, loss 0%
 path fwa5g/ipv4: up (startup) since 2026-10-06T06:58:40.017Z (2 h 46 min ago), ready, active, in use, normal cadence, last round 9 s ago, source 100.64.12.7 via 100.64.12.1, rtt 31.6 ms, jitter 2.2 ms, loss 0%
 path fwa5g/ipv6: down (probe failed) since 2026-10-06T09:41:55.230Z (3 min ago), ready, not active, standby, fast cadence, last round 1 s ago, source 2001:db8:20::5 via fe80::1, rtt 35.2 ms, jitter 3.1 ms, loss 58%
-uplink fiber: device wan0
+uplink fibre: device wan0
 uplink fwa5g: device wan1
 ```
 
@@ -83,9 +83,9 @@ The first line is the summary line, which PolyWAN also gives systemd (`systemctl
 
 ```text
 $ polywan events
-2026-10-06T06:58:40.016Z #1 daemon_started polywan 2.0.0 started
+2026-10-06T06:58:40.016Z #1 daemon_started polywan 2.1.0 started
 2026-10-06T09:41:55.230Z #2 path_state_changed uplink fwa5g ipv6: up -> down (probe_failed)
-2026-10-06T09:41:55.231Z #3 active_set_changed ipv6 active set: [fiber, fwa5g] -> [fiber]
+2026-10-06T09:41:55.231Z #3 active_set_changed ipv6 active set: [fibre, fwa5g] -> [fibre]
 ```
 
 `polywan events` prints the history the daemon keeps (the last 1000 events at most) and exits: it reads up to the newest event the daemon held at its first request (`latest`), in as many requests as that takes, and stops early at an empty answer or a restart of the daemon. `--follow` keeps waiting for new events; across a restart of the daemon it waits for the daemon to come back, and then prints the new daemon's history from the start, after a notice. `--json` prints one JSON object per line: each event as the API returns it, and `{"notice": "reset", "instance": ...}` or `{"notice": "truncated", "instance": ...}` where the history restarted or lost events that were not yet read.
@@ -99,7 +99,7 @@ $ polywan events
 `polywan portal-login UPLINK [--for DURATION]` opens a window in which a browser can reach the login page of a captive portal (a hotel, café or airport network) on one line while your other lines keep working. `--for` is from 10 seconds to 30 minutes, 5 minutes by default (`polywan portal-login wifi --for 15m`); the time counts through a suspend. `polywan portal-login UPLINK --end` ends the window. `--json` prints the daemon's answer.
 
 ```sh
-# Open a 10-minute window on the line called "wifi", then open an ordinary
+# Open a 10-minute window on the uplink called "wifi", then open an ordinary
 # http:// page in a browser to reach the login page.
 polywan portal-login wifi --for 10m
 
@@ -107,7 +107,7 @@ polywan portal-login wifi --for 10m
 polywan portal-login wifi --end
 ```
 
-There is one window at a time. Asking again for the line of the open window extends it: its end becomes the time of the request plus the duration, and never moves earlier than the current end. Asking for another line is refused (`window_open`, naming the line of the open window). The other refusals come before anything changes: `uplink_drained` (a drained line cannot be used), `kill_switch_external` (the kill switch is on in external firewall mode, where PolyWAN does not own the firewall that would have to allow the window), `invalid_duration` (outside 10 seconds to 30 minutes) and `not_found` (no line has that name).
+There is one window at a time. Asking again for the uplink of the open window extends it: its end becomes the time of the request plus the duration, and never moves earlier than the current end. Asking for another line is refused (`window_open`, naming the uplink of the open window). The other refusals come before anything changes: `uplink_drained` (a drained uplink cannot be used), `kill_switch_external` (the kill switch is on in external firewall mode, where PolyWAN does not own the firewall that would have to allow the window), `invalid_duration` (outside 10 seconds to 30 minutes) and `not_found` (no uplink has that name).
 
 What the window routes: the new connections that no policy claims, the router's own and those of your LAN, go through that line first, each family while the line's path for it is ready. A family whose path is not ready waits, and the window resumes for it when the path is ready again, so that a short loss of carrier, such as Wi-Fi roaming, does not end a login; the answer and the status list the families routed and those waiting, with the reason. While the window is open the line's ready paths are used and probed as the line in use, so the status shows their health as soon as the login succeeds. Connections opened during the window stay on that line after it ends.
 
@@ -164,7 +164,7 @@ While the daemon runs, the command goes through the control socket (`POST /v1/fo
 
 ### attach --unit
 
-`polywan attach --unit UNIT` is the start-up handshake of a registered service (see [services and slices](how-it-works.md#services-and-slices)): systemd runs it as root, through the `ExecStartPre=+` line that PolyWAN's generator adds to the service, before the service's main process. You do not run it yourself: the daemon recognises the service by the control group of the process that asks, so run by hand outside the service it is refused (`peer_mismatch`).
+`polywan attach --unit UNIT` is the start-up handshake of a registered service (see [services and slices](local-policies.md#services-and-slices)): systemd runs it as root, through the `ExecStartPre=+` line that PolyWAN's generator adds to the service, before the service's main process. You do not run it yourself: the daemon recognises the service by the control group of the process that asks, so run by hand outside the service it is refused (`peer_mismatch`).
 
 It exits with status 0 when the service may start and 1 when it may not, and says why in the service's journal:
 
@@ -176,7 +176,7 @@ With `--fail-closed`, which the generator adds when a policy of the group is ter
 
 ### launch
 
-`polywan launch NAME -- PROGRAM [ARGS]` runs PROGRAM in the launcher group NAME (a policy's `launcher = "NAME"`; see [the launcher](how-it-works.md#programs-the-launcher)): in a scope of its own that your user manager creates, attached before PROGRAM starts. Options go before `--`; everything after it is PROGRAM and its own arguments, passed unchanged. The launcher writes its warnings and refusals to standard error and nothing to standard output, which belongs to PROGRAM.
+`polywan launch NAME -- PROGRAM [ARGS]` runs PROGRAM in the launcher group NAME (a policy's `launcher = "NAME"`; see [the launcher](local-policies.md#programs-the-launcher)): in a scope of its own that your user manager creates, attached before PROGRAM starts. Options go before `--`; everything after it is PROGRAM and its own arguments, passed unchanged. The launcher writes its warnings and refusals to standard error and nothing to standard output, which belongs to PROGRAM.
 
 The answer (`POST /v1/launch` with `{"launcher": NAME}`, for the caller's own scope) is one of:
 
@@ -194,17 +194,17 @@ On a refusal PROGRAM does not run and `polywan launch` exits with status 1; a fa
 
 ### interfaces
 
-`polywan interfaces [--json]` lists the machine's network interfaces, for writing the configuration: each one's name, kind (Ethernet, Wi-Fi, bridge, VLAN, PPP, WireGuard, a tunnel with its kernel kind, or other), whether it is up, its hardware address, its IP addresses and the default routes of the main table through it, then the line that identifies it in the configuration. Any user can run it, and the daemon need not run.
+`polywan interfaces [--json]` lists the machine's network interfaces, for writing the configuration: each one's name, kind (Ethernet, Wi-Fi, bridge, VLAN, PPP, WireGuard, a tunnel with its kernel kind, or other), whether it is up, its hardware address, its IP addresses and the default routes of the main table through it, then the configuration line that identifies it. Any user can run it, and the daemon need not run.
 
-The line is `permanent_mac = "…"` when the device has a permanent hardware address that no other device shares, so that the configuration keeps finding it when its name changes; otherwise `interface = "…"`, unless the name has characters the configuration does not accept (rename the device then; the line is absent from `--json`). A port of another device (a bridge's, a bond's, a team's or Open vSwitch's, any master but a VRF) has no line: its traffic goes through the device it belongs to, so it says which device to identify instead, the bridge or bond at the top of its masters (the bridge over a bond) and the VLAN devices over it that have an address of broader scope than link-local, or for Open vSwitch the internal interface of its bridge that carries the line's addresses, often the bridge's own (`ovs-vsctl iface-to-br NAME` names the bridge: the kernel does not say which bridge a port belongs to); a configuration that names a port gets the warning [`interface_is_port`](limits.md#interface_is_port). Next to the hardware address it says `permanent` when the current address is the device's own, `no permanent address` when the device has none (bridges, bonds and most virtual devices: identify them by name), and `differs from its permanent address` when they differ, with `locally administered` when the current address has that bit set, as Wi-Fi adapters that change their address per network do; the permanent address still identifies the device then. When it can read the configuration, it also says which role the configuration gives each device (`uplink NAME`, `downlink` or `overlay`), found as the daemon finds it. `--json` prints one object: `interfaces`, each with `name`, `index`, `kind`, `kernel_kind`, `up`, `address`, `permanent_address`, `address_note` (`no_permanent_address`, `differs_from_permanent` or `locally_administered_differs_from_permanent`), `addresses`, `default_routes` (`family`, `gateway`, `metric`), `role`, `line`, and for a port `port_of` (its immediate master) and `identify_instead` (the devices to identify instead, the top of its masters first; empty for Open vSwitch); and `config`, whether the configuration was read (`state` `read`, or `not_read` with the `reason`).
+The configuration line is `permanent_mac = "…"` when the device has a permanent hardware address that no other device shares, so that the configuration keeps finding it when its name changes; otherwise `interface = "…"`, unless the name has characters the configuration does not accept (rename the device then; the line is absent from `--json`). A port of another device (a bridge's, a bond's, a team's or Open vSwitch's, any master but a VRF) has no line: its traffic goes through the device it belongs to, so it says which device to identify instead, the bridge or bond at the top of its masters (the bridge over a bond) and the VLAN devices over it that have an address of broader scope than link-local, or for Open vSwitch the internal interface of its bridge that carries the line's addresses, often the bridge's own (`ovs-vsctl iface-to-br NAME` names the bridge: the kernel does not say which bridge a port belongs to); a configuration that names a port gets the warning [`interface_is_port`](limits.md#interface_is_port). Next to the hardware address it says `permanent` when the current address is the device's own, `no permanent address` when the device has none (bridges, bonds and most virtual devices: identify them by name), and `differs from its permanent address` when they differ, with `locally administered` when the current address has that bit set, as Wi-Fi adapters that change their address per network do; the permanent address still identifies the device then. When it can read the configuration, it also says which role the configuration gives each device (`uplink NAME`, `downlink` or `overlay`), found as the daemon finds it. `--json` prints one object: `interfaces`, each with `name`, `index`, `kind`, `kernel_kind`, `up`, `address`, `permanent_address`, `address_note` (`no_permanent_address`, `differs_from_permanent` or `locally_administered_differs_from_permanent`), `addresses`, `default_routes` (`family`, `gateway`, `metric`), `role`, `line`, and for a port `port_of` (its immediate master) and `identify_instead` (the devices to identify instead, the top of its masters first; empty for Open vSwitch); and `config`, whether the configuration was read (`state` `read`, or `not_read` with the `reason`).
 
 ### applications
 
-`polywan applications [--json]` lists the applications running in the users' sessions, with the id to write as `application = "ID"` in a local policy (see [applications](how-it-works.md#applications)): per user, each id, the kind of name it comes from (`systemd`, the scheme desktops and launchers use; `flatpak`; `snap`), how many instances run, and, when PolyWAN's status socket answers, the group that has attached them. Any user can run it, and the daemon need not run. It reads the same control groups the daemon watches and parses their names the same way, so an id it lists is one an `application` policy matches. A unit whose name starts like an application's but does not follow systemd's scheme is listed as "not an application id": no policy can name it, attach its program with the launcher instead. A user with more control groups below their application slices than PolyWAN reads (4096) is said to be listed incompletely. `--json` prints one object: `applications` and `unparsed`, one entry per unit with `uid`, `user`, `id` and `kind` (absent in `unparsed`), `unit`, `cgroup` and `group`; `truncated`, the uids listed incompletely; `unreadable`, the directories that could not be read; `groups_known`, whether the status answered.
+`polywan applications [--json]` lists the applications running in the users' sessions, with the id to write as `application = "ID"` in a local policy (see [applications](local-policies.md#applications)): per user, each id, the kind of name it comes from (`systemd`, the scheme desktops and launchers use; `flatpak`; `snap`), how many instances run, and, when PolyWAN's status socket answers, the group that has attached them. Any user can run it, and the daemon need not run. It reads the same control groups the daemon watches and parses their names the same way, so an id it lists is one an `application` policy matches. A unit whose name starts like an application's but does not follow systemd's scheme is listed as "not an application id": no policy can name it, attach its program with the launcher instead. A user with more control groups below their application slices than PolyWAN reads (4096) is said to be listed incompletely. `--json` prints one object: `applications` and `unparsed`, one entry per unit with `uid`, `user`, `id` and `kind` (absent in `unparsed`), `unit`, `cgroup` and `group`; `truncated`, the uids listed incompletely; `unreadable`, the directories that could not be read; `groups_known`, whether the status answered.
 
 ### reset-udp-flows
 
-UDP recovery (`routing.udp_recovery`, see [configuration](configuration.md)) moves the forwarded UDP flows of a failed line, judged by the labels that PolyWAN's rules give each connection at its first packet. Flows that started before those rules were installed (before PolyWAN first ran, or while recovery was off) carry no labels, so recovery never moves them: a long-lived one, such as a phone's VoIP registration, a game or a VPN client on your network, can stay on a failed line until it ends. `polywan reset-udp-flows [UPLINK]` ends such flows once, so that their next packet is routed and labelled as a new connection. It never runs by itself.
+[UDP recovery](flow-offload.md#udp-recovery) (`routing.udp_recovery`) moves the forwarded UDP flows of a failed line, judged by the labels that PolyWAN's rules give each connection at its first packet. Flows that started before those rules were installed (before PolyWAN first ran, or while recovery was off) carry no labels, so recovery never moves them: a long-lived one, such as a phone's VoIP registration, a game or a VPN client on your network, can stay on a failed line until it ends. `polywan reset-udp-flows [UPLINK]` ends such flows once, so that their next packet is routed and labelled as a new connection. It never runs by itself.
 
 A flow is reset when all of these hold:
 
@@ -230,16 +230,46 @@ It is refused with `udp_recovery_off` while recovery is off (and in host mode, w
 
 `polywan bug-report` writes a text file to share when asking for help: versions, the status, recent events, the configuration check, the configuration with its secrets removed, the interfaces, rules and routes, PolyWAN's nftables table and its journal, with personal data replaced by placeholders. It needs neither root nor the daemon; run it with `sudo` for the journal, the nftables table and the system checks. Options: `--output PATH` (`-` for standard output; by default `polywan-report-YYYYMMDD-HHMMSS.txt` in the current directory), `--keep-addresses` (keep public IP addresses), `--config PATH` and `--socket PATH` as for `check-config` and `status`. It exits with status 0 when the report was written, whatever sections are missing. What it holds and what it removes is in [asking for help](troubleshooting.md#asking-for-help-the-diagnostic-report).
 
+### run
+
+`polywan run [--config PATH] [--dry-run] [--reset-state]` runs the daemon in the foreground, as root, logging to standard error; the environment variable `POLYWAN_LOG` sets the level (`error`, `warn`, `info` by default, `debug` or `trace`). It is what the packaged unit starts; under another service manager, see [without systemd](installation.md#without-systemd). It creates the state directory and `/run/polywan` if they are missing, and holds the instance lock while it runs. It exits with status 78 when the configuration refuses startup (the unit does not restart it then; see [the daemon does not start](troubleshooting.md#the-daemon-does-not-start)) and 1 on other failures.
+
+`--dry-run` shows what a start would change, and changes nothing: it reads the configuration and the system as a start does, treats every ready path as up, logs each change of rules, routes and system settings it would make (lines starting with `dry run: would`), then exits. It does not write the state directory, open an API or metrics listener or start the notifications, and it does not take the instance lock, so it can run beside a running daemon. It previews routing and system-setting changes only: it skips the live group and listener checks, so a start can still fail where the dry run succeeds. A configuration that fails validation is refused the same way, with status 78. To see the nftables table, use [export-nft](#export-nft).
+
+`--reset-state` discards the drain state (every uplink starts undrained) and the health checkpoint (the start is cold, not warm, see [the state directory](how-it-works.md#the-state-directory)), then starts. Use it when a corrupt drain state stops the start with status 1. It never discards the manifest: one this release does not recognise still refuses the start, with the steps to start clean (see [`state_unrecognised`](limits.md#state_unrecognised)).
+
+### check-config
+
+`polywan check-config [--config PATH] [--offline] [--json]` checks a configuration against the current system without applying its routing configuration: the file's syntax and values, the ownership of the files and programs it names, the accounts, the compatibility with the state directory (and, while PolyWAN runs, with the running daemon's), and the system: kernel, nftables, system settings, systemd-networkd, other programs' rules, routes and flowtables, and for local policies the system manager. Run it as root: the configuration should be readable by root only (mode 0600 is the recommended installation mode), and the system checks need it. With `--config`, it checks a candidate before you install it (see [programs that edit the configuration](configuration.md#programs-that-edit-the-configuration)). `--offline` checks the file alone, without the system, the ownership checks or the state directory, for example on another machine.
+
+It prints the findings grouped by code, each with its summary and below it what to do and why (`sysctl_changes_planned` takes one line: use `--json` for the detail of the planned system-setting changes), then where each code is explained and `PATH: valid` or `PATH: invalid`. It exits with status 1 when a finding is an error (a configuration that a start or a reload would refuse, or `kill_switch_unmanaged_family` with global addresses, which a start accepts with the status `degraded`), 0 otherwise, warnings included. `--json` prints one object: `result` (`accepted` or `rejected`), `digest` (the SHA-256 of the bytes checked, the value `reload --if-digest` takes; absent when the file could not be read) and `findings`, each with its `code`, `severity` (`error`, `warning` or `info`), `object`, `summary`, `detail` and, where they apply, `file`, `line`, `key` and `related`.
+
+### generate-config
+
+`polywan generate-config` prints the commented example configuration, the text the packages install as `/usr/share/doc/polywan/examples/config.toml`. It reads nothing on the machine. After installing the static binary, for a fresh installation, run `install -d -m 0755 /etc/polywan`, then `(umask 077 && polywan generate-config > /etc/polywan/config.toml)` as root, which gives the starting point (see [from the static binary](installation.md#from-the-static-binary)).
+
+### export-nft
+
+`polywan export-nft [--config PATH]` prints the nftables table that PolyWAN installs in managed firewall mode, with a comment on every chain and rule, for the configuration and for the interfaces and overlays it finds on the machine when it runs, with the numbers recorded in the state directory. Run it as root; it needs no daemon and changes nothing. In external firewall mode this is the table you load yourself, again whenever the configuration or an overlay's transport changes: `polywan export-nft > /etc/nftables.d/polywan.nft`, then load it with `nft -f` or include it in your ruleset (see [the nftables table](how-it-works.md#the-nftables-table)).
+
+### cleanup
+
+`polywan cleanup [--config PATH]` removes everything PolyWAN installed, as the state directory records it and as the configuration describes it: in managed firewall mode its nftables table, and with it the kill switch's filter (nothing is protected from then on); its routing rules and routes; the kernel programs of the local policies' groups; and it restores each system setting it changed, provided the manifest records its original value and the setting still holds the value PolyWAN gave it. Then it deletes the health checkpoint, so the next start is cold, and the manifest. The drain state stays. It needs root and the daemon stopped: it holds the instance lock, so it is refused while PolyWAN runs. When a step fails it stops and keeps the manifest: fix the cause and run it again, as many times as needed. A manifest this release does not recognise is refused, never removed (see [`state_unrecognised`](limits.md#state_unrecognised)). The packages run it when PolyWAN is removed (see [removing PolyWAN](installation.md#removing-polywan)).
+
+### remove-offload
+
+`polywan remove-offload` removes the flowtable of [flow offload](flow-offload.md#flow-offload) after the daemon has exited, so that no connection stays accelerated along routes and filtering that nothing updates any more. The packaged unit runs it after every exit of the daemon (`ExecStopPost=`); under another service manager, run it as root after every exit of `polywan run`, before starting it again (see [stopping, crashes and other service managers](flow-offload.md#stopping-crashes-and-other-service-managers)). It needs root; while any other process holds the instance lock it does nothing and succeeds, since a running daemon owns the flowtable, so offload objects can remain while the lock is busy. It exits with status 1 when the removal fails, and the objects then remain until a later removal succeeds or the next start removes them.
+
 ## The HTTP API
 
 The API is HTTP/1.1 with JSON bodies, on the Unix sockets above. With curl:
 
 ```sh
 curl --unix-socket /run/polywan/status.sock http://localhost/v1/status
-curl --unix-socket /run/polywan/api.sock -X POST -d '{"force": true}' http://localhost/v1/uplinks/fiber/drain
+curl --unix-socket /run/polywan/api.sock -X POST -d '{"force": true}' http://localhost/v1/uplinks/fibre/drain
 ```
 
-The host name in the URL is ignored. The API is versioned: everything under `/v1` stays backward compatible for all of PolyWAN 2.x. New fields may be added to responses, so clients should ignore fields they do not know.
+The host name in the URL is ignored. The API is versioned: from PolyWAN 2.1 on, everything under `/v1` stays backward compatible within 2.x. New fields may be added to responses, so clients should ignore fields they do not know.
 
 | Method and path | Sockets | Does |
 |---|---|---|
@@ -253,7 +283,8 @@ The host name in the URL is ignored. The API is versioned: everything under `/v1
 | `POST /v1/udp-flows/reset` | control | end, once, the forwarded UDP flows that recovery cannot judge |
 | `POST /v1/reload` | control | reload the configuration |
 | `POST /v1/notify-test` | control | test the notification channels |
-| `POST /v1/attach` | control | a registered service's start-up handshake (see [attach --unit](#attach---unit)) |
+| `POST /v1/attach` | control | a registered service's start-up handshake (see [attach --unit](#attach---unit)), or a running process's control group joining a launcher group (see [attach --pid](#attach---pid)) |
+| `POST /v1/launch` | control | a launch's scope joining its launcher group (see [launch](#launch)) |
 
 Errors have a JSON body with an `error` message, and sometimes more fields described below. An unknown path, or a control path on the status socket, answers 404; a known path with another method, 405.
 
@@ -293,7 +324,7 @@ Status and event requests are served from snapshots and never wait for the routi
     "state": "ok",
     "reasons": [],
     "since": "2026-10-06T06:58:41.002Z",
-    "summary": "status ok; active ipv4: fiber; active ipv6: none"
+    "summary": "status ok; active ipv4: fibre; active ipv6: none"
   },
   "features": {
     "offload": { "state": "full", "codes": [], "since": null },
@@ -312,7 +343,7 @@ Status and event requests are served from snapshots and never wait for the routi
   },
   "uplinks": [
     {
-      "name": "fiber", "id": 1, "interface": "wan0",
+      "name": "fibre", "id": 1, "interface": "wan0",
       "identity": "permanent_mac", "configured": "52:54:00:12:34:56",
       "device": { "name": "wan0", "permanent_address": "52:54:00:12:34:56" },
       "drained": false, "offload": { "eligible": true }
@@ -336,7 +367,7 @@ Status and event requests are served from snapshots and never wait for the routi
   ],
   "paths": [
     {
-      "uplink": "fiber",
+      "uplink": "fibre",
       "family": "ipv4",
       "state": "up",
       "reason": "probes_recovered",
@@ -363,21 +394,21 @@ Status and event requests are served from snapshots and never wait for the routi
       "udp_recovery": null
     }
   ],
-  "active_sets": { "ipv4": ["fiber"], "ipv6": [] },
+  "active_sets": { "ipv4": ["fibre"], "ipv6": [] },
   "bindings": {
     "kinds": [
       {
         "kind": "uplink",
         "keys": [
-          { "key": "fiber", "number": 1, "in_use": true },
+          { "key": "fibre", "number": 1, "in_use": true },
           { "key": "dsl", "number": 2, "in_use": false }
         ],
-        "used": 1, "reserved": 1, "free": 61
+        "used": 1, "reserved": 1, "free": 60
       },
-      { "kind": "overlay", "keys": [], "used": 0, "reserved": 0, "free": 61 },
+      { "kind": "overlay", "keys": [{ "key": "wg0", "number": 3, "in_use": true }], "used": 1, "reserved": 0, "free": 60 },
       {
         "kind": "selection",
-        "keys": [{ "key": "fiber-first", "number": 1, "in_use": true }],
+        "keys": [{ "key": "fibre-first", "number": 1, "in_use": true }],
         "used": 1, "reserved": 0, "free": 30
       },
       { "kind": "group", "keys": [], "used": 0, "reserved": 0, "free": 31 }
@@ -386,10 +417,10 @@ Status and event requests are served from snapshots and never wait for the routi
   },
   "selections": [
     {
-      "key": "fiber-first",
+      "key": "fibre-first",
       "number": 1,
       "families": {
-        "ipv4": { "tier": 1, "members": ["fiber"], "reason": "healthy", "message": "tier 1 has a healthy candidate" }
+        "ipv4": { "tier": 1, "members": ["fibre"], "reason": "healthy", "message": "tier 1 has a healthy candidate" }
       }
     }
   ],
@@ -422,7 +453,7 @@ Status and event requests are served from snapshots and never wait for the routi
         "address": "192.0.2.7",
         "port": 1194,
         "protocol": "udp",
-        "uplink": "wana",
+        "uplink": "fibre",
         "family": "ipv4",
         "stage": "output",
         "packets": 3,
@@ -436,7 +467,7 @@ Status and event requests are served from snapshots and never wait for the routi
     "not_recorded": { "forward": 12, "output": 0 },
     "local_networks": [
       {
-        "uplink": "wana",
+        "uplink": "fibre",
         "families": {
           "ipv4": {
             "allowed": { "entries": [], "omitted": 0 },
@@ -541,22 +572,21 @@ Status and event requests are served from snapshots and never wait for the routi
 | `features` | per feature (`offload`, `udp_recovery`, `kill_switch`, `overlays`, `groups`, `notifications`): `state`, `full`, `reduced` while a degraded or warning finding about it is active (with those findings' `codes` and `since`, the earliest), or `off` when it is not used; `reduced`, the features in that state; `counts`, per code, the number of active findings |
 | `findings` | `entries`, the active findings, at most 256 (degraded first, then warnings, then information; the oldest first within each), each with its `code`, the other codes of the same incident (`related`), `severity` (`degraded`, `warning` or `info`), `object` (`kind`, `name`, with `uplink` and `family` where they apply), the `feature` it reduces, `summary` (one line), `detail` (the remedy first, then why) and `since`; `omitted`, how many were left out; `incidents`, the degraded findings that ended, grouped by code and object, the 32 most recently ended (`entries`, each with its `code`, `object`, `summary`, `first` and `last` times and `count` of appearances; `omitted`), and per code the `appearances` since the start. Each code has an entry in [limits and compatibility](limits.md#finding-codes) |
 | `active_sets` | for each managed family (`ipv4`, `ipv6`), the names of the uplinks in its active set |
-| `uplinks[]` | every configured uplink: `name`, `id`; its device's identity: how the configuration names it (`identity`: `interface` or `permanent_mac`, with the `configured` value), the matched `device` with its `name` and `permanent_address` (when the kernel reports one), or why none is matched (`unmatched`: `no_device`, with `seen`, whether a matching device has been seen since the daemon started; or `identity_conflict`, with the `conflicting` devices); `interface`, the name PolyWAN uses for it (absent while a device identified by `permanent_mac` is not matched, and in an identity conflict); `drained`, and whether [flow offload](configuration.md#flow-offload) may use it (`offload`: `eligible`; if not, the `reason`, `disabled`, `absent`, `unsupported_device`, `ppp_unidentified`, `ppp_not_pppoe`, `kernel_pppoe` or `kernel_tagged_vlan`, with a `summary` and a `detail`; if so, the reasons it is `suspended` for this interface alone, with `code` and `since`) |
+| `uplinks[]` | every configured uplink: `name`, `id`; its device's identity: how the configuration names it (`identity`: `interface` or `permanent_mac`, with the `configured` value), the matched `device` with its `name` and `permanent_address` (when the kernel reports one), or why none is matched (`unmatched`: `no_device`, with `seen`, whether a matching device has been seen since the daemon started; or `identity_conflict`, with the `conflicting` devices: either several devices match one identity, or two configuration blocks claim one device); `interface`, the name PolyWAN uses for it (absent while a device identified by `permanent_mac` is not matched, and in an identity conflict); `drained`, and whether [flow offload](flow-offload.md#interfaces-that-can-be-accelerated) may use it (`offload`, present while the offload engine runs: `eligible`; if not, the `reason`, `opt_out`, `absent`, `unsupported_device`, `ppp_unidentified`, `ppp_not_pppoe`, `kernel_pppoe` or `kernel_tagged_vlan`, with a `summary` and a `detail`; if so, the reasons it is `suspended` for this interface alone, with `code` and `since`) |
 | `downlinks[]` | every configured downlink: its identity, `interface` and `offload`, as for uplinks |
 | `paths[]` | every configured path, see below |
-| `selections` | every selection that has a number (each strategy a policy names, and each uplink named by a policy's `uplink`, as `uplink:NAME`): its `key`, its `number` and, for each managed family, the selected `tier` (counted from 1, absent when none), the selected `members`, the `reason` (`healthy`, `last_resort_ready` or `empty`), with `empty` what its policies then do (`when_empty`: `default`, the default stage, or `block`), and a `message` saying why |
-| `overlays` | every declared overlay, in the order of its `[[overlay]]` block: its `interface`, its `type` once the system shows it (`wireguard` or `tailscale`), its path `id`; its `derivation`: `derived` with the transport `selector` (`MARK/MASK`) and the `table` PolyWAN routes it through, `interface_absent`, or `not_derived` with the `reason` and the `finding` that says what to change (`overlay_not_derived`); while PolyWAN reads an interface that just appeared, and for at most half a second after a refusal, `not_derived` has no `finding` yet: a passing state, so alert on findings, the overall status or `polywan_findings`, never on `derivation`; for each managed family, what its table offers, `coverage` (`whole_family`: a default route, or split-default routes covering the family; `partial`; `none`) and `default_route` (`present`, `never_present` since the daemon started, or `withdrawn`), and the prefixes of its reject routes (`rejecting`), whose destinations are rejected; `waiting`, while one applies, the first of: `waiting_for_derivation` (kill switch on: its transport is not allowed yet), `waiting_for_endpoint` (a WireGuard overlay none of whose peers has a server address yet: PolyWAN sends it no traffic that would use it as the default route, see [VPN servers and control servers given by name](how-it-works.md#vpn-servers-and-control-servers-given-by-name)), `waiting_for_tunnel` (kill switch on: allowed, no handshake yet). Coverage describes routes, never connectivity |
-| `vpn_default` | for each managed family, the [VPN default](how-it-works.md#the-vpn-default): its `state`, `in_use` with the `interface` and the `prefixes` copied, `none`, or `not_used` with the codes of the `findings` that say why (`vpn_default_not_chosen`, `vpn_default_not_copied`, `vpn_default_blocked`) |
-| `kill_switch` | the [kill switch](how-it-works.md#the-kill-switch): `state` (`on` or `off`; the other fields only while on); the packets each stage rejected or dropped since the table was last replaced (`stages`: `forward`, `output`, `final`); the destinations it blocked, most recent first, at most 64 (`blocked`, with `blocked_omitted`): the `address`, `port` and `protocol`, the `uplink` the packets were to leave through, the `family`, the `stage`, the rejected `packets` (a program's retries count each time), `first` and `last` times, and what reports it (`report`: `undeclared_vpn`, `dns_blocked` for DNS blocked while no overlay carried it, a local-network code `local_network_blocked`, `local_network_dns_blocked` or `local_network_not_covered`, `local_network` for the link's own discovery and broadcast traffic, `kill_switch_unmanaged_family`, `foreign_mark_socket` with the program in `by`, or `overlay_transport`, a declared overlay's own connections before PolyWAN recognised it, named in `by`); `not_recorded`, the rejected packets the list does not hold (approximate: a full list keeps the destinations it has, and a destination leaves it 10 minutes after its last packet); per uplink, its `local_networks`: per family the networks the local-network exception allows (`allowed`) and the on-link prefixes it leaves out (`excluded`, at most 64, with `excluded_omitted`, each with the `reason`: `public`, `overlay_routes` with the `overlay`, or `default_like`), and with `overlay_kill_switch_allow_local_network` the packets it `permitted`; per overlay with `bootstrap_dns = true`, its DNS bootstrap window (`bootstrap`): `open` `until` its end, or `closed`, with when the `next_allowed` window may open when that is not at once; `portal_login` (`uplink`, `until`) while the permission of a [portal-login window](#portal-login) lasts |
-| `portal_login` | the open [portal-login window](#portal-login), or `null`: its `uplink`, its `end`, the families it routes (`routed`) and those waiting (`suspended`, each with its `family` and `reason`) and, with the kill switch on, `direct_traffic`: direct traffic through this line is allowed for the window |
+| `selections` | every selection that has a number (each strategy a policy names, and each uplink named by a policy's `uplink`, as `uplink:NAME`): its `key`, its `number` and, for each managed family, the selected `tier` (counted from 1, absent when none), the selected `members`, the `reason` (`healthy`, `last_resort_ready` or `empty`), with `empty` what its policies then do (`when_empty`, a list: `default`, the default stage, and/or `block`), and a `message` saying why |
+| `overlays` | every declared overlay, in the order of its `[[overlay]]` block: its `interface`, its `type` once the system shows it (`wireguard` or `tailscale`), its path `id`; its `derivation`: `derived` with the transport `selector` (`MARK/MASK`) and the `table` PolyWAN routes it through, `interface_absent`, or `not_derived` with the `reason` and the `finding` that says what to change (`overlay_not_derived`); while PolyWAN reads an interface that just appeared, and for at most half a second after a refusal, `not_derived` has no `finding` yet: a passing state, so alert on findings, the overall status or `polywan_findings`, never on `derivation`; for each managed family, what its table offers, `coverage` (`whole_family`: a default route, or split-default routes covering the family; `partial`; `none`) and `default_route` (`present`, `never_present` since the daemon started, or `withdrawn`), and the prefixes of its reject routes (`rejecting`), whose destinations are rejected; `waiting`, while one applies, the first of: `waiting_for_derivation` (kill switch on: its transport is not allowed yet), `waiting_for_endpoint` (a WireGuard overlay none of whose peers has a server address yet: PolyWAN sends it no traffic that would use it as the default route, see [VPN servers and control servers given by name](vpns-and-kill-switch.md#vpn-servers-and-control-servers-given-by-name)), `waiting_for_tunnel` (kill switch on: allowed, no handshake yet). Coverage describes routes, never connectivity |
+| `vpn_default` | for each managed family, the [VPN default](vpns-and-kill-switch.md#the-vpn-default): its `state`, `in_use` with the `interface` and the `prefixes` copied, `none`, or `not_used` with the codes of the `findings` that say why (`vpn_default_not_chosen`, `vpn_default_not_copied`, `vpn_default_blocked`) |
+| `kill_switch` | the [kill switch](vpns-and-kill-switch.md#the-kill-switch): `state` (`on` or `off`; the other fields are present but empty while off); the packets each stage rejected or dropped since the table was last replaced (`stages`: `forward`, `output`, `final`); the destinations it blocked, most recent first, at most 64 (`blocked`: its `entries`, and `omitted`, how many were left out): the `address`, the `port` (when present) and the `protocol`, the `uplink` the packets were to leave through, the `family`, the `stage`, the rejected `packets` (a program's retries count each time), `first` and `last` times, and what reports it (`report`: `undeclared_vpn`, `dns_blocked` for DNS blocked while no overlay carried it, a local-network code `local_network_blocked`, `local_network_dns_blocked` or `local_network_not_covered`, `local_network` for the link's own discovery and broadcast traffic, `kill_switch_unmanaged_family`, `foreign_mark_socket` with the program in `by`, or `overlay_transport`, a declared overlay's own connections before PolyWAN recognised it, named in `by`); `not_recorded`, the rejected packets the list does not hold (approximate: a full list keeps the destinations it has, and a destination leaves it 10 minutes after its last packet); per uplink, its `local_networks`: per family the networks the local-network exception allows (`allowed`) and the on-link prefixes it leaves out (`excluded`: at most 64 `entries`, each with the `reason`: `public`, `overlay_routes` with the `overlay`, or `default_like`, and `omitted`), and with `overlay_kill_switch_allow_local_network` the packets it `permitted`; per overlay with `bootstrap_dns = true`, its DNS bootstrap window (`bootstrap`): `open` `until` its end, or `closed`, with when the `next_allowed` window may open when that is not at once; `portal_login` (`uplink`, `until`) while the permission of a [portal-login window](#portal-login) lasts; `tailscale`, while a Tailscale overlay's tailscaled has not connected for more than a minute (otherwise `null`): the `overlay`, tailscaled's `state`, its own `health` messages and the packets of its connections the kill switch `rejected` |
+| `portal_login` | the open [portal-login window](#portal-login), or `null`: its `uplink`, its `end`, the families it routes (`routed`) and those waiting (`suspended`, each with its `family` and `reason`) and, with the kill switch on once the permission is installed, `direct_traffic`, a sentence saying that direct traffic through this uplink is allowed for the window |
 | `notifications` | [email](email.md) and outages: under `email` (absent without `[notify.email]`), the number of `delayed` messages, since when sending fails (`failing_since`, while it does), whether the last attempt failed (`last_attempt_failed`) and whether the email state was saved (`state_persisted`, see [what survives a restart](email.md#what-survives-a-restart)); `outage`, the [outage](email.md#outages) in progress with its `start` and the paths still `down`, or `null`; `dropped`, per notifier (`email`, `hooks`), the events its full queue had to drop |
-| `udp_recovery` | [UDP recovery](how-it-works.md#udp-recovery): `state` `active`, or `inactive` with its `reason` (`off`, or `host_mode` for a configuration without downlinks); `note`, that recovery is a best-effort reselection based on each flow's original classification; `refused`, per failed path (`uplink`, `family`), the `entries` the kernel refused to delete because they were accelerated (Linux 6.1.0 to 6.1.31, 6.2 and 6.3.0 to 6.3.5), retried at the path's next evaluation |
-| `offload` | [flow offload](configuration.md#flow-offload): `state` (`active`, `suspended`, `inactive` with its `reason`, the first that holds of `off`, `external_mode`, `host_mode` and `kernel`, or `removal_failed`); every `reasons` it is suspended or warned about, with `code`, `interface` when it concerns one, and `since`; the `retirements`, which return every accelerated connection to the normal path: the successful ones per cause (`by_cause`: `config`, `routing`, `foreign_routing`, `ipsec`, `ruleset`, `neighbour`, `link`, `startup`, `resync`), the `last` one's `cause`, time (`at`) and whether it `succeeded`, and the time of the last successful one (`last_success`); the `evidence` sets in which offload records that a connection's packets passed in each direction before accelerating it, one per eligible interface the packets arrived on, `family`, `protocol` and `direction`: the updates a full set refused since the start (`failed_updates`, in all and per set: those connections stayed on the normal path), and each set's `elements` and `capacity`; the `flowtable`'s connections, from conntrack: how many it holds (`connections`; approximate: it counts conntrack's offload flag, which a connection accelerated again after a route change can, rarely, lack because of a kernel defect, see [a kernel defect and its workaround](how-it-works.md#a-kernel-defect-and-its-workaround)) and, when conntrack accounting is on (`accounting`, `net.netfilter.nf_conntrack_acct`), their `packets` and `bytes` in both directions since each began, the normal path's included, so they can decrease as connections end. Elements and connections are sampled every 30 seconds while offload's flowtable is installed (`sampled`), and within 5 seconds after offload's objects are re-created, never in the second after a retirement; the sets' own example rows are abridged above (each interface has eight) |
-| `groups` | [groups](how-it-works.md#services-and-slices): whether they are `availability` (`state` `available`, `unavailable` with the `reason` and whether it is `transient`, or `not_tested`), with the `invocation` (`startup`, `reload` or a retry) and the time of the test that decided it; per group (`groups`): its `key` and `number`, for a `unit` group the `unit` its name designates now (the unit an alias resolves to; `null` while the system manager has not resolved it), the control groups `attached` (with their `unit`, whether attached `in_place`, `coverage_unknown` and `since`), `pending` and `failed`; per registered service (`services`): its `group`, its `handshake` (`effective`, `missing`, `shadowed`, `ignored` or `wrong_arguments`; absent until PolyWAN has read it, and for a service the system manager does not know) and its `attachment` (`attached`, `attached_in_place`, `coverage_unknown`, `unattached` with the `reason`, `kept_from_starting` or `stopped`); `launches_not_followed`: the scopes a launched program moved to that PolyWAN proved the launch's but could not attach, each with its launcher `group`, `uid`, `launch` (the launch scope's control group), `scope`, the `pid` to attach by hand, the `reason` (`group_conflict`, `capacity` or `kernel_error`) and its `detail`, tried again while the scope lives; `launches_not_followable`: the launches whose moved programs are not followed (`group`, `launch`, `reason`: `unrecorded`, followed now but not after a restart; `record_missing`, found at a start without its record; `bound`, beyond the number of launches PolyWAN follows); `unmatched_scopes`: the scopes that appeared within a minute of a launch of their user and that no launch explains (`uid`, `scope`, `pid` when the name gives one), for 10 minutes (see [following](how-it-works.md#programs-the-launcher)) |
+| `udp_recovery` | [UDP recovery](flow-offload.md#udp-recovery): `state` `active`, or `inactive` with its `reason` (`off`, or `host_mode` for a configuration without downlinks); `note`, that recovery is a best-effort reselection based on each flow's original classification; `refused`, per failed path (`uplink`, `family`), the `entries` the kernel refused to delete because they were accelerated (Linux 6.1.0 to 6.1.31, 6.2 and 6.3.0 to 6.3.5), retried at the path's next evaluation |
+| `offload` | [flow offload](flow-offload.md#flow-offload): `state` (`active`, `suspended`, `inactive` with its `reason`, the first that holds of `off`, `external_mode`, `host_mode` and `kernel`, or `removal_failed`); every `reasons` it is suspended or warned about, with `code`, `interface` when it concerns one, and `since`; the `retirements`, which return every accelerated connection to the normal path: the successful ones per cause (`by_cause`: `config`, `routing`, `foreign_routing`, `ipsec`, `ruleset`, `neighbour`, `link`, `startup`, `resync`), the `last` one's `cause`, time (`at`) and whether it `succeeded`, and the time of the last successful one (`last_success`); the `evidence` sets in which offload records that a connection's packets passed in each direction before accelerating it, one per eligible interface the packets arrived on, `family`, `protocol` and `direction`: the updates a full set refused since the start (`failed_updates`, in all and per set: those connections stayed on the normal path), and each set's `elements` and `capacity`; the `flowtable`'s connections, from conntrack: how many it holds (`connections`; approximate: it counts conntrack's offload flag, which a connection accelerated again after a route change can, rarely, lack because of a kernel defect, see [a kernel defect and its workaround](flow-offload.md#a-kernel-defect-and-its-workaround)) and, when conntrack accounting is on (`accounting`, `net.netfilter.nf_conntrack_acct`), their `packets` and `bytes` in both directions since each began, the normal path's included, so they can decrease as connections end. Elements and connections are sampled every 30 seconds while offload's flowtable is installed (`sampled`), and within 5 seconds after offload's objects are re-created, never in the second after a retirement; the sets' own example rows are abridged above (each interface has eight) |
+| `groups` | [groups](local-policies.md#services-and-slices): `availability`: whether groups are available (`state` `available`, `unavailable` with the `reason` and whether it is `transient`, or `not_tested`), with the `invocation` (`startup`, `reload` or a retry) and the time of the test that decided it; per group (`groups`): its `key` and `number`, for a `unit` group the `unit` its name designates now (the unit an alias resolves to; `null` while the system manager has not resolved it), the control groups `attached` (with their `unit`, whether attached `in_place`, `coverage_unknown` and `since`), `pending` and `failed`; per registered service (`services`): its `group`, its `handshake` (`effective`, `missing`, `shadowed`, `ignored` or `wrong_arguments`; absent until PolyWAN has read it, and for a service the system manager does not know) and its `attachment` (`attached`, `attached_in_place`, `coverage_unknown`, `unattached` with the `reason`, `kept_from_starting` or `stopped`); `launches_not_followed`: the scopes a launched program moved to that PolyWAN proved the launch's but could not attach, each with its launcher `group`, `uid`, `launch` (the launch scope's control group), `scope`, the `pid` to attach by hand, the `reason` (`group_conflict`, `capacity` or `kernel_error`, whose error is in the finding's detail and the log), tried again while the scope lives; `launches_not_followable`: the launches whose moved programs are not followed (`group`, `launch`, `reason`: `unrecorded`, followed now but not after a restart; `record_missing`, found at a start without its record; `bound`, beyond the number of launches PolyWAN follows); `unmatched_scopes`: the scopes that appeared within a minute of a launch of their user and that no launch explains (`uid`, `scope`, `pid` when the name gives one), for 10 minutes (see [following](local-policies.md#programs-the-launcher)) |
 | `bindings` | the numbers PolyWAN has given out (see [forget](#forget)): for each kind (`uplink`, `overlay`, `selection`, `group`), every key with its `number` and whether the running configuration uses it (`in_use`; otherwise reserved until `polywan forget`), and the counts of `used`, `reserved` and `free` numbers (uplinks and overlays share the path ids); `pending_clears` lists the uplinks whose `forget` waits for their label clear, with the `number` and `since` when it was asked |
 
 The overall status is `degraded` exactly while a finding of severity `degraded` is active, and `status.reasons` lists their codes; what each code means, its consequences and its remedy are in [limits and compatibility](limits.md#finding-codes).
-| `foreign_rule_after_guard` | another program's rule after PolyWAN's final rule looks up a table that therefore routes nothing; its finding names the tool and the remedy where it can |
 
 Path fields:
 
@@ -565,6 +595,8 @@ Path fields:
 | `uplink`, `family` | the uplink's name and `ipv4` or `ipv6` |
 | `state` | `up` or `down` |
 | `ready` | whether the interface, a source address and a next hop are usable and the routes installed |
+| `readiness_reason` | why the path is not ready (`carrier_lost`, `interface_removed`, `identity_conflict`, `address_lost`, `address_conflict`, `gateway_lost`, `route_install_failed`), `null` while ready |
+| `active` | whether the path is in its family's active set |
 | `reason` | the reason of the last transition, see below |
 | `since` | when the path entered its state (RFC 3339, UTC) |
 | `source` | the source address used for probes and NAT; absent when there is none |
@@ -572,7 +604,10 @@ Path fields:
 | `gateway_origin` | how the gateway was obtained: `discovered` from a default route, `configured` (a static `gateway`), or `retained` (the line's default route was replaced by a VPN's, see [gateway retention](how-it-works.md#discovery)); absent without a gateway |
 | `retained_beside` | while the gateway is retained: the VPN interface whose default route replaced the line's |
 | `addresses` | the uplink's addresses of the family that have `from` rules |
-| `statistics` | over the samples of the last `quality_window` rounds: `samples`, `loss` (0 to 1), `rtt_seconds` (median), `jitter_seconds` (median difference between consecutive round-trip times); `null` when there are too few samples to compute it |
+| `statistics` | over the samples of the last `quality_window` rounds: `samples`, `loss` (0 to 1), `rtt_seconds` (median), `jitter_seconds` (median difference between consecutive round-trip times); `loss`, `rtt_seconds` and `jitter_seconds` are `null` when there are too few samples |
+| `probing` | its `role` (`in_use` or `standby`, absent while the path is not ready) and `cadence` (`normal`, `fast` or `standby`, absent while it is not probed); the time of the `last_round` and whether it passed (`last_round_passed`); the `rounds` started per cadence (`normal`, `standby`, `fast`, and `immediate`, those started by a trigger); `standby_interval_seconds`; the `failed_rounds` and `passed_rounds` in a row; and whether it is `suspected` (in use and `up`, with failed rounds counting towards `fall`) |
+| `violated` | the quality gates the last round violated (`loss`, `rtt`, `jitter`) |
+| `udp_recovery` | the last [UDP recovery](flow-offload.md#udp-recovery) evaluation of this path (`at`, `counts`, `without_provenance`: the candidates it counted that have no provenance), or `null` |
 
 Transition reasons:
 
@@ -580,13 +615,14 @@ Transition reasons:
 |---|---|
 | `startup` | initial state at a cold start |
 | `probe_failed` | `fall` rounds in a row did not reach `required_reachable` targets |
-| `degraded` | rounds reached the targets but violated a quality gate |
+| `quality_degraded` | rounds reached the targets but violated a quality gate |
 | `probes_recovered` | `rise` rounds in a row passed |
 | `carrier_lost` | the interface lost carrier or went down |
 | `carrier_restored` | the carrier came back within 5 s of its loss with the path's addresses and gateway kept (the roaming hold; after a first one, only for a path that had been `up` for a minute without interruption); the next round decides |
 | `interface_removed` | the interface disappeared |
 | `address_lost` | the path has no usable source address |
 | `address_conflict` | an address belongs to two uplinks of the same family |
+| `identity_conflict` | several devices match the uplink's identity, or two configuration blocks claim one device (see the uplink's `unmatched`) |
 | `gateway_lost` | the path has no usable next hop |
 | `route_install_failed` | the kernel refused the path's routes or its interface settings; retried |
 
@@ -646,26 +682,26 @@ Event fields: `seq` (increasing within a run), `instance`, `time` (RFC 3339, UTC
 | `path_address_changed` | path | `old`, `new` (the source, or `null`), `local_addresses` (`old`, `new`: the local addresses) | a path's source or local addresses changed; the source is the one seen while the path was last ready, kept while it is not |
 | `path_gateway_changed` | path | `old`, `new` (addresses or `null`); `reason` `gateway_retained` at the start and the end of a [gateway retention](how-it-works.md#discovery), also when the address stays the same | a path's next hop changed |
 | `active_set_changed` | family | `old`, `new` (lists of uplink names) | a family's active set changed |
-| `uplink_drained`, `uplink_undrained` | uplink | | an uplink was drained or undrained |
+| `uplink_drained`, `uplink_undrained` | uplink | `force` (`uplink_drained`: whether `--force` was given) | an uplink was drained or undrained |
 | `portal_login_started` | uplink | `reason` (`started`, or `extended`), `previous_end` (when extended), `end` | a [portal-login window](#portal-login) opened or was extended |
 | `portal_login_ended` | uplink | `reason` (`expired`, `ended`, `drained`, `config`, `stopped`) | the window ended |
 | `artifact_repaired` | artifact | `kind` (`route`, `rule`, `nftables`, `sysctl`), `artifact` (which one: a rule by family and priority, a table's routes, the nftables table, a sysctl key) | PolyWAN restored an object that another program removed or altered; one event per object |
 | `apply_failed` | the step's object | `kind` (`route`, `rule`, `nftables`, `sysctl`, `systemd` for a failed reload of the system manager), `operation`, `errno`, `extack` (the kernel's message, `null` when it gave none, always for `systemd`), `code` | an operation failed; the finding `apply_failed` has its own lifecycle |
 | `status_degraded` | daemon | `new` (the degradation reasons) | the overall status became `degraded` |
-| `status_recovered` | daemon | | the overall status became `ok` again |
+| `status_recovered` | daemon | `new` (the degradation reasons, now empty) | the overall status became `ok` again |
 | `overlay_changed` | overlay | `old`, `new` (the overlay's state: its `derivation`, `finding`, `reason`, `selector`, `table`, `waiting_for_endpoint` (`true` while none of its WireGuard peers has a server address, whatever `waiting` shows first) and per family its `coverage` and `default_route`), and the findings about it that changed | a declared overlay's derivation, coverage or default route changed, it started or stopped waiting for an endpoint, or a finding about it (`overlay_not_derived`, `overlay_waiting_for_endpoint`) appeared, changed or ended |
 | `selection_changed` | selection | `old`, `new` (the selected `tier` and `members`), `reason` (the selection's, as `selections` gives it) | a selection's tier or members changed in a family |
 | `vpn_default_changed` | family | `old`, `new` (`in_use`, `none`, `not_used`); `vpn_default` (`old`, `new`: the family's `vpn_default` section, `null` while PolyWAN does not manage the family) | a family's VPN default, or a finding about it, changed; the message names the interface and the prefixes |
 | `bootstrap_window_changed` | overlay | `new` (`open` with its `end`, or `closed` with the `reason`: `complete`, `expired`, `config` or `stopped`) | an overlay's DNS bootstrap window opened or closed |
-| `kill_switch_blocked` | destination | `address`, `port`, `protocol`, `uplink` | the kill switch blocked a destination that no other report explains, maybe an undeclared VPN, or DNS while the VPN was not up; reported once, at most 16 destinations in any 10 minutes (the others are counted in the log and listed in the status's `kill_switch.blocked`); the message says what to do |
-| `udp_flows_recovered` | path | `counts` (`examined`, `deleted`, `ended`, `refused`, `failed`) | an evaluation of [UDP recovery](how-it-works.md#udp-recovery) ended |
+| `kill_switch_blocked` | destination | `address`, `port`, `protocol`, `uplink`, `program` (the program or the VPN, when PolyWAN has evidence) | the kill switch blocked a destination that no other report explains, maybe an undeclared VPN, or DNS while the VPN was not up; reported once, at most 16 destinations in any 10 minutes (the others are counted in the log and listed in the status's `kill_switch.blocked`); the message says what to do |
+| `udp_flows_recovered` | path | `counts` (`examined`, `deleted`, `ended`, `refused`, `failed`) | an evaluation of [UDP recovery](flow-offload.md#udp-recovery) ended |
 | `udp_flows_reset` | uplink, or daemon without UPLINK | `counts` (`selected`, `deleted`, `ended`, `refused`, `excluded`, `failed`) | a reset ended (not a dry run) |
 | `outage_started` | daemon | `start` | no path of any uplink is `up` any more, or none is at startup (an [outage](email.md#outages)) |
 | `outage_ended` | daemon | `start`, `end`, `duration_seconds`, `paths` (each `uplink` and `family`: the paths whose passed probes ended it) | a line is `up` again and passed its probes |
 | `detection_changed` | the object | `old`, `new` (each `{"state": "active" or "ended", "severity": ...}`; an ended detection keeps its severity; `old` absent at the first appearance), `code`, `related`, `changes` | a detection of other software's rules, routes, marks or sockets appeared or ended (damped, below) |
 | `group_attachment_failed` | group | `cgroup`, `unit`, `reason` (`kernel_error` with the `errno`, `group_conflict` or `capacity`) | an attachment a group needs failed, once per control group and cause |
 | `launch_not_followed` | launch | `launcher`, `uid`, `scope` | a launched program's new scope cannot be followed |
-| `offload_changed` | offload | `old`, `new` (the `state`, `active`, `suspended`, `inactive` or `removal_failed`, with its `reasons`: each `code` and, when it concerns one, its `interface`; or the inactive state's `reason`), `changes` | [flow offload](how-it-works.md#flow-offload) changed state or reasons (damped, below) |
+| `offload_changed` | offload | `old`, `new` (the `state`, `active`, `suspended`, `inactive` or `removal_failed`, with its `reasons`: each `code` and, when it concerns one, its `interface`; or the inactive state's `reason`), `changes` | [flow offload](flow-offload.md#flow-offload) changed state or reasons (damped, below) |
 
 `detection_changed` and `offload_changed` follow conditions that other programs can switch on and off many times a second (a firewall manager reloading its rules, a route coming and going), so they are **damped**: the first change of an object is reported at once; the changes that follow within 10 seconds of the object's last event are collected and reported together when those 10 seconds have passed, as one event whose `old` is the state reported before, `new` the current state and `changes` the number of changes it sums up. An object is offload as a whole, or one finding (its code and the object it concerns). So there is at most one event per object every 10 seconds, the current state is reported within 10 seconds, and a condition that went away and came back within that time is still reported (`old` equal to `new`, `changes` 2 or more). The log, the event history, email and hooks all receive the same damped events; `polywan status` always shows the current state at once. Neither type is in email's default selection.
 
@@ -675,7 +711,7 @@ Hooks receive the same JSON on standard input. A notification test sends hooks a
 
 ### POST endpoints
 
-The drain endpoint takes `{"force": true}` to drain the last candidate of a family, portal-login `{"for": DURATION}` (a string such as `"15m"`, from 10 seconds to 30 minutes), reload `{"if_digest": HEX}` (see [reload](#reload)), forget `{"kind": KIND, "name": NAME}` and the reset `{"uplink": NAME, "dry_run": BOOL}`, whose keys are optional; the others take no body (400 otherwise). Uplink names are the configured `name`s.
+The drain endpoint takes `{"force": true}` to drain the last candidate of a family, portal-login `{"for": DURATION}` (a string such as `"15m"`, from 10 seconds to 30 minutes), reload `{"if_digest": HEX}` (see [reload](#reload)), forget `{"kind": KIND, "name": NAME}`, attach `{"unit": UNIT, "fail_closed": BOOL}` or `{"launcher": NAME, "pid": PID}`, launch `{"launcher": NAME}` and the reset `{"uplink": NAME, "dry_run": BOOL}`, whose keys are optional; the others take no body (400 otherwise). Uplink names are the configured `name`s.
 
 Every refusal or failure has the body `{"error": {"code": CODE, "message": TEXT}}`; scripts should test the code, which is stable, and show the message.
 
@@ -686,11 +722,12 @@ Every refusal or failure has the body `{"error": {"code": CODE, "message": TEXT}
 | 200 | drain, undrain: `{"result": "partial", ..., "failed_steps": [{"kind", "operation", "errno"}]}`; reload: `{"result": "partial", "findings": [...]}` with an `apply_failed` finding per failed step | recorded, but a step failed while applying; PolyWAN keeps retrying it |
 | 400 | `invalid_body`, `invalid_query` | a malformed body or query |
 | 400 | `invalid_duration` | a portal-login duration outside 10 seconds to 30 minutes |
-| 404 | `not_found` | no configured uplink has that name, or an unknown path |
+| 404 | `not_found` | no configured uplink has that name, forget of a key that has no number, or an unknown path |
 | 405 | `method_not_allowed` | an unsupported method on an existing path |
-| 409 | `last_candidate`, `in_use` | drain of the last candidate of the default strategy without `force` (the message names the families); forget of an uplink still configured |
+| 409 | `last_candidate`, `in_use` | drain of the last candidate of the default strategy without `force` (the message names the families); forget of a key still in use |
 | 409 | `uplink_drained`, `window_open`, `kill_switch_external` | portal-login on a drained uplink; while a window is open on another uplink (the message names it); with the kill switch on in external firewall mode |
 | 409 | `udp_recovery_off`, `labels_missing` | a reset while UDP recovery is off, or while PolyWAN's label rules are not installed |
+| 409 | `groups_unavailable`, `group_conflict`, `unknown_launcher`, `not_registered`, `peer_mismatch`, `invalid_scope`, `system_service`, `not_permitted`, `no_user_manager`, `manager_unreachable`, `target_changed`, `attachment_failed` | attach or launch refused, see [attach --unit](#attach---unit), [launch](#launch) and [attach --pid](#attach---pid) |
 | 409 | reload: `{"result": "rejected", "findings": [...]}` | the configuration is invalid; the running one is kept |
 | 413 | `too_large` | the body exceeds 64 KiB |
 | 500 | `internal` | an internal failure, for example the drain state could not be written |
@@ -782,6 +819,6 @@ A path that is not ready (an unplugged adapter, a line without a gateway) is als
 
 ## Users and groups
 
-PolyWAN looks up three kinds of accounts by name: `api.group` (default `polywan`), `api.status_group` (when set) and `notify.hook_user` (default `nobody`, the user hooks run as; it must not have UID 0, nor GID 0 as its primary group). They are looked up at startup and at every reload, outside the routing. An account that does not exist refuses startup with exit status 78, or rejects the reload. The hook user is also looked up again before each event's hooks and each notification test: if the account has meanwhile been given UID 0 or primary group GID 0, no hook runs, the log says why and the status shows the warning `hook_user_invalid` until the account is fixed or `notify.hook_user` names another (then `polywan reload`); if it no longer exists, hooks are skipped with a log line.
+PolyWAN looks up these accounts by name: `api.group` (default `polywan`), `api.status_group` (when set and the status socket is enabled), `notify.hook_user` (default `nobody`, the user hooks run as; checked only while hooks are configured; it must not have UID 0, nor GID 0 as its primary group) and a user named in a policy's `user`. They are looked up at startup and at every reload, outside the routing. An account that does not exist refuses startup with exit status 78, or rejects the reload. The hook user is also looked up again before each event's hooks and each notification test: if the account has meanwhile been given UID 0 or primary group GID 0, no hook runs, the log says why and the status shows the warning `hook_user_invalid` until the account is fixed or `notify.hook_user` names another (then `polywan reload`); if it no longer exists, hooks are skipped with a log line.
 
 Define these accounts **locally**, in `/etc/passwd` and `/etc/group`. The release binaries are statically linked with musl, which does not load NSS modules: accounts of LDAP, SSSD, NIS or systemd-userdb (including `DynamicUser=` users) are not visible to PolyWAN unless the local name service cache daemon (nscd) provides them, and that is not supported. The package creates the `polywan` group with `systemd-sysusers`; to give someone control, add them to it (`usermod -a -G polywan NAME`) and have them log in again.

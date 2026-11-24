@@ -16,7 +16,7 @@
 # --unit runs the M1 to M4 scenarios, then those that need the unit
 # (tests/unit.rs), on this host with the daemon started as the shipped
 # packaging/polywan.service (AS-34; copied next to the binaries), once,
-# with the default fwmark_mask unless POLYWAN_TEST_MASKS says otherwise.
+# with one fwmark_mask (0x00ff0000) unless POLYWAN_TEST_MASKS says otherwise.
 # --installed starts the daemon and the unit that the polywan package
 # installed instead of the suite's (AS-34 against the package,
 # tests/package/lifecycle.sh).
@@ -126,6 +126,7 @@ m1 as17_tables_trials_and_settings_are_repaired
 m1 as27_an_added_uplink_gets_its_settings_during_another_backoff
 m1 as27_disabling_sysctl_management_drops_the_backoffs
 m2 fr_disc_5_advertisement_flood
+m3 as25_sendmail_failures_are_bounded_and_retried
 m3 as78_local_policy_rewrites_route_as_before_or_after
 m5 a_large_foreign_table_under_churn
 m5 as64_a_wireguard_overlay_takes_the_default_stage
@@ -138,6 +139,8 @@ m7 as74_a_retirement_storm_suspends_until_a_quiet_minute
 m8 as80_standby_cadence_suspicion_and_failover
 m8 as83_router_advertisements_refresh_shorten_revoke_and_expire
 m8 as83_route_steps_within_and_beyond_the_settling_period
+m10 as85_a_line_back_retries_at_once
+m10 as85_failures_are_retried_until_accepted_as_one_backlog
 "
 # Left out in the virtme-ng guest only, BINARY TEST as above; they run on
 # hosts (the runner's job, the minimum platform's booted Debian 12): AS-72's

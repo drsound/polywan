@@ -1,26 +1,34 @@
-# PolyWAN configuration: two uplinks. Every key and its default is described
-# in the configuration reference, whose recipes show more uplinks, several
-# downlinks and policies; durations are written like "5s" or "500ms".
+# PolyWAN configuration: two uplinks and a LAN. Every key and its default is
+# in the configuration reference,
+# https://github.com/drsound/polywan/blob/main/docs/configuration.md, and
+# the recipes in docs/recipes show more uplinks, several downlinks, VPNs and
+# policies. Durations are written like "5s" or "500ms". Check a change with
+# `polywan check-config`.
 
 [routing]
-# What to do when no uplink passes its health checks: "ready" uses the best
-# priority group anyway, "keep" keeps the previous active set.
+# What to do when no uplink passes its health checks: "ready" uses the
+# ready uplinks of the best tier (lowest priority) anyway, "keep" keeps the
+# previous members that are still candidates.
 all_down_policy = "ready"
-# Structural settings (they cannot change on reload):
+# Structural settings, shown with their defaults: changing one needs
+# `polywan cleanup` and a restart, not a reload.
 # table_base = 1000
 # rule_priority_base = 1000
 # route_protocol = 249
 # fwmark_mask = 0xff000000
 
-# Internal networks whose traffic is routed through the uplinks.
+# Internal networks whose traffic is routed through the uplinks. Without any
+# [[downlink]], PolyWAN routes only this machine's own traffic (host mode):
+# for host mode, remove [[downlink]] and every `nat` setting.
 [[downlink]]
 interface = "lan0"
 
-# Each uplink is named by its name; lower priority numbers are preferred,
-# weights split new connections.
+# Each uplink has a name of your choice, used by the status, the commands
+# and policies. Lower priority numbers are preferred; uplinks of the same
+# priority share new connections by weight.
 [[uplink]]
-name = "fiber"
-description = "Fiber 1 Gbps (provider A)"
+name = "fibre"
+description = "Fibre 1 Gbps (provider A)"
 interface = "wan0"
 priority = 1
 weight = 10
@@ -47,6 +55,10 @@ nat = "masquerade"
 [uplink.ipv6]
 nat = "masquerade"
 
+# Health checks, with their default values: every 5 s (the normal cadence;
+# standby lines are probed at their own, slower pace) each target gets up
+# to 2 attempts of 1 s, and a round passes when 2 targets answer. The
+# targets below are the default ones.
 [health]
 interval = "5s"
 timeout = "1s"
@@ -59,14 +71,17 @@ targets = ["icmp:1.1.1.1", "icmp:8.8.8.8", "icmp:9.9.9.9", "icmp:208.67.222.222"
 [health.ipv6]
 targets = ["icmp:2606:4700:4700::1111", "icmp:2001:4860:4860::8888", "icmp:2620:fe::fe"]
 
-# Email goes through the system's sendmail interface (for example msmtp),
-# configured separately; test it through the running daemon with
-# `polywan notify-test`.
+# Email goes through the system's sendmail interface; the supported program
+# is msmtp, set up as the email page of the documentation shows. Test it
+# through the running daemon with `polywan notify-test`.
 # [notify.email]
 # from = "router@example.com"
 # to = ["admin@example.com"]
-# sendmail = "/usr/sbin/sendmail"
+# sendmail = "/usr/bin/msmtp"
 
+# Prometheus metrics on GET /metrics, off by default. They have no access
+# control: keep them on a loopback or management address. Remove this table
+# to turn them off.
 [metrics]
 listen = "127.0.0.1:9750"
 
@@ -75,7 +90,8 @@ listen = "127.0.0.1:9750"
 # command = ["/usr/local/bin/polywan-to-ntfy"]
 # events = ["path_state_changed", "active_set_changed"]
 
-[api]
-# Status and event history are readable by every local user by default.
-# status_group = "monitoring"   # restrict them to an existing group
-# status_socket = ""            # or disable the status socket
+# The status and the event history are readable by every local user. To
+# restrict them to an existing group, or to turn the status socket off:
+# [api]
+# status_group = "monitoring"
+# status_socket = ""

@@ -3,9 +3,12 @@
 //! accepts is described in the configuration reference (DIST-3).
 //!
 //! A TOML block with both `[[downlink]]` and `[[uplink]]` is a complete
-//! configuration; any other is a fragment, laid over the packaged example
-//! (its tables merged, its other values, arrays of tables included,
-//! replacing the example's) before validation.
+//! configuration, and so is a block whose opening fence has the info string
+//! `toml host-mode` (a configuration without downlinks, as a recipe for a
+//! laptop shows it); any other is a fragment, laid over the last host-mode
+//! configuration above it on the same page, or over the packaged example
+//! when there is none (its tables merged, its other values, arrays of tables
+//! included, replacing the base's) before validation.
 
 use std::path::{Path, PathBuf};
 
@@ -31,21 +34,25 @@ fn pages(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// The TOML blocks of a page, with the line of each opening fence; blocks
-/// indented in lists lose the fence's indentation.
-fn blocks(text: &str) -> Vec<(usize, String)> {
+/// The TOML blocks of a page, with the line of each opening fence and
+/// whether the fence marks a host-mode configuration; blocks indented in
+/// lists lose the fence's indentation.
+fn blocks(text: &str) -> Vec<(usize, bool, String)> {
     let mut out = Vec::new();
-    let mut open: Option<(usize, usize, String)> = None;
+    let mut open: Option<(usize, bool, usize, String)> = None;
     for (i, line) in text.lines().enumerate() {
         let indent = line.len() - line.trim_start().len();
         let fence = line.trim_start().starts_with("```");
         match &mut open {
-            None if line.trim_start().starts_with("```toml") => open = Some((i + 1, indent, String::new())),
-            Some(_) if fence => {
-                let (start, _, block) = open.take().expect("open");
-                out.push((start, block));
+            None if line.trim_start().starts_with("```toml") => {
+                let host = line.trim() == "```toml host-mode";
+                open = Some((i + 1, host, indent, String::new()));
             }
-            Some((_, indent, block)) => {
+            Some(_) if fence => {
+                let (start, host, _, block) = open.take().expect("open");
+                out.push((start, host, block));
+            }
+            Some((_, _, indent, block)) => {
                 block.push_str(line.get(*indent..).unwrap_or("").trim_end_matches(' '));
                 block.push('\n');
             }
@@ -77,7 +84,10 @@ fn configurations_in_the_documentation_are_valid() {
     let mut checked = 0;
     for page in pages(&dir) {
         let text = std::fs::read_to_string(&page).expect("a page is readable");
-        for (line, block) in blocks(&text) {
+        // The last host-mode configuration of the page, the base of the
+        // fragments after it.
+        let mut base_of_page: Option<Table> = None;
+        for (line, host, block) in blocks(&text) {
             let at = format!("{}:{line}", page.display());
             let table: Table = match block.parse() {
                 Ok(t) => t,
@@ -86,11 +96,18 @@ fn configurations_in_the_documentation_are_valid() {
                     continue;
                 }
             };
-            let complete = table.contains_key("downlink") && table.contains_key("uplink");
+            if host && table.contains_key("downlink") {
+                failures.push(format!("{at}: marked host-mode, but it has a [[downlink]]"));
+                continue;
+            }
+            let complete = host || (table.contains_key("downlink") && table.contains_key("uplink"));
             let config = if complete {
+                if host {
+                    base_of_page = Some(table);
+                }
                 block
             } else {
-                let mut base = example();
+                let mut base = base_of_page.clone().unwrap_or_else(example);
                 merge(&mut base, table);
                 base.to_string()
             };
