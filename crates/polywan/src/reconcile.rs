@@ -192,7 +192,7 @@ pub fn observed_rules(system: &System, layout: Layout, protocol: u8) -> Vec<&Obs
         .collect()
 }
 
-fn route_present(system: &System, protocol: u8, r: &Route) -> bool {
+pub fn route_present(system: &System, protocol: u8, r: &Route) -> bool {
     system
         .routes_in(r.family, r.table)
         .any(|o| o.protocol == protocol && o.as_planned().as_ref() == Some(r))

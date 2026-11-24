@@ -2161,6 +2161,175 @@ fn as22_unanswered_and_one_way_flows_stay_on_their_uplink(fam: Family) -> Result
 }
 
 per_family!(as30_replies_with_an_empty_active_set);
+per_family!(as30_a_slow_installation_holds_the_first_round);
+
+/// Whether the daemon log has a path's "probing starts" line with `reason`.
+fn probing_started(log: &str, uplink: u8, reason: &str) -> bool {
+    let path = format!("uplink={uplink} ");
+    log.lines()
+        .any(|l| l.contains(&format!("probing starts: {reason}")) && l.contains(&path))
+}
+
+/// AS-30, startup: B's probe rule fails from the start. B's probing does
+/// not wait for it forever: it starts without it once its wait is over
+/// (FR-PROBE-4), and its rounds decide; once the rule applies, every path
+/// is probed and joins.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as30_startup_with_a_probe_rule_failing() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::ipv4(&abc()))?;
+    f.set_env("POLYWAN_LOG", "debug");
+    let faults = Faults::new(&mut f);
+    faults.arm_matching("(ProbeLookup(UplinkId(2)))")?;
+    f.start(&t)?;
+    f.wait_log(
+        &t,
+        ::polywan::doc::Code::ApplyFailed.as_str(),
+        1,
+        Duration::from_secs(10),
+    )?;
+    t.wait_for("B's probing after its wait", Duration::from_secs(15), || {
+        Ok(probing_started(
+            &f.log(),
+            2,
+            "its probe route and rules still missing after the wait",
+        ))
+    })
+    .with_context(|| f.log())?;
+    faults.disarm()?;
+    let repaired = f.log().len();
+    wait_members(&t, Family::V4, &["ppp0", "wana", "wanb"], Duration::from_secs(70))?;
+    t.wait_for("a round of B after the repair", Duration::from_secs(15), || {
+        Ok(f.log()[repaired..].contains("probe round uplink=2 family=ipv4 passed=true"))
+    })?;
+    f.stop()?;
+    Ok(())
+}
+
+/// AS-30 and FR-PROBE-4: an installation that stays stalled does not keep
+/// the paths up without probing: 10 s after they became ready each path's
+/// probing starts without its probe route and rules, and its rounds
+/// decide; once the installation proceeds, each passes again.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as30_probing_starts_after_its_wait() -> Result<()> {
+    let t = build();
+    let mut f = t.prepare_polywan(&polywan::ipv4(&ab()))?;
+    f.set_env("POLYWAN_LOG", "debug");
+    let stall = Stall::new(&mut f)?;
+    stall.set("reconciler-op")?;
+    f.start(&t)?;
+    f.wait_log(&t, "stalled by the test hook", 1, Duration::from_secs(10))?;
+    std::thread::sleep(Duration::from_secs(7));
+    let early = f.log();
+    let reason = "its probe route and rules still missing after the wait";
+    let started = t.wait_for(
+        "both paths' probing after the wait, and a round of each while stalled",
+        Duration::from_secs(20),
+        || {
+            let log = f.log();
+            Ok([1, 2].iter().all(|u| {
+                probing_started(&log, *u, reason) && log.contains(&format!("probe round uplink={u} family=ipv4"))
+            }))
+        },
+    );
+    stall.clear()?;
+    started.with_context(|| f.log())?;
+    assert!(
+        !early.contains("probing starts"),
+        "probing started before its wait was over:\n{early}"
+    );
+    let released = f.log().len();
+    f.wait_installed(&t)?;
+    for uplink in [1, 2] {
+        t.wait_for(
+            &format!("a passed round of uplink {uplink}"),
+            Duration::from_secs(30),
+            || Ok(f.log()[released..].contains(&format!("probe round uplink={uplink} family=ipv4 passed=true"))),
+        )?;
+    }
+    f.stop()?;
+    Ok(())
+}
+
+/// AS-30 and FR-PROBE-4 on a slow cold installation (seen under load on
+/// min: the batch with the probe rules took 1.35 s, every first attempt was
+/// lost, both paths went down and an outage was reported): with no
+/// operating-system default route, the Reconciler stalled before its first
+/// operation, no probe round runs while the probe route and rules are
+/// missing; once they are installed, the first rounds pass on both lines,
+/// and no path goes down and no outage starts.
+fn as30_a_slow_installation_holds_the_first_round(fam: Family) -> Result<()> {
+    let t = build();
+    let (gwa, gwb) = (gateway(&t, fam, Uplink::A)?, gateway(&t, fam, Uplink::B)?);
+    let ups = [
+        UplinkSpec::new(Uplink::A)
+            .priority(None)
+            .path(fam, &format!("gateway = \"{gwa}\"")),
+        UplinkSpec::new(Uplink::B)
+            .priority(None)
+            .path(fam, &format!("gateway = \"{gwb}\"")),
+    ];
+    let targets = match fam {
+        Family::V4 => "\"tcp:9.9.9.9:443\", \"tcp:208.67.222.222:443\"",
+        Family::V6 => "\"tcp:[2620:fe::fe]:443\", \"tcp:[2001:4860:4860::8888]:443\"",
+    };
+    let health = HealthSpec {
+        text: format!(
+            "interval = \"1s\"\nstandby_interval = \"1s\"\ntimeout = \"300ms\"\nattempts = 2\nrequired_reachable = 2\n[health.{fam}]\ntargets = [{targets}]\n"
+        ),
+    };
+    if fam == Family::V6 {
+        t.router().sysctl(&[
+            "net.ipv6.conf.wana.accept_ra_defrtr=0",
+            "net.ipv6.conf.wanb.accept_ra_defrtr=0",
+        ])?;
+    }
+    for u in ["wana", "wanb"] {
+        let _ = t
+            .router()
+            .output("ip", [fam.flag(), "route", "del", "default", "dev", u])?;
+    }
+    let mut f = t.prepare_polywan(&polywan::config(&ups, &[fam], &health, "", ""))?;
+    f.set_env("POLYWAN_LOG", "debug");
+    let stall = Stall::new(&mut f)?;
+    stall.set("reconciler-op")?;
+    f.start(&t)?;
+    f.wait_log(&t, "stalled by the test hook", 1, Duration::from_secs(10))?;
+    // Longer than a round (two attempts of 300 ms) and its interval.
+    std::thread::sleep(Duration::from_secs(2));
+    let held = f.log();
+    stall.clear()?;
+    for line in ["probe attempt lost", "probe round"] {
+        assert!(
+            !held.contains(line),
+            "{line:?} while the installation was held:\n{held}"
+        );
+    }
+    f.wait_installed(&t)?;
+    for uplink in [1, 2] {
+        f.wait_log(
+            &t,
+            &format!("probe round uplink={uplink} family={fam} passed=true"),
+            1,
+            Duration::from_secs(10),
+        )
+        .with_context(|| f.log())?;
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    let log = f.log();
+    assert_eq!(
+        log.matches("probing starts: its probe route and rules installed")
+            .count(),
+        2,
+        "{log}"
+    );
+    for bad in ["passed=false", "to=Down", "outage_started"] {
+        assert!(!log.contains(bad), "{bad:?} after a slow installation:\n{log}");
+    }
+    Ok(())
+}
 
 /// AS-30: with an empty active set and no operating-system default route,
 /// inbound DNAT traffic, connections to router listeners and ICMP and TCP

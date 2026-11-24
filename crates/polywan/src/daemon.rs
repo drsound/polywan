@@ -110,6 +110,9 @@ struct PathRuntime {
     /// Since when an automatic IPv6 gateway is awaited on a usable link,
     /// and whether the FR-SYS-3 warning was given.
     gateway_wait: Option<(Instant, bool)>,
+    /// Since when the path's probing waits for its probe route and rules
+    /// (FR-PROBE-4).
+    probe_wait: Option<(Instant, probe::Spec)>,
     /// Since when UDP recovery's cause holds (FR-UDP-1).
     failing_since: Option<Instant>,
     /// The roaming hold since a loss of carrier (FR-HEALTH-3).
@@ -164,6 +167,7 @@ impl PathRuntime {
             violated: Vec::new(),
             recovery_last: None,
             gateway_wait: None,
+            probe_wait: None,
             failing_since: machine.failing().then(Instant::now),
             hold: None,
             episode: false,
@@ -235,6 +239,10 @@ fn suspected(m: &Machine) -> bool {
 /// FR-SYS-3: how long an IPv6 path waits for a discovered gateway, after
 /// startup or after its link comes up, before the warning.
 const GATEWAY_WARNING: Duration = Duration::from_secs(30);
+
+/// How long a path's probing waits at most for its probe route and rules
+/// (FR-PROBE-4): a cold installation under load takes a few seconds.
+const PROBE_WAIT: Duration = Duration::from_secs(10);
 
 /// [`GATEWAY_WARNING`], or the delay a scenario sets (test hooks).
 fn gateway_warning() -> Duration {
@@ -9296,9 +9304,50 @@ impl Daemon {
     /// ready, installation included (FR-DISC-7); any change of interface,
     /// source or settings is a new generation (FR-PROBE-1, FR-PROBE-3).
     fn manage_probers(&mut self) {
+        self.probers(false);
+    }
+
+    /// The waiting paths' probing started when due, at every pass, also
+    /// one that waits for a batch or a confirming read (FR-PROBE-4): only
+    /// starts, from the last evaluation.
+    fn admit_probers(&mut self) {
+        if self.paths.values().any(|p| p.probe_wait.is_some()) {
+            self.probers(true);
+        }
+    }
+
+    /// [`State::manage_probers`], or with `admit_only` only the start of
+    /// waiting paths' probing.
+    fn probers(&mut self, admit_only: bool) {
         let mask = self.cfg.routing.fwmark_mask;
+        // FR-PROBE-4: a prober generation starts once its path's probe
+        // route and rules are observed, so that no attempt is sent before
+        // they can route it (AS-30 on a slow cold installation), and at the
+        // latest PROBE_WAIT after its wait began, so that a path whose
+        // probes cannot be routed (a failed or stalled installation) is
+        // decided by its rounds rather than kept up without any.
+        let now = Instant::now();
+        let installed: BTreeSet<PathKey> = self
+            .paths
+            .iter()
+            .filter(|(k, p)| {
+                p.discovered
+                    .as_ref()
+                    .and_then(|d| Some((d.ready.as_ref().ok()?, &d.local_addresses)))
+                    .is_some_and(|(r, locals)| self.probe_missing(**k, *r, locals).is_empty())
+            })
+            .map(|(k, _)| *k)
+            .collect();
         for (key, p) in self.paths.iter_mut() {
-            let u = self.cfg.uplink(key.uplink).expect("configured");
+            if admit_only && (p.prober.is_some() || p.probe_wait.is_none()) {
+                continue;
+            }
+            // A reload may have removed the uplink, or this family of it,
+            // since the evaluation.
+            let Some(u) = self.cfg.uplink(key.uplink).filter(|u| u.path(key.family).is_some()) else {
+                debug_assert!(admit_only, "a configured path");
+                continue;
+            };
             let interface = self.identification.uplink(key.uplink).map(str::to_owned);
             let ready = p
                 .discovered
@@ -9331,8 +9380,37 @@ impl Daemon {
                     ..w.clone()
                 } == *c
             };
+            // A wait belongs to the generation it is for: another one waits
+            // anew.
+            if let (Some(w), Some((_, waited))) = (&wanted, &p.probe_wait)
+                && !same(w, waited)
+            {
+                p.probe_wait = None;
+            }
+            let why = if installed.contains(key) {
+                Some("its probe route and rules installed")
+            } else if p
+                .probe_wait
+                .as_ref()
+                .is_some_and(|(since, _)| now >= *since + PROBE_WAIT)
+            {
+                Some("its probe route and rules still missing after the wait")
+            } else {
+                None
+            };
+            let waiting = wanted.is_some() && why.is_none();
+            if !waiting || p.prober.is_some() {
+                p.probe_wait = None;
+            }
             match (&wanted, &mut p.prober) {
                 (None, None) => continue,
+                // Nothing to retire, no generation to start yet.
+                (Some(w), None) if waiting => {
+                    if p.probe_wait.is_none() {
+                        p.probe_wait = Some((now, w.clone()));
+                    }
+                    continue;
+                }
                 (Some(w), Some((prober, _))) if same(w, prober.spec()) => {
                     if w.interface != prober.spec().interface {
                         prober.rename(w.interface.clone());
@@ -9352,18 +9430,48 @@ impl Daemon {
             p.window.clear();
             p.stats = quality::Stats::default();
             p.violating = false;
-            if let Some(mut spec) = wanted {
+            if waiting {
+                p.probe_wait = wanted.map(|w| (now, w));
+                debug!(uplink = key.uplink.get(), family = %key.family, "probing waits for the path's probe route and rules");
+            } else if let Some(mut spec) = wanted {
+                let why = why.unwrap_or_default();
+                debug!(uplink = key.uplink.get(), family = %key.family, generation = p.generation, "probing starts: {why}");
                 spec.generation = p.generation;
                 // FR-PROBE-6: a path probed while `down` has an episode.
                 if !p.machine.is_up() {
                     p.batch.ensure_down(std::time::Instant::now());
                 }
-                let schedule = Schedule::new(periods(u), Cadence::Standby);
+                // The role's cadence from the start: a path admitted between
+                // two evaluations is in use or standby already.
+                let schedule = Schedule::new(periods(u), Cadence::of(false, p.role.unwrap_or(Role::Standby), false));
                 let mut prober = probe::spawn(spec, self.probe_tx.clone());
                 prober.join(&self.probers);
                 p.prober = Some((prober, schedule));
             }
         }
+    }
+
+    /// The steps that would install what a ready path's probing needs and
+    /// is not observed as planned (FR-PROBE-4): its default route in its
+    /// table, its probe rule and, for IPv4, the source rule of its address,
+    /// without which loose reverse-path filtering drops the probes'
+    /// replies. Empty once they are all installed.
+    fn probe_missing(&self, key: PathKey, ready: plan::ReadyPath, locals: &BTreeSet<std::net::IpAddr>) -> Vec<Op> {
+        let mut missing = Vec::new();
+        let route = plan::path_route(key.family, self.layout.path_table(key.uplink), ready);
+        if !reconcile::route_present(&self.system, self.protocol, &route) {
+            missing.push(Op::ReplaceRoute(route));
+        }
+        let mut rules = vec![self.layout.path_rules(key.family, key.uplink)[0].clone()];
+        if key.family == Family::V4 && locals.contains(&ready.source) {
+            rules.push(self.layout.source_rules(key.family, key.uplink, ready.source)[0].clone());
+        }
+        for r in rules {
+            if !self.system.rules.iter().any(|o| o.is(&r, self.protocol)) {
+                missing.push(Op::AddRule(r));
+            }
+        }
+        missing
     }
 
     /// The paths' roles and cadences (FR-PROBE-4), after the selections and
@@ -9565,6 +9673,19 @@ impl Daemon {
         let raw = self.discover_on_copies(|_| true);
         self.resume_pending.clear();
         for (key, p) in &mut self.paths {
+            // A path still waiting for its probe route and rules (FR-PROBE-4)
+            // is held like a prober's path until the next evaluation when
+            // the dump no longer shows what it waits with.
+            if let (None, Some((_, spec))) = (&p.prober, &p.probe_wait) {
+                let same = raw
+                    .get(key)
+                    .and_then(|d| d.ready.as_ref().ok())
+                    .is_some_and(|r| (r.ifindex, r.source) == (spec.ifindex, spec.source));
+                if !same {
+                    self.resume_pending.insert(*key);
+                }
+                continue;
+            }
             let Some((prober, schedule)) = &mut p.prober else {
                 continue;
             };
@@ -10017,6 +10138,7 @@ impl Daemon {
     fn step(&mut self) {
         self.planned = false;
         self.last_pass = Instant::now();
+        self.admit_probers();
         self.trials();
         // The names owed to the manifest, whatever else is pending (Fable
         // PK12A-F9).
@@ -13229,6 +13351,14 @@ impl Daemon {
                     Some((since, false)) => Some(since + gateway_warning()),
                     _ => None,
                 }))
+                // FR-PROBE-4: the end of a path's wait for its probe route
+                // and rules.
+                .chain(
+                    self.paths
+                        .values()
+                        .filter_map(|p| p.probe_wait.as_ref().map(|(w, _)| *w + PROBE_WAIT))
+                        .filter(|at| *at > self.last_pass),
+                )
                 .chain(match &self.command {
                     Some(Active::Applying { since, .. } | Active::Clearing { since, .. }) => {
                         Some(*since + COMMAND_WAIT)

@@ -900,6 +900,18 @@ fn multipath(
     })
 }
 
+/// A ready path's default route in `table`: its path table, or the
+/// portal's.
+pub fn path_route(family: Family, table: u32, r: ReadyPath) -> Route {
+    Route {
+        family,
+        table,
+        destination: None,
+        source: Some(r.source),
+        nexthops: vec![r.hop(1)],
+    }
+}
+
 /// Computes the desired artifacts.
 pub fn plan(config: &Resolved, input: &Input) -> Desired {
     let layout = Layout::of(config);
@@ -927,13 +939,7 @@ pub fn plan(config: &Resolved, input: &Input) -> Desired {
                 rules.extend(layout.source_rules(family, u.id, *a));
             }
             if let Some(r) = p.ready {
-                let path = |table| Route {
-                    family,
-                    table,
-                    destination: None,
-                    source: Some(r.source),
-                    nexthops: vec![r.hop(1)],
-                };
+                let path = |table| path_route(family, table, r);
                 route(path(layout.path_table(u.id)));
                 if input.portal == Some(u.id) {
                     route(path(layout.portal_table()));
