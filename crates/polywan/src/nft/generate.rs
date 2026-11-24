@@ -939,6 +939,15 @@ impl<'a> Gen<'a> {
             self.forwarded_counts(&mut l, "ks");
         }
         if stage != Stage::Post && !self.uplinks.is_empty() {
+            // A reset never opens a connection: the kernel sends one without
+            // the socket's mark for a closed socket's connection, a declared
+            // transport's included (measured), and rejecting a reset answers
+            // nothing. Not recorded nor counted (FR-KS-9).
+            l.push(Line::Rule(
+                Rule::new(vec![Match::TcpRst])
+                    .then(Verdict::Reject(Reject::TcpReset))
+                    .comment("TCP resets: blocked, never recorded nor counted (FR-KS-9)"),
+            ));
             l.push(Line::Note(
                 "FR-KS-9: the rejected packets' destinations, each update in a rule of its own before the rejects.",
             ));

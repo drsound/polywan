@@ -1482,6 +1482,233 @@ fn as69_tailscaleds_port_443_fallback_leaves_as_its_transport() -> Result<()> {
     no_tailscale_reports(&f, after, &context)
 }
 
+/// AS-69, tailscaled killed and started again under the kill switch: the
+/// killed one leaves its `throw 127.0.0.0/8` in table 52 (tailscaled 1.104.1
+/// with an exit node, measured) and the new one, here without its state,
+/// routes nothing before its login. Its tailscale0 is still recognised
+/// before the login, from tailscaled's rules on a table that routes
+/// nothing, so its transport is authorised and it logs in (the lockout of
+/// the 2026-11-24 load campaign, where a restart under load needed its
+/// control server before routing).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as69_a_killed_tailscaled_logs_in_again_under_the_kill_switch() -> Result<()> {
+    if polywan::mask() & TAILSCALE != 0 {
+        return Ok(());
+    }
+    let fam = Family::V4;
+    let t = build();
+    let hs = t.start_headscale(8080, None)?;
+    let (_exit, exit_ip) = t.start_exit_node(&hs)?;
+    let mut f = t.prepare_polywan(&overlay_config(
+        &[fam],
+        &["tailscale0"],
+        "overlay_kill_switch = true",
+        "",
+    ))?;
+    let dir = t.dir().join("tailscaled-tailscale0");
+    f.set_env("POLYWAN_TEST_TAILSCALE_SOCKET", &dir.join("sock").display().to_string());
+    f.set_env("POLYWAN_LOG", "debug");
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    let exit = exit_ip.to_string();
+    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
+    t.tailscale_up(&ts, &hs, "router", &["--exit-node", &exit])?;
+    let derived = |s: &serde_json::Value| overlay_named(s, "tailscale0")["derivation"] == "derived";
+    f.wait_status(&t, "tailscale0 derived", Duration::from_secs(15), derived)?;
+    // Table 52's routes of both families, one line each (`TYPE DESTINATION`):
+    // every route read, then those of table 52 (a family without it has none).
+    let table52 = || -> Result<String> {
+        let mut out = Vec::new();
+        for f in ["-4", "-6"] {
+            let routes = t.router().ip_json(&format!("{f} route show table all"))?;
+            for r in routes.as_array().into_iter().flatten().filter(|r| r["table"] == "52") {
+                out.push(format!(
+                    "{} {}",
+                    r["type"].as_str().unwrap_or("unicast"),
+                    r["dst"].as_str().unwrap_or("?")
+                ));
+            }
+        }
+        Ok(out.join("\n"))
+    };
+    let element = || -> Result<bool> {
+        Ok(t.router()
+            .sh("nft list set inet polywan transport_00ff0000")?
+            .contains("0x00080000"))
+    };
+    // Killed: its routes go with its device, its throw route stays.
+    drop(ts);
+    t.wait_for("tailscale0 gone", Duration::from_secs(10), || {
+        Ok(t.router().sh("ip link show tailscale0").is_err())
+    })?;
+    let left = table52()?;
+    assert!(
+        !left.trim().is_empty() && left.lines().all(|l| l.starts_with("throw ")),
+        "table 52 after the kill:\n{left}"
+    );
+    // PolyWAN has withdrawn the old one, so that what follows is the new
+    // one's.
+    f.wait_status(&t, "tailscale0 absent", Duration::from_secs(15), |s| {
+        overlay_named(s, "tailscale0")["derivation"] == "interface_absent"
+    })?;
+    t.wait_for("its transport's element withdrawn", Duration::from_secs(10), || {
+        Ok(!element()?)
+    })?;
+    // Without its state the next tailscaled needs its login before it
+    // routes anything.
+    std::fs::remove_dir_all(&dir)?;
+    let ts = t.start_tailscaled(Node::Router, "tailscale0", 41641)?;
+    let lines = || {
+        f.log()
+            .lines()
+            .filter(|l| l.contains("tailscale") || l.contains("overlay"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    f.wait_status(
+        &t,
+        "the new tailscale0 derived before its login",
+        Duration::from_secs(15),
+        derived,
+    )
+    .with_context(|| {
+        format!(
+            "== table 52\n{}\n== PolyWAN's lines\n{}",
+            table52().unwrap_or_default(),
+            lines()
+        )
+    })?;
+    t.wait_for("its transport's element", Duration::from_secs(5), element)?;
+    assert_ne!(backend_state(&t, &ts)?, "Running", "before its login");
+    t.tailscale_up(&ts, &hs, "router", &["--exit-node", &exit])
+        .with_context(|| {
+            format!(
+                "== tailscaled's dials\n{}\n== PolyWAN's lines\n{}",
+                tailscaled_dials(&ts.daemon.log),
+                lines()
+            )
+        })?;
+    assert_eq!(backend_state(&t, &ts)?, "Running");
+    Ok(())
+}
+
+/// FR-KS-9: a declared transport's TCP connection closed with unread data:
+/// the kernel answers the server's segments still in flight with resets
+/// that carry no mark (measured on 7.1); the kill switch blocks them and
+/// reports nothing (the "undeclared VPN" reports of tailscaled's closed
+/// relay and control connections on port 443, 2026-11-24 campaign). The
+/// internet node delays its packets by 30 ms so that segments are in flight
+/// when the client closes.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn ks_a_transports_closed_connection_is_not_reported() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    wg_quick(&t, fam, Some(1))?;
+    let mut f = t.prepare_polywan(&overlay_config(&[fam], &["wg0"], "overlay_kill_switch = true", ""))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_status(&t, "wg0 derived", Duration::from_secs(15), |s| {
+        overlay_named(s, "wg0")["derivation"] == "derived"
+    })?;
+    let after = f.latest_event()?;
+    let server = testbed::plan::server(fam, 1);
+    let port = 7443;
+    // The server streams until its peer goes.
+    struct Killed(std::process::Child);
+    impl Drop for Killed {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _stream = Killed(t.inet().spawn_ready(
+        "python3",
+        [
+            "-c",
+            &format!(
+                "import socket, threading\n\
+                 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n\
+                 s.bind(('0.0.0.0', {port})); s.listen(16); print('ready', flush=True)\n\
+                 def serve(c):\n    try:\n        while True: c.send(b'x' * 1400)\n    except OSError: pass\n\
+                 while True:\n    c, _ = s.accept(); threading.Thread(target=serve, args=(c,), daemon=True).start()\n"
+            ),
+        ],
+        &t.dir().join("stream.log"),
+        "ready",
+    )?);
+    t.inet().sh(
+        "set -e; for i in $(ip -o link show | cut -d: -f2 | cut -d@ -f1); do [ $i = lo ] || tc qdisc replace dev $i root netem delay 30ms; done",
+    )?;
+    // Resets to the server: without any mark where they start (before
+    // PolyWAN's output chain writes its field), and, leaving an uplink,
+    // without mark bits outside PolyWAN's field, or with the transport's.
+    let mark = transport_mark();
+    let outside = !polywan::mask();
+    let uplinks = [Uplink::A, Uplink::B]
+        .map(|u| format!("\"{}\"", u.l3_iface()))
+        .join(", ");
+    t.router().nft(&format!(
+        "table inet tb_rst {{\n  counter unmarked_rst {{}}\n  counter left_rst {{}}\n  counter left_marked_rst {{}}\n  chain out {{\n    type filter hook output priority -400; policy accept;\n    ip daddr {server} tcp dport {port} tcp flags & rst == rst meta mark 0 counter name unmarked_rst\n  }}\n  chain post {{\n    type filter hook postrouting priority 300; policy accept;\n    oifname {{ {uplinks} }} ip daddr {server} tcp dport {port} tcp flags & rst == rst meta mark & {outside:#x} == 0 counter name left_rst\n    oifname {{ {uplinks} }} ip daddr {server} tcp dport {port} tcp flags & rst == rst meta mark & {outside:#x} == {mark:#x} counter name left_marked_rst\n  }}\n}}\n"
+    ))?;
+    // Reading until it closes, so that the server's segments are in flight.
+    let client = format!(
+        "import socket, time\n\
+         for _ in range(10):\n\
+         \x20   c = socket.socket(); c.setsockopt(socket.SOL_SOCKET, 36, {mark}); c.settimeout(5)\n\
+         \x20   c.connect(('{server}', {port}))\n\
+         \x20   end = time.time() + 0.3\n\
+         \x20   while time.time() < end: c.recv(65536)\n\
+         \x20   c.close(); time.sleep(0.2)\n"
+    );
+    let script = t.dir().join("closing-client.py");
+    std::fs::write(&script, client)?;
+    t.router().sh(&format!("python3 {}", script.display()))?;
+    let rst = |n: &str| t.router().counter("inet", "tb_rst", n);
+    assert!(
+        rst("unmarked_rst")? > 0,
+        "no unmarked reset was sent: the case did not happen"
+    );
+    assert!(
+        rst("left_marked_rst")? > 0,
+        "the observer saw no reset of the transport leave"
+    );
+    assert_eq!(rst("left_rst")?, 0, "an unmarked reset left");
+    // An ordinary rejection after them, to another port (a connection
+    // bound to a line, which the kill switch rejects; an unbound one would
+    // take wg0): once the status lists it, the record has been read since
+    // the resets.
+    let later = format!("{server}:7444");
+    let bound = format!(
+        "import socket\n\
+         c = socket.socket(); c.setsockopt(socket.SOL_SOCKET, 25, b'{}'); c.settimeout(5)\n\
+         try:\n    c.connect(('{server}', 7444)); print('connected')\n\
+         except ConnectionRefusedError:\n    print('refused')\n",
+        Uplink::A.l3_iface()
+    );
+    let script = t.dir().join("bound-client.py");
+    std::fs::write(&script, bound)?;
+    assert_eq!(
+        t.router().sh(&format!("python3 {}", script.display()))?.trim(),
+        "refused",
+        "rejected by the kill switch"
+    );
+    f.wait_status(&t, "the later rejection listed", Duration::from_secs(30), |s| {
+        blocked_entry(s, &format!("{later}/tcp")).is_some()
+    })?;
+    let destination = format!("{server}:{port}/tcp");
+    assert_eq!(blocked_entry(&f.status()?, &destination), None);
+    let reported: Vec<_> = f
+        .events()?
+        .into_iter()
+        .filter(|(seq, kind, line)| *seq > after && kind == "kill_switch_blocked" && line.contains(&destination))
+        .collect();
+    assert!(reported.is_empty(), "{reported:?}");
+    Ok(())
+}
+
 /// Whether `prefix` is listed in `list` (an array of strings, or of
 /// objects with `prefix` and `reason`).
 fn lists(list: &serde_json::Value, prefix: &str, reason: Option<&str>) -> bool {

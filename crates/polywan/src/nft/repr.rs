@@ -291,6 +291,8 @@ pub enum Match {
     L4(Vec<L4>),
     NotL4(Vec<L4>),
     Dport(Ports),
+    /// `tcp flags & rst == rst`: a TCP reset (with or without ACK).
+    TcpRst,
     UdpSport(u16),
     UdpDport(u16),
     /// Neighbour discovery, router solicitations and multicast listener
@@ -642,6 +644,7 @@ impl Match {
             Match::Dport(Ports::Range(a, b)) => format!("th dport {a}-{b}"),
             Match::Dport(Ports::In(p)) => format!("th dport {}", list(p, u16::to_string)),
             Match::Dport(Ports::NotIn(p)) => format!("th dport != {}", list(p, u16::to_string)),
+            Match::TcpRst => "tcp flags & rst == rst".into(),
             Match::UdpSport(p) => format!("udp sport {p}"),
             Match::UdpDport(p) => format!("udp dport {p}"),
             Match::RouterIcmpv6 => "icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, \

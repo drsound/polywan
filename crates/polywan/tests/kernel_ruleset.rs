@@ -3,7 +3,7 @@
 //! (FR-POL-6); the kill switch's output and forward stages with their
 //! exceptions (FR-KS-2, FR-KS-3); windows keeping their remaining time
 //! across replacements (FR-KS-7); the record of rejected destinations
-//! (FR-KS-9); the portal window's labels on unclaimed
+//! (FR-KS-9) and the resets it blocks unrecorded; the portal window's labels on unclaimed
 //! UDP (FR-KS-4, FR-UDP-2); FR-FW-7's counts in the forward hook; the
 //! readiness barrier reading the generated
 //! assignments. Run as root under `unshare -n` (see kernel_netlink.rs).
@@ -521,6 +521,109 @@ fn kill_switch_records_rejected_destinations() {
         "every packet rejected"
     );
     assert_eq!(counters("polywan")[&format!("ks_post_{b}_ipv4")], 0);
+}
+
+/// A TCP segment with `flags` (0x02 SYN, 0x04 RST, 0x14 RST and ACK) from
+/// a raw socket marked `mark`, in the network namespace of `pid` when
+/// given: `sent`, or `EPERM` when a filter rejected it on its way out.
+fn raw_tcp(pid: Option<u32>, destination: &str, flags: u8, mark: u32) -> String {
+    let addr: SocketAddr = destination.parse().unwrap();
+    let family = if addr.is_ipv4() { "AF_INET" } else { "AF_INET6" };
+    let (ip, port) = (addr.ip(), addr.port());
+    // SO_MARK is 36 on Linux (not every python3 names it).
+    let script = [
+        "import socket, struct".to_owned(),
+        format!("s = socket.socket(socket.{family}, socket.SOCK_RAW, socket.IPPROTO_TCP)"),
+        format!("s.setsockopt(socket.SOL_SOCKET, 36, {mark})"),
+        format!(
+            "h = struct.pack('!HHIIBBHHH', 40000, {port}, 1, {}, 5 << 4, {flags}, 1024, 0, 0)",
+            u8::from(flags & 0x10 != 0)
+        ),
+        "try:".to_owned(),
+        format!("    s.sendto(h, ('{ip}', 0))"),
+        "    print('sent')".to_owned(),
+        "except PermissionError:".to_owned(),
+        "    print('EPERM')".to_owned(),
+    ]
+    .join("\n");
+    let mut cmd = match pid {
+        Some(p) => {
+            let mut c = Command::new("nsenter");
+            c.args(["-t", &p.to_string(), "-n", "python3", "-c", &script]);
+            c
+        }
+        None => {
+            let mut c = Command::new("python3");
+            c.args(["-c", &script]);
+            c
+        }
+    };
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// FR-KS-9: TCP resets the output and forward stages block are neither
+/// recorded nor counted (the kernel sends a closed socket's resets without
+/// the socket's mark, a declared transport's included); a reset carrying
+/// an authorised mark still leaves, and a SYN is still recorded and
+/// counted. The output stage in both families, the forward stage in IPv4
+/// (the reset's rule matches no family).
+#[test]
+#[ignore = "needs root in a private network namespace"]
+fn kill_switch_blocks_resets_without_recording_them() {
+    private_netns();
+    dummy("kr10", "10.74.1.2/24");
+    dummy("kr11", "10.74.2.2/24");
+    sh("ip -6 addr add 2001:db8:74::2/64 dev kr11 nodad");
+    let client = Client::start();
+    sh("sysctl -qw net.ipv4.conf.all.forwarding=1");
+    sh("ip route replace 203.0.113.0/24 via 10.74.2.1 dev kr11 onlink");
+    let cfg = resolved(
+        "[routing]\noverlay_kill_switch = true\n\
+         [[downlink]]\ninterface = \"krlan\"\n\
+         [[uplink]]\nname = \"a\"\ninterface = \"kr10\"\npriority = 1\n[uplink.ipv4]\n\
+         [[uplink]]\nname = \"b\"\ninterface = \"kr11\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"none\"\n\
+         [[overlay]]\ninterface = \"krwg3\"\n",
+    );
+    let mut snap = Snapshot::from_config(&cfg);
+    snap.transports
+        .insert(nft::transport_masks(cfg.routing.fwmark_mask)[0], [0xca6c].into());
+    install(&nft::generate(&cfg, &snap));
+    observe(&[("rst", "oifname \"kr11\" tcp flags & rst == rst")]);
+    let b = uplink(&cfg, "b");
+    let counted = |stage: &str, f: &str| counters("polywan")[&format!("ks_{stage}_{b}_{f}")];
+    for flags in [0x04, 0x14] {
+        assert_eq!(raw_tcp(None, "10.74.2.1:443", flags, 0), "EPERM", "{flags:#x}");
+        assert_eq!(raw_tcp(None, "[2001:db8:74::1]:443", flags, 0), "EPERM", "{flags:#x}");
+        assert_eq!(raw_tcp(Some(client.0.id()), "203.0.113.5:443", flags, 0), "sent");
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(counters("obs")["rst"], 0, "no reset left");
+    for set in ["rejected_output_v4", "rejected_output_v6", "rejected_forward_v4"] {
+        assert!(record(set).is_empty(), "{set}: {:?}", record(set));
+    }
+    for (stage, f) in [
+        ("output", "ipv4"),
+        ("output", "ipv6"),
+        ("forward", "ipv4"),
+        ("post", "ipv4"),
+        ("post", "ipv6"),
+    ] {
+        assert_eq!(counted(stage, f), 0, "{stage} {f}");
+    }
+    // A reset with the transport's mark passes, like the rest of it.
+    assert_eq!(raw_tcp(None, "10.74.2.1:443", 0x04, 0xca6c), "sent");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(counters("obs")["rst"], 1, "the transport's reset left");
+    // A SYN is still recorded and counted, in both stages.
+    assert_eq!(raw_tcp(None, "10.74.2.1:443", 0x02, 0), "EPERM");
+    assert_eq!(raw_tcp(Some(client.0.id()), "203.0.113.5:443", 0x02, 0), "sent");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(record("rejected_output_v4")["kr11 10.74.2.1 tcp 443 0"], 1);
+    assert_eq!(record("rejected_forward_v4")["kr11 203.0.113.5 tcp 443 0"], 1);
+    assert_eq!((counted("output", "ipv4"), counted("forward", "ipv4")), (1, 1));
+    sh("ip route del 203.0.113.0/24");
 }
 
 /// `1m35s92ms` in milliseconds.

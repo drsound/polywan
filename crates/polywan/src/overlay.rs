@@ -537,12 +537,15 @@ fn tailscale(
         .collect();
     let mut tables: BTreeSet<u32> = candidates.iter().copied().filter(|t| through(*t)).collect();
     // Before its login tailscaled's table holds no route yet, so the tie to
-    // the interface cannot hold: on a `tun` device, the one empty table
-    // looked up unconditionally. An empty table routes nothing; its
-    // transport is authorised, so that tailscaled can log in under the kill
-    // switch (FR-CFG-16). Only tailscaled's own shape: its bypass mark and
-    // its table, so that other software's empty table and mark rule on a
-    // `tun` device authorise nothing.
+    // the interface cannot hold: on a `tun` device, the one table looked up
+    // unconditionally that routes nothing (empty, or holding only `throw`
+    // routes, which end its lookup without an outcome: a tailscaled that
+    // was killed leaves its `throw 127.0.0.0/8`, measured with 1.104.1, and
+    // the next one needs its login before it routes again). Its transport
+    // is authorised, so that tailscaled can log in under the kill switch
+    // (FR-CFG-16). Only tailscaled's own shape: its bypass mark and its
+    // table, so that other software's empty table and mark rule on a `tun`
+    // device authorise nothing.
     let pre_login = tables.is_empty();
     // A logged-out tailscale0 has neither a route nor an address of its
     // own, only what the kernel gives every device with a carrier (an IPv6
@@ -573,7 +576,7 @@ fn tailscale(
             .filter(|t| {
                 Family::ALL
                     .into_iter()
-                    .all(|f| system.routes_in(f, *t).next().is_none())
+                    .all(|f| system.routes_in(f, *t).all(|r| r.kind == RouteType::Throw))
             })
             .collect();
         if let [one] = empty[..] {
@@ -582,7 +585,7 @@ fn tailscale(
     }
     if tables.is_empty() {
         if tun {
-            tracing::debug!(overlay = %link.name, bare = is_bare, ?candidates, "tailscale not derived: no candidate table routes through the device, and the bare-device fallback did not select a unique empty candidate");
+            tracing::debug!(overlay = %link.name, bare = is_bare, ?candidates, "tailscale not derived: no candidate table routes through the device, and the bare-device fallback did not select a unique candidate that routes nothing");
         }
         return None;
     }

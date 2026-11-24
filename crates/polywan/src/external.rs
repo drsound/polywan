@@ -158,6 +158,9 @@ struct Canon {
     /// Field values written, `true` for the conntrack mark.
     writes: BTreeSet<(bool, u8)>,
     verdict: Option<String>,
+    /// `tcp flags & rst == rst`: the stages' reject of TCP resets
+    /// (FR-KS-9), which is no evidence of a stage.
+    tcp_rst: bool,
     /// Anything else, as text: never equal to the other side's.
     other: Vec<String>,
     comment: Option<String>,
@@ -342,6 +345,7 @@ fn expected(r: &Rule) -> Canon {
             Match::Mark(t) => c.mark = Some(test(t)),
             Match::CtMark(t) => c.ct_mark = Some(test(t)),
             Match::CtLabel(l) => c.ct_label = Some(l.bit()),
+            Match::TcpRst => c.tcp_rst = true,
             other => c.other.push(format!("{other:?}")),
         }
     }
@@ -563,7 +567,9 @@ impl Chains {
     }
 
     /// Whether a filter base chain on `hook` at priority 0 reaches a
-    /// verdict starting with `verdict` (FR-KS-8's stages).
+    /// verdict starting with `verdict` (FR-KS-8's stages), the reject of
+    /// TCP resets alone (FR-KS-9) not counting: it lets every other packet
+    /// through.
     fn stage(&self, hook: Hook, verdict: &str) -> bool {
         self.base
             .iter()
@@ -572,7 +578,7 @@ impl Chains {
                 let mut out = Vec::new();
                 self.visit(name, &mut BTreeSet::new(), &mut out);
                 out.iter()
-                    .any(|r| r.verdict.as_deref().is_some_and(|v| v.starts_with(verdict)))
+                    .any(|r| !r.tcp_rst && r.verdict.as_deref().is_some_and(|v| v.starts_with(verdict)))
             })
     }
 }
@@ -701,6 +707,9 @@ fn listed_match(m: &Value, c: &mut Canon) -> bool {
         };
     }
     if let Some(inner) = left.get("&").and_then(Value::as_array).and_then(|a| a.first()) {
+        if inner["payload"]["protocol"] == "tcp" && inner["payload"]["field"] == "flags" {
+            return eq && left["&"][1] == "rst" && *right == "rst" && !std::mem::replace(&mut c.tcp_rst, true);
+        }
         let test = masked(left, right, negated, "mark");
         return match (inner["meta"]["key"].as_str(), inner["ct"]["key"].as_str(), test) {
             (Some("mark"), _, Some(t)) => c.mark.replace(t).is_none(),
@@ -990,6 +999,31 @@ mod tests {
             r#"[{"mangle":{"key":{"ct":{"key":"mark"}},"value":{"|":[{"&":[{"ct":{"key":"mark"}},255]},16777216]}}}]"#,
         );
         assert!(foreign.writes.is_empty() && !foreign.other.is_empty());
+    }
+
+    /// FR-KS-8: a rejecting stage is evidenced by its ordinary rejects (with
+    /// statements the canonical form does not read, such as an
+    /// administrator's `log`), not by the reject of TCP resets alone
+    /// (FR-KS-9), which lets every other packet through.
+    #[test]
+    fn a_stage_needs_more_than_its_reset_reject() {
+        let resets = rule(
+            r#"[{"match":{"op":"==","left":{"&":[{"payload":{"protocol":"tcp","field":"flags"}},"rst"]},"right":"rst"}},{"reject":{"type":"tcp reset"}}]"#,
+        );
+        let ordinary = rule(
+            r#"[{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":"wana"}},{"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":"tcp"}},{"counter":"ks_output_1_ipv4"},{"reject":{"type":"tcp reset"}}]"#,
+        );
+        let chains = |rules: Vec<Canon>| Chains {
+            base: vec![("ks_output".into(), hook_order("output"), 0, "filter".into())],
+            rules: BTreeMap::from([("ks_output".to_owned(), rules)]),
+        };
+        let logged = rule(
+            r#"[{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":"wana"}},{"log":{"prefix":"ks "}},{"reject":{"type":"tcp reset"}}]"#,
+        );
+        assert!(resets.tcp_rst && resets.other.is_empty(), "{resets:?}");
+        assert!(!chains(vec![resets.clone()]).stage(Hook::Output, "reject"));
+        assert!(chains(vec![resets.clone(), ordinary]).stage(Hook::Output, "reject"));
+        assert!(chains(vec![resets, logged]).stage(Hook::Output, "reject"));
     }
 
     /// What nft leaves out or rewrites when it lists a rule compares equal

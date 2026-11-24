@@ -423,6 +423,7 @@ table inet polywan {
 		udp sport 68 udp dport 67 return
 		udp sport 546 udp dport 547 return
 		ct state related meta l4proto { icmp, ipv6-icmp } return
+		tcp flags & rst == rst reject with tcp reset comment "TCP resets: blocked, never recorded nor counted (FR-KS-9)"
 		# FR-KS-9: the rejected packets' destinations, each update in a rule of its own before the rejects.
 		meta l4proto { tcp, udp } update @rejected_forward_v4 { oifname . ip daddr . meta l4proto . th dport . meta mark & 0x00ffffff }
 		meta l4proto != { tcp, udp } update @rejected_forward_v4_proto { oifname . ip daddr . meta l4proto . meta mark & 0x00ffffff }
@@ -455,6 +456,7 @@ table inet polywan {
 		ct state related meta l4proto { icmp, ipv6-icmp } return
 		# The router's DNS while a bootstrap window is open (FR-KS-10).
 		meta nfproto @bootstrap meta l4proto { tcp, udp } th dport { 53, 853 } return
+		tcp flags & rst == rst reject with tcp reset comment "TCP resets: blocked, never recorded nor counted (FR-KS-9)"
 		# FR-KS-9: the rejected packets' destinations, each update in a rule of its own before the rejects.
 		meta l4proto { tcp, udp } update @rejected_output_v4 { oifname . ip daddr . meta l4proto . th dport . meta mark & 0x00ffffff }
 		meta l4proto != { tcp, udp } update @rejected_output_v4_proto { oifname . ip daddr . meta l4proto . meta mark & 0x00ffffff }

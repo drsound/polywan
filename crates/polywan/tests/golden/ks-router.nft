@@ -499,6 +499,7 @@ table inet polywan {
 		# New forwarded connections rejected here never reach postrouting (FR-FW-7).
 		iifname "lan" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_ks_0_ipv4
 		iifname "lan" ct state new meta nfproto ipv6 ip6 daddr != ff00::/8 counter name fw_ks_0_ipv6
+		tcp flags & rst == rst reject with tcp reset comment "TCP resets: blocked, never recorded nor counted (FR-KS-9)"
 		# FR-KS-9: the rejected packets' destinations, each update in a rule of its own before the rejects.
 		meta l4proto { tcp, udp } update @rejected_forward_v4 { oifname . ip daddr . meta l4proto . th dport . meta mark & 0x00ffffff }
 		meta l4proto != { tcp, udp } update @rejected_forward_v4_proto { oifname . ip daddr . meta l4proto . meta mark & 0x00ffffff }
@@ -538,6 +539,7 @@ table inet polywan {
 		oifname "wanb" ip daddr @local_2_v4 meta l4proto != { tcp, udp } return comment "uplink b (id 2), ipv4: local network"
 		oifname "wanb" ip6 daddr @local_2_v6 meta l4proto { tcp, udp } th dport != { 53, 853 } return comment "uplink b (id 2), ipv6: local network"
 		oifname "wanb" ip6 daddr @local_2_v6 meta l4proto != { tcp, udp } return comment "uplink b (id 2), ipv6: local network"
+		tcp flags & rst == rst reject with tcp reset comment "TCP resets: blocked, never recorded nor counted (FR-KS-9)"
 		# FR-KS-9: the rejected packets' destinations, each update in a rule of its own before the rejects.
 		meta l4proto { tcp, udp } update @rejected_output_v4 { oifname . ip daddr . meta l4proto . th dport . meta mark & 0x00ffffff }
 		meta l4proto != { tcp, udp } update @rejected_output_v4_proto { oifname . ip daddr . meta l4proto . meta mark & 0x00ffffff }

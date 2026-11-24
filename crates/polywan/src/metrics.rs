@@ -529,7 +529,7 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
         family(
             "polywan_kill_switch_rejected_total",
             "counter",
-            "Packets the kill switch rejected or dropped, by stage, from the daemon's start (a lower bound: a counter another program destroys loses what it counted since the last reading).",
+            "Packets the kill switch rejected or dropped, by stage, from the daemon's start (a lower bound: a counter another program destroys loses what it counted since the last reading); the forward and output stages leave out the TCP resets they reject.",
             stages
                 .into_iter()
                 .map(|(s, n)| (format!("stage=\"{s}\""), n.to_string()))

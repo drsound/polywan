@@ -371,6 +371,49 @@ fn tailscale_is_derived_from_tailscaleds_rules() {
             }
         )
     );
+    // Before the login of a tailscaled started after another was killed:
+    // the killed one's `throw 127.0.0.0/8` is left in table 52 (measured,
+    // 1.104.1) and routes nothing, so the table counts as empty.
+    let left = vec![route(52, Some("127.0.0.0/8"), RouteType::Throw, None)];
+    let s = system(left.clone(), tailscale_rules(0x80000, TAILSCALE_MASK, 52));
+    assert_eq!(
+        outcome(&c, &s, &Devices::new()),
+        Outcome::Derived(
+            Kind::Tailscale,
+            Derivation {
+                transport: (0x80000, TAILSCALE_MASK),
+                table: 52
+            }
+        ),
+        "a table holding only throw routes"
+    );
+    // A throw route beside a route that routes (through another device, in
+    // the other family; or a terminal one without a device): not empty.
+    for other in [
+        route(52, Some("2001:db8:60::/48"), RouteType::Unicast, Some(UPLINK)),
+        route(52, Some("10.60.0.0/16"), RouteType::Unreachable, None),
+    ] {
+        let mut routes = left.clone();
+        routes.push(other.clone());
+        let s = system(routes, tailscale_rules(0x80000, TAILSCALE_MASK, 52));
+        assert!(
+            matches!(
+                outcome(&c, &s, &Devices::new()),
+                Outcome::Refused(None, Refusal::Type { .. })
+            ),
+            "{other:?}"
+        );
+    }
+    // Two candidate tables that route nothing: not told apart.
+    let mut two = left.clone();
+    two.push(route(53, Some("127.0.0.0/8"), RouteType::Throw, None));
+    let mut rules = tailscale_rules(0x80000, TAILSCALE_MASK, 52);
+    rules.extend(tailscale_rules(0x80000, TAILSCALE_MASK, 53));
+    let s = system(two, rules);
+    assert!(matches!(
+        outcome(&c, &s, &Devices::new()),
+        Outcome::Refused(None, Refusal::Type { .. })
+    ));
     // Before its login, only tailscaled's own mark and table: another
     // program's empty table and mark rule on a `tun` device are not it.
     for (mark, table) in [(0x30000, 52), (0x80000, 53)] {
