@@ -42,7 +42,10 @@
 //!   acknowledged in this run and holds a process started after that
 //!   launch (owner's decision 46), never attributed; a launch adopted at a
 //!   start reports none. Bounds: [`REPORTS_PER_UID`] per uid and
-//!   [`REPORTS`] in all, the oldest dropped.
+//!   [`REPORTS`] in all, the oldest dropped. A proven scope that a `unit`
+//!   group's attachment covers is neither attached nor reported (FR-GRP-1's
+//!   precedence: the unit's policy applies there, and the launch it came
+//!   from has no attachment left to follow).
 
 use super::super::apps::App;
 use super::super::launch::{Caller, pid_target};
@@ -1121,9 +1124,20 @@ impl<K: Kernel> Task<K> {
             }
             return Following::Done;
         }
-        // A pin found at the start, not judged yet, may hold it or a
-        // control group around it (C4, 15's Fable R1): judged again later.
-        match self.waiting_around(path).await {
+        // A `unit` group's attachment covers the scope (FR-GRP-1's
+        // precedence): its policy applies there, and there is no launch to
+        // follow.
+        self.own().await;
+        if let Some((by, _)) = self.covering(path) {
+            tracing::debug!("following: the scope {path} is covered by {by}, not followed");
+            self.follow.reports.remove(path);
+            return Following::Done;
+        }
+        // A pin of the launch's group found at the start, not judged yet,
+        // may hold it or a control group around it (C4): judged again
+        // later, never a second attachment of the group. Another group's
+        // waiting pin is no obstacle.
+        match self.waiting_around(g.number, path).await {
             Ok(false) => {}
             Ok(true) | Err(OpenError::Io(_)) => return Following::Later,
             Err(_) => return Following::Done,
@@ -1157,9 +1171,17 @@ impl<K: Kernel> Task<K> {
                 },
             );
         };
-        if let Some((with, with_cgroup)) = self.nesting_other(g.number, path).await {
-            not_followed(self, NotFollowedReason::Conflict { with, with_cgroup });
-            return Following::Failed;
+        match self.nesting_other(g.number, path).await {
+            None => {}
+            // Answered above already: the shared check asks it again.
+            Some(apps::Nesting::Covered { .. }) => {
+                self.follow.reports.remove(path);
+                return Following::Done;
+            }
+            Some(apps::Nesting::Conflict { with, with_cgroup }) => {
+                not_followed(self, NotFollowedReason::Conflict { with, with_cgroup });
+                return Following::Failed;
+            }
         }
         if let Some(detail) = self
             .dynamic_capacity(path, false, !std::mem::replace(reclaimed, true))

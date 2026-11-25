@@ -1311,6 +1311,10 @@ struct Daemon {
     /// pass.
     exceptions_scope: crate::exceptions::Scope,
     tail_complete: bool,
+    /// The IPv6 rules at B + 466 (interface, table) at the last pass: a
+    /// change re-arms the sweep, so that one run while the main table's
+    /// rule still stood is followed by another (Codex 19h-I1).
+    exceptions_bound: BTreeSet<(String, u32)>,
     /// The table last applied and the assignments it holds.
     nft_applied: Option<(Arc<nft::Table>, BTreeSet<Assignment>)>,
     /// External mode (PK10-R13, R14): the derivation the loaded table last
@@ -2285,6 +2289,7 @@ pub async fn run(opts: Options) -> Result<()> {
         exceptions_due: true,
         exceptions_scope: crate::exceptions::Scope::default(),
         tail_complete: false,
+        exceptions_bound: BTreeSet::new(),
         nft_applied: None,
         external_matched: None,
         external_lapsed: None,
@@ -2337,7 +2342,7 @@ pub async fn run(opts: Options) -> Result<()> {
     }
     // The Observer and the Reconciler (§12.2, design note 7 D2), supervised
     // with the lanes (FR-REC-7).
-    let (ra_tx, ra_rx) = mpsc::unbounded_channel();
+    let (ra_tx, ra_rx) = mpsc::channel(crate::ra::QUEUE);
     // A raw socket, as the ICMP probes need anyway.
     let listener = crate::ra::spawn(ra_tx, inbox_tx.clone());
     let observer = tokio::spawn(observer::task::run(
@@ -3324,12 +3329,16 @@ fn tc_found(
 }
 
 /// The findings of a configuration's validation that the status shows
-/// (FR-API-8's S).
+/// (FR-API-8's S). `group_covered_by_unit` is not one of them: in the
+/// status it is the groups task's, information shown while a control group
+/// is covered (FR-GRP-1), and its row has no warning there; the
+/// validation's warning stays in the startup log, in `check-config` and in
+/// `reload`'s answer.
 fn status_findings(warnings: &[Diagnostic]) -> Vec<Finding> {
     let since = events::now_rfc3339();
     warnings
         .iter()
-        .filter(|w| w.code.meta().appears.status)
+        .filter(|w| w.code.meta().appears.status && w.code != Code::GroupCoveredByUnit)
         .filter_map(|w| w.status_finding(&since))
         .collect()
 }
@@ -5462,11 +5471,41 @@ impl Daemon {
     /// without a route notification; their creation and their deletion by a
     /// zero lifetime are notified. A route of the kernel's Router
     /// Advertisement protocol counts even without a known expiry: a read
-    /// within a clock tick of the expiry shows none.
-    fn router_advertisement(&mut self, a: crate::ra::Advertisement) {
+    /// within a clock tick of the expiry shows none. A report's entries
+    /// make one pass, and each interface's tables are looked up once
+    /// (19h C1).
+    fn router_advertisements(&mut self, report: Vec<crate::ra::Advertisement>) {
+        let mut interfaces = BTreeSet::new();
+        for a in report {
+            if self.router_advertisement(a) {
+                interfaces.insert(a.ifindex);
+            }
+        }
+        // The kernel refreshes an advertised route's lifetime in place,
+        // without a notification: the defaults and, with the kill switch,
+        // the local networks' on-link prefixes are re-read (PK9-F44).
+        let tables: BTreeSet<(Family, u32)> = self
+            .expiring()
+            .filter(|r| discover::advertised(r) && r.nexthops.iter().any(|h| interfaces.contains(&h.ifindex)))
+            .map(|r| (r.family, r.table))
+            .collect();
+        if !tables.is_empty() {
+            debug!(
+                ?interfaces,
+                ?tables,
+                "router advertisements: re-reading the tables of their routes"
+            );
+            self.reread.extend(tables);
+            self.dirty = true;
+        }
+    }
+
+    /// One entry of a report: the gateways and holds it concerns; whether
+    /// it arrived on an uplink.
+    fn router_advertisement(&mut self, a: crate::ra::Advertisement) -> bool {
         let i = a.ifindex;
         let Some(uplink) = self.uplink_on(i) else {
-            return;
+            return false;
         };
         // FR-DISC-3: the validity of a last gateway learnt from this
         // router's advertisements, refreshed, shortened or ended: the
@@ -5505,23 +5544,7 @@ impl Daemon {
         if changed {
             self.check_holds(false);
         }
-        // The kernel refreshes an advertised route's lifetime in place,
-        // without a notification: the defaults and, with the kill switch,
-        // the local networks' on-link prefixes are re-read (PK9-F44).
-        let tables: BTreeSet<(Family, u32)> = self
-            .expiring()
-            .filter(|r| discover::advertised(r) && r.nexthops.iter().any(|h| h.ifindex == i))
-            .map(|r| (r.family, r.table))
-            .collect();
-        if !tables.is_empty() {
-            debug!(
-                ifindex = i,
-                ?tables,
-                "router advertisement: re-reading the tables of its routes"
-            );
-            self.reread.extend(tables);
-            self.dirty = true;
-        }
+        true
     }
 
     /// A nexthop object notification. Only the routes that use the object,
@@ -9132,16 +9155,46 @@ impl Daemon {
     /// every family's unmanaged-family tail, so that no exception created
     /// before them outlives the sweep (Codex D38-R1).
     fn dispatch_exceptions(&mut self) {
+        let managed = self.cfg.manages(Family::V6);
+        // Only under the kill switch (FR-ROUTE-4 (c), INV-7).
         if !self.cfg.routing.overlay_kill_switch {
             self.exceptions_due = false;
             return;
         }
         let protocol = self.protocol;
+        let present = |r: &crate::plan::Rule| self.system.rules.iter().any(|o| o.is(r, protocol));
+        // The artifacts no exception made before them may outlive: every
+        // family's unmanaged-family tail and, with IPv6 managed, its rules
+        // (FR-ROUTE-4: the final guard ends the use of the kernel's own
+        // `main` rule).
         let tail = Family::ALL
             .into_iter()
             .filter(|f| self.cfg.has_tail(*f))
             .flat_map(Layout::tail_rules)
-            .all(|r| self.system.rules.iter().any(|o| o.is(&r, protocol)));
+            .all(|r| present(&r))
+            && (!managed || self.layout.static_rules(Family::V6).iter().all(present));
+        // FR-ROUTE-4: under the kill switch, no IPv6 rule at B + 466 may
+        // still look up the main table (a reload that enables it adds the
+        // path table's rule before it deletes the old one).
+        let bound: BTreeSet<(String, u32)> = self
+            .system
+            .rules
+            .iter()
+            .filter(|o| {
+                o.family == Family::V6
+                    && o.protocol == protocol
+                    && self.layout.kind(o.priority) == Some(RuleKind::InterfaceLookup)
+            })
+            .filter_map(|o| match &o.shape {
+                Some((s, plan::Action::Lookup(t))) => Some((s.oif.clone()?, *t)),
+                _ => None,
+            })
+            .collect();
+        let tail = tail && !(managed && bound.iter().any(|(_, t)| *t == crate::netlink::msg::TABLE_MAIN));
+        if bound != self.exceptions_bound {
+            self.exceptions_due = true;
+            self.exceptions_bound = bound;
+        }
         // A tail completed again (installed, repaired after another
         // program's deletion) or a change of the scope owes a sweep, for
         // the exceptions made meanwhile. An uplink identified by
@@ -9178,21 +9231,21 @@ impl Daemon {
             Ok(s) => {
                 if !s.deleted.is_empty() {
                     info!(
-                        "kill switch: deleted the cached IPv6 routes to {} through interfaces that are not lines (FR-KS-6)",
+                        "deleted the cached IPv6 routes to {} that bypassed PolyWAN's routing (FR-KS-6, FR-ROUTE-4)",
                         crate::exceptions::few(&s.deleted)
                     );
                 }
                 if !s.left.is_empty() {
                     debug!(
-                        "kill switch: cached IPv6 routes to {} still listed after their deletion",
+                        "cached IPv6 routes to {} still listed after their deletion",
                         crate::exceptions::few(&s.left)
                     );
                 }
                 for e in &s.failed {
-                    warn!("kill switch: {e}");
+                    warn!("{e}");
                 }
             }
-            Err(e) => warn!("kill switch: {e}"),
+            Err(e) => warn!("{e}"),
         }
         self.dirty |= self.exceptions_due;
     }
@@ -12570,7 +12623,7 @@ impl Daemon {
                 }
                 self.dirty = true;
             }
-            observer::Observed::RouterAdvertisement(i) => self.router_advertisement(i),
+            observer::Observed::RouterAdvertisements(r) => self.router_advertisements(r),
             observer::Observed::Nftables(e) => self.nftables_changed(e),
             observer::Observed::Executed(done) => self.executed(done),
             observer::Observed::Retired(pid, succeeded) => {
@@ -13917,5 +13970,52 @@ mod tests {
         let third = keep_since(&second, file_findings(p, "a", &gone, true, "t3"));
         assert_eq!(third[0].since(), "t1");
         assert!(detail(&third).starts_with("Restore /etc/polywan/config.toml"));
+    }
+
+    /// AS-105, FR-GRP-1: the validation's warning about `user.slice` beside
+    /// an `application` policy reaches `check-config` and `reload`'s
+    /// answer, and is no status finding: in the status the code is the
+    /// groups task's information, and its row has no warning there.
+    #[test]
+    fn as105_the_validations_warning_is_not_a_status_finding() {
+        use crate::doc::{Channel, CheckSeverity};
+        let group = || Object::group("application:org.chromium.Chromium");
+        let d = Diagnostic::new(
+            Code::GroupCoveredByUnit,
+            CheckSeverity::Warning,
+            group(),
+            "policy",
+            "browser can never apply: user.slice, selected by everyone, contains every user's applications and launches",
+            "Narrow or remove \"everyone\". Why: a policy on a slice applies to everything that runs inside it.",
+        );
+        let file = std::path::Path::new("/etc/polywan/config.toml");
+        for channel in [Channel::CheckConfig, Channel::Reload] {
+            let f = d.finding(channel, file).expect("a warning of the check");
+            crate::doc::testing::expect_code(&serde_json::to_value(&f).unwrap(), Code::GroupCoveredByUnit);
+        }
+        assert!(status_findings(std::slice::from_ref(&d)).is_empty());
+        assert!(
+            Finding::new(
+                Code::GroupCoveredByUnit,
+                Severity::Warning,
+                group(),
+                "s",
+                "d",
+                String::new()
+            )
+            .is_err(),
+            "the row gives the status information only"
+        );
+        assert!(
+            Finding::new(
+                Code::GroupCoveredByUnit,
+                Severity::Info,
+                group(),
+                "s",
+                "d",
+                String::new()
+            )
+            .is_ok()
+        );
     }
 }

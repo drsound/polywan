@@ -48,6 +48,12 @@ struct World {
     procs: BTreeMap<u32, cgroup::ProcInfo>,
     /// PIDs whose reading fails (EACCES).
     proc_unreadable: BTreeSet<u32>,
+    /// The attachments made and the pins removed, in order.
+    calls: Vec<String>,
+    /// The control groups opened, in order.
+    opened: Vec<String>,
+    /// Control groups whose attachment the kernel refuses.
+    attach_fails_at: BTreeSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -98,6 +104,7 @@ impl Kernel for Fake {
     }
 
     fn open(&mut self, path: &str) -> Result<Opened, OpenError> {
+        self.0.lock().unwrap().opened.push(path.to_owned());
         if self.0.lock().unwrap().unreadable.contains(path) {
             return Err(OpenError::Io(io::Error::from_raw_os_error(13)));
         }
@@ -121,6 +128,12 @@ impl Kernel for Fake {
 
     fn attach(&mut self, group: Number, _: FieldValue, cg: &Opened) -> Result<(PathBuf, u64), AttachError> {
         let mut w = self.0.lock().unwrap();
+        if w.attach_fails_at.contains(&cg.path) {
+            return Err(AttachError {
+                errno: Some(12),
+                detail: "refused".into(),
+            });
+        }
         if let Some(e) = w.attach_errno {
             return Err(AttachError {
                 errno: Some(e),
@@ -128,6 +141,7 @@ impl Kernel for Fake {
             });
         }
         w.attaches += 1;
+        w.calls.push(format!("attach {} {}", group.get(), cg.path));
         let p = pin_path(group.get(), cg.inode);
         w.pins.insert(p.clone(), Some(facts(cg.inode, TAG)));
         Ok((p, cg.inode))
@@ -140,6 +154,8 @@ impl Kernel for Fake {
         }
         w.pins.remove(pin);
         w.unlinks.push(pin.to_owned());
+        w.calls
+            .push(format!("remove {}", pin.file_name().unwrap().to_string_lossy()));
         Ok(())
     }
 
@@ -158,6 +174,12 @@ impl Kernel for Fake {
 
     fn attach_held(&mut self, _: FieldValue, cg: &Opened) -> Result<u64, AttachError> {
         let mut w = self.0.lock().unwrap();
+        if w.attach_fails_at.contains(&cg.path) {
+            return Err(AttachError {
+                errno: Some(12),
+                detail: "refused".into(),
+            });
+        }
         if let Some(e) = w.attach_errno {
             return Err(AttachError {
                 errno: Some(e),
@@ -1693,17 +1715,31 @@ async fn fr_grp_3_a_scope_holding_or_nesting_another_groups_control_group_is_ref
     assert!(fake.0.lock().unwrap().unlinks.contains(&pin));
 }
 
+/// A `unit` group resolved above the scope and not attached is no
+/// obstacle: only its own attachment covers (FR-GRP-1's precedence), so the
+/// launch is accepted. Once the slice is attached, the launch's attachment
+/// is removed and a new request refused with `covered_by_unit`; unless the
+/// slice holds PolyWAN itself (wherever the tests run), which is never
+/// attached and covers nothing.
 #[tokio::test]
-async fn fr_grp_3_a_scope_nesting_a_unit_groups_resolved_control_group_is_refused() {
+async fn fr_grp_3_a_scope_below_a_unit_groups_control_group_is_covered_once_the_unit_is_attached() {
     let fake = Fake::default();
     let parent = own_cgroup().rsplit_once('/').unwrap().0.to_owned();
     let parent = if parent.is_empty() { "/".to_owned() } else { parent };
     let mut t = launch_task(&fake, vec![launcher(1, "web"), group(2, "x.slice", false)]);
     t.units = Some(connected(&[("x.slice", Some(parent.as_str()))]));
-    let Outcome::Refused(code, _) = t.launch(launch_request(&fake, "web", 500)).await else {
-        panic!("nested with a slice's control group");
-    };
-    assert_eq!(code, ErrorCode::InvalidScope);
+    assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
+    t.pass().await;
+    let o = t.launch(launch_request(&fake, "web", 500)).await;
+    if cgroup::at_or_below(OWN, &parent) {
+        assert_eq!(o, Outcome::Attached, "the slice holds PolyWAN: never attached");
+        assert!(t.attachments.values().all(Attachment::dynamic));
+    } else {
+        assert!(matches!(o, Outcome::Refused(ErrorCode::CoveredByUnit, _)), "{o:?}");
+        assert_eq!(t.attachments.len(), 1, "the slice's attachment alone");
+        assert!(t.attachments.values().all(|a| !a.dynamic()));
+        assert_eq!(fake.0.lock().unwrap().attaches, 2, "the launch, then the slice");
+    }
 }
 
 #[tokio::test]
@@ -2133,11 +2169,13 @@ async fn fr_grp_3_a_valid_request_cancels_a_pending_removal() {
     assert_eq!(t.attachments.len(), 1, "the acknowledged attachment stays");
 }
 
-/// Fable R1: while another group's pin found at the start waits on a
-/// control group around the scope, the launch is refused, never attached
-/// below it with an inverted precedence.
+/// A pin found at the start and not judged yet is no precedence (FR-GRP-1):
+/// a launch below another group's waiting pin is accepted, a `unit`
+/// group's included. Only a waiting pin of the launcher group itself, on
+/// the scope or around it, refuses the request until it is judged: never a
+/// second attachment of the group.
 #[tokio::test]
-async fn fr_grp_3_a_launch_below_a_waiting_start_pin_is_refused() {
+async fn fr_grp_3_a_launch_waits_only_for_its_own_groups_waiting_start_pin() {
     let fake = Fake::default();
     let r = launch_request(&fake, "web", 500);
     // The scope's parent (inode 400 in `launch_request`) holds a pin of a
@@ -2148,8 +2186,20 @@ async fn fr_grp_3_a_launch_below_a_waiting_start_pin_is_refused() {
         .pins
         .insert(pin_path(2, 400), Some(facts(400, TAG)));
     let mut t = launch_task(&fake, vec![launcher(1, "web"), group(2, "user-0.slice", false)]);
+    assert_eq!(
+        t.launch(r).await,
+        Outcome::Attached,
+        "another group's pin is no obstacle"
+    );
+    assert_eq!(fake.0.lock().unwrap().attaches, 1);
+    assert_eq!(t.waiting.len(), 1, "the unit's pin still waits for its resolution");
+    // A pin of the launcher group itself there, whose link cannot be read.
+    let fake = Fake::default();
+    let r = launch_request(&fake, "web", 500);
+    fake.0.lock().unwrap().pins.insert(pin_path(1, 400), None);
+    let mut t = launch_task(&fake, vec![launcher(1, "web")]);
     let Outcome::Refused(code, m) = t.launch(r).await else {
-        panic!("refused while the pin waits");
+        panic!("refused while the group's own pin waits");
     };
     assert_eq!(code, ErrorCode::AttachmentFailed);
     assert!(m.contains("around it"), "{m}");
@@ -3576,27 +3626,43 @@ async fn r2_5_a_scope_created_again_at_its_path_is_another_candidate() {
     assert_eq!(a.cgroup_id, 161);
 }
 
+/// A pin found at the start and not judged yet is no precedence
+/// (FR-GRP-1): a moved scope below another group's waiting pin is followed.
+/// Only a waiting pin of the launch's own group around the scope defers
+/// it, until it is judged: never a second attachment of the group.
 #[tokio::test]
-async fn c4_a_waiting_start_pin_around_the_scope_defers_following() {
+async fn c4_only_its_own_groups_waiting_start_pin_defers_following() {
+    let waiting = |t: &mut Task<Fake>, group: u8| {
+        let pin = pin_path(group, 105);
+        t.waiting.insert(
+            pin.clone(),
+            (
+                Name::Group {
+                    group: Number::new(group).unwrap(),
+                    cgroup_id: 105,
+                },
+                None,
+            ),
+        );
+        pin
+    };
+    let path = format!("{APPS}/app-chromium-{LP}.scope");
+    // A `unit` group's pin found at the start on app.slice (inode 105).
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web"), group(3, "a.slice", false)]).await;
-    // A pin found at the start on app.slice (inode 105), not judged yet.
-    let pin = pin_path(3, 105);
-    fake.0.lock().unwrap().pins.insert(pin.clone(), Some(facts(105, TAG)));
-    t.waiting.insert(
-        pin.clone(),
-        (
-            Name::Group {
-                group: Number::new(3).unwrap(),
-                cgroup_id: 105,
-            },
-            None,
-        ),
-    );
-    let path = format!("{APPS}/app-chromium-{LP}.scope");
+    let pin = waiting(&mut t, 3);
+    fake.0.lock().unwrap().pins.insert(pin, Some(facts(105, TAG)));
     proc_(&fake, LP, LS, 1, 1000, &path);
     created(&mut t, &fake, &format!("app-chromium-{LP}.scope"), 160).await;
-    assert_eq!(followed(&t, &path), None, "never attached below it");
+    assert!(followed(&t, &path).is_some(), "another group's pin is no obstacle");
+    // The launcher group's own, its link unreadable.
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
+    let pin = waiting(&mut t, 1);
+    fake.0.lock().unwrap().pins.insert(pin.clone(), None);
+    proc_(&fake, LP, LS, 1, 1000, &path);
+    created(&mut t, &fake, &format!("app-chromium-{LP}.scope"), 160).await;
+    assert_eq!(followed(&t, &path), None, "never a second attachment of the group");
     assert!(t.follow.candidates[&path].next.is_some(), "judged again later");
     assert!(t.snapshot().not_followed.is_empty());
     // Judged: followed at the reconciliation.
@@ -4128,4 +4194,990 @@ async fn r4_1_a_chain_cut_by_the_budget_is_tested_again_whole() {
         t.pass().await;
     }
     assert!(followed(&t, &path).is_some(), "proven with a fresh budget");
+}
+
+// The precedence of `unit` groups (FR-GRP-1, AS-105; review A1).
+
+const CHROMIUM: &str = "org.chromium.Chromium";
+/// A scope under the application's id, which any user can keep alive.
+const CHR: &str = "/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.chromium.Chromium-4242.scope";
+
+fn unit_key(unit: &str) -> GroupKey {
+    GroupKey::Unit(unit.into())
+}
+
+/// What the snapshot lists as covered for the group at `index`.
+fn covered(t: &Task<Fake>, index: usize) -> Vec<(String, GroupKey)> {
+    t.snapshot().groups[index]
+        .covered
+        .iter()
+        .map(|c| (c.cgroup.clone(), c.by.clone()))
+        .collect()
+}
+
+/// A desktop with the application's scope (inode 150).
+fn chromium_desktop(fake: &Fake) {
+    desktop(fake, 1000, 100);
+    fake.0.lock().unwrap().cgroups.insert(CHR.into(), 150);
+}
+
+/// A launcher group's attachment of `path` as ID `id`, with its pin.
+fn attached_launch(
+    t: &mut Task<Fake>,
+    fake: &Fake,
+    group: u8,
+    name: &str,
+    path: &str,
+    id: u64,
+    origin: Option<Origin>,
+) {
+    let mut w = fake.0.lock().unwrap();
+    w.cgroups.insert(path.into(), id);
+    w.pins.insert(pin_path(group, id), Some(facts(id, TAG)));
+    t.attachments.insert(
+        (Number::new(group).unwrap(), id),
+        Attachment {
+            group: Number::new(group).unwrap(),
+            key: GroupKey::Launcher(name.into()),
+            cgroup: path.into(),
+            cgroup_id: id,
+            pin: pin_path(group, id),
+            in_place: false,
+            coverage_unknown: false,
+            since: now(),
+            origin,
+        },
+    );
+}
+
+/// A launch (`pid`: `attach NAME --pid`) for the control group at `path`,
+/// which the fake knows.
+fn request_at(fake: &Fake, name: &str, path: &str, pid: bool) -> super::super::request::Request {
+    super::super::request::Request {
+        name: name.into(),
+        pid,
+        target: crate::groups::cgroup::Process::current().unwrap(),
+        uid: 1000,
+        opened: fake.clone().open(path).unwrap(),
+        attach_by: Instant::now() + Duration::from_secs(5),
+    }
+}
+
+/// The fake kernel's call for the removal of the pin of `group` on `id`.
+fn removal(group: u8, id: u64) -> String {
+    format!("remove {}", pin_path(group, id).file_name().unwrap().to_string_lossy())
+}
+
+/// A slice that is attached covers what starts inside it: the
+/// application's scope is never attached, and is no failure, no conflict
+/// and no retry; it costs no kernel call while it is covered and is
+/// forgotten when it ends. A slice elsewhere covers nothing.
+#[tokio::test]
+async fn as105_an_attached_slice_covers_what_starts_inside_it() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let mut t = launch_task(&fake, vec![group(1, "user.slice", true), application(2, CHROMIUM)]);
+    t.watch.started();
+    t.units = Some(connected(&[("user.slice", Some("/user.slice"))]));
+    t.pass().await;
+    assert_eq!(fake.0.lock().unwrap().calls, ["attach 1 /user.slice"]);
+    // The scope appears.
+    fake.0.lock().unwrap().cgroups.insert(CHR.into(), 150);
+    t.on_watch_event(Some(WatchEvent::Created {
+        wd: wd_of(&fake, APPS),
+        name: "app-org.chromium.Chromium-4242.scope".into(),
+    }));
+    t.pass().await;
+    assert_eq!(fake.0.lock().unwrap().attaches, 1, "the application is never attached");
+    assert_eq!(covered(&t, 1), [(CHR.to_owned(), unit_key("user.slice"))]);
+    assert!(covered(&t, 0).is_empty(), "a unit group covers, it is not covered");
+    let s = t.snapshot();
+    assert!(s.failures.is_empty() && s.conflicts.is_empty(), "{s:?}");
+    assert!(t.new_failures.is_empty() && t.reported.is_empty());
+    assert!(t.retry.is_none(), "no retry on its behalf");
+    assert!(s.failures_total.is_empty());
+    // Later passes cost the covered unit no kernel call.
+    fake.0.lock().unwrap().opened.clear();
+    t.pass().await;
+    assert!(!fake.0.lock().unwrap().opened.iter().any(|p| p == CHR));
+    // It ends: forgotten at its parent's event.
+    fake.0.lock().unwrap().cgroups.remove(CHR);
+    t.on_watch_event(Some(WatchEvent::Deleted {
+        wd: wd_of(&fake, APPS),
+        name: "app-org.chromium.Chromium-4242.scope".into(),
+    }));
+    t.pass().await;
+    assert!(t.apps.wants.is_empty());
+    assert!(covered(&t, 1).is_empty());
+    // An attached slice elsewhere covers nothing.
+    for (unit, place) in [
+        ("user-1001.slice", "/user.slice/user-1001.slice"),
+        ("work.slice", "/work.slice"),
+    ] {
+        let fake = Fake::default();
+        chromium_desktop(&fake);
+        fake.0.lock().unwrap().cgroups.insert(place.into(), 900);
+        let mut t = launch_task(&fake, vec![group(1, unit, false), application(2, CHROMIUM)]);
+        t.watch.started();
+        t.units = Some(connected(&[(unit, Some(place))]));
+        t.pass().await;
+        assert_eq!(t.attachments.len(), 2, "{unit}: both attached");
+        assert!(covered(&t, 1).is_empty(), "{unit}");
+    }
+}
+
+/// Review A1's sequence: the application's scope is attached at the first
+/// pass, while the system manager is silent; when the unit resolves it is
+/// attached first, then the application's pin removed, and nothing is a
+/// conflict. Before the precedence of `unit` groups the unit ended in
+/// `group_conflict` for as long as the scope lived.
+#[tokio::test]
+async fn as105_a_unit_resolved_late_is_attached_first_and_the_application_inside_it_removed() {
+    let fake = Fake::default();
+    desktop(&fake, 1000, 100);
+    let scope = format!("{APPS}/app-org.chromium.Chromium-4242.scope");
+    fake.0.lock().unwrap().cgroups.insert(scope.clone(), 150);
+    let mut t = launch_task(
+        &fake,
+        vec![group(1, "desk.service", true), application(2, "org.chromium.Chromium")],
+    );
+    t.watch.started();
+    t.pass().await;
+    assert_eq!(
+        app_keys(&t).get(&scope),
+        Some(&(true, Number::new(2).unwrap())),
+        "nothing says yet that the unit covers it"
+    );
+    t.units = Some(connected(&[("desk.service", Some(MGR))]));
+    t.pass().await;
+    let s = t.snapshot();
+    assert!(s.conflicts.is_empty(), "never a conflict: {:?}", s.conflicts);
+    assert!(s.failures.is_empty(), "{:?}", s.failures);
+    assert!(t.new_failures.is_empty(), "no group_attachment_failed event");
+    assert_eq!(s.groups[0].attached.len(), 1, "the unit is attached");
+    assert_eq!(s.groups[0].attached[0].cgroup, MGR);
+    assert!(app_keys(&t).is_empty(), "the application's attachment is removed");
+    let w = fake.0.lock().unwrap();
+    assert!(w.pins.contains_key(&pin_path(1, 101)) && !w.pins.contains_key(&pin_path(2, 150)));
+    let pin = pin_path(2, 150);
+    assert_eq!(
+        w.calls,
+        [
+            format!("attach 2 {scope}"),
+            format!("attach 1 {MGR}"),
+            format!("remove {}", pin.file_name().unwrap().to_string_lossy()),
+        ],
+        "the unit's pin exists before the application's goes"
+    );
+}
+
+/// A reload that adds the slice's policy removes the attachments inside
+/// it after the slice's own, in its first pass, without a failure; one
+/// that removes it again attaches the application in place, and makes no
+/// launch's attachment again.
+#[tokio::test]
+async fn as105_a_reload_adds_and_removes_the_slices_policy() {
+    let fake = Fake::default();
+    chromium_desktop(&fake);
+    let dynamic = vec![application(2, CHROMIUM), launcher(3, "direct")];
+    let mut t = launch_task(&fake, dynamic.clone());
+    t.watch.started();
+    t.started = true;
+    let launch = Origin::Launch {
+        uid: 1000,
+        manager: MGR.into(),
+        pid: LP,
+        start_time: LS,
+    };
+    proc_(&fake, LP, LS, 1, 1000, SCOPE);
+    attached_launch(&mut t, &fake, 3, "direct", SCOPE, 151, Some(launch));
+    let pid_scope = format!("{APPS}/run-u7.scope");
+    attached_launch(&mut t, &fake, 3, "direct", &pid_scope, 152, Some(Origin::Pid));
+    let key = (Number::new(3).unwrap(), 151);
+    t.follow_admit(key).await;
+    t.pass().await;
+    assert_eq!(app_keys(&t).len(), 1);
+    assert_eq!(t.attachments.len(), 3);
+    assert!(t.follow.launches.contains_key(&key));
+    fake.0.lock().unwrap().calls.clear();
+    // The reload: the slice's policy, and the manager's answer for it.
+    let mut all = vec![group(1, "user.slice", true)];
+    all.extend(dynamic.clone());
+    t.setup = setup(all, Availability::Available);
+    t.units = Some(connected(&[("user.slice", Some("/user.slice"))]));
+    t.pass().await;
+    {
+        let w = fake.0.lock().unwrap();
+        let name = |g, id| format!("remove {}", pin_path(g, id).file_name().unwrap().to_string_lossy());
+        assert_eq!(
+            w.calls,
+            [
+                "attach 1 /user.slice".to_owned(),
+                name(2, 150),
+                name(3, 151),
+                name(3, 152)
+            ],
+            "the slice first, then what is inside it"
+        );
+        let record = w.record.as_ref().unwrap();
+        assert_eq!(record.attachments.len(), 1, "{record:?}");
+        assert_eq!(record.attachments[0].cgroup, "/user.slice");
+    }
+    let s = t.snapshot();
+    assert!(s.conflicts.is_empty() && s.failures.is_empty(), "{s:?}");
+    assert!(t.new_failures.is_empty(), "no group_attachment_failed event");
+    assert!(s.not_followable.is_empty() && s.not_followed.is_empty());
+    assert_eq!(covered(&t, 1), [(CHR.to_owned(), unit_key("user.slice"))]);
+    assert_eq!(
+        covered(&t, 2),
+        [
+            (SCOPE.to_owned(), unit_key("user.slice")),
+            (pid_scope.clone(), unit_key("user.slice"))
+        ]
+    );
+    assert!(t.follow.launches.is_empty(), "no launch is left to follow");
+    assert!(t.sweep.is_some(), "the covered scopes are looked at each minute");
+    // A covered launch scope that ends is no longer shown.
+    fake.0.lock().unwrap().cgroups.remove(&pid_scope);
+    t.launch_all = true;
+    t.pass().await;
+    assert_eq!(covered(&t, 2), [(SCOPE.to_owned(), unit_key("user.slice"))]);
+    // The policy removed again.
+    t.setup = setup(dynamic, Availability::Available);
+    t.pass().await;
+    assert_eq!(
+        app_keys(&t).get(CHR),
+        Some(&(true, Number::new(2).unwrap())),
+        "attached again, in place"
+    );
+    assert_eq!(t.attachments.len(), 1, "the launch is not attached again");
+    assert!(!fake.0.lock().unwrap().pins.contains_key(&pin_path(1, 10)));
+    assert!(t.snapshot().groups.iter().all(|g| g.covered.is_empty()));
+    assert!(t.snapshot().failures.is_empty());
+}
+
+/// `polywan launch` and `attach NAME --pid` in a control group that an
+/// attached unit covers are refused with `covered_by_unit`, the remedy
+/// first, before anything is attached. While the unit is not attached (the
+/// system manager silent) nothing covers: the request goes on under its
+/// launcher group.
+#[tokio::test]
+async fn as105_a_launch_in_a_covered_control_group_is_refused() {
+    for (unit, place) in [
+        ("user.slice", "/user.slice"),
+        ("user-1000.slice", "/user.slice/user-1000.slice"),
+        ("user@1000.service", MGR),
+    ] {
+        let fake = Fake::default();
+        desktop(&fake, 1000, 100);
+        fake.0.lock().unwrap().cgroups.insert(SCOPE.into(), 150);
+        let mut t = launch_task(&fake, vec![group(1, unit, true), launcher(3, "direct")]);
+        // Not attached yet: the request goes on to its attachment (and
+        // ends at the requester's check, this process not being in the
+        // scope).
+        let o = t.launch(request_at(&fake, "direct", SCOPE, false)).await;
+        assert!(
+            matches!(o, Outcome::Refused(ErrorCode::TargetChanged, _)),
+            "{unit}: {o:?}"
+        );
+        assert_eq!(fake.0.lock().unwrap().attaches, 1, "{unit}: attached for the request");
+        assert!(t.attachments.is_empty());
+        // Attached: it covers the scope.
+        t.units = Some(connected(&[(unit, Some(place))]));
+        t.pass().await;
+        assert_eq!(t.attachments.len(), 1, "{unit}");
+        let Outcome::Refused(code, m) = t.launch(request_at(&fake, "direct", SCOPE, false)).await else {
+            panic!("{unit}: a launch inside it is refused");
+        };
+        assert_eq!(code, ErrorCode::CoveredByUnit, "{m}");
+        assert_eq!(
+            m,
+            format!(
+                "run it without polywan launch. Why: the policy for {unit} applies to everything in your session and takes precedence over the launcher group \"direct\"; only the administrator can change that, by removing or narrowing the policy for {unit}"
+            )
+        );
+        let Outcome::Refused(code, m) = t.launch(request_at(&fake, "direct", SCOPE, true)).await else {
+            panic!("{unit}: an attachment inside it is refused");
+        };
+        assert_eq!(code, ErrorCode::CoveredByUnit, "{m}");
+        assert!(
+            m.starts_with(&format!(
+                "leave the process as it is. Why: the policy for {unit} applies to everything in {place} and"
+            )),
+            "{m}"
+        );
+        {
+            let w = fake.0.lock().unwrap();
+            assert_eq!(w.attaches, 2, "{unit}: nothing attached for the refused requests");
+            assert_eq!(w.held, None);
+        }
+        let s = t.snapshot();
+        assert!(s.failures.is_empty() && s.conflicts.is_empty() && t.new_failures.is_empty());
+        assert!(covered(&t, 1).is_empty(), "a refused launch leaves nothing");
+    }
+}
+
+/// A unit attachment that fails takes nothing away: the application
+/// stays attached until the retry succeeds, and goes only then.
+#[tokio::test]
+async fn as105_a_failing_unit_attachment_leaves_the_application_attached_until_its_retry() {
+    let fake = Fake::default();
+    chromium_desktop(&fake);
+    let mut t = launch_task(&fake, vec![application(2, CHROMIUM)]);
+    t.watch.started();
+    t.pass().await;
+    assert_eq!(app_keys(&t).len(), 1);
+    t.setup = setup(
+        vec![group(1, "user.slice", true), application(2, CHROMIUM)],
+        Availability::Available,
+    );
+    t.units = Some(connected(&[("user.slice", Some("/user.slice"))]));
+    fake.0.lock().unwrap().attach_errno = Some(12);
+    t.pass().await;
+    assert_eq!(app_keys(&t).len(), 1, "kept while the slice is not attached");
+    assert!(fake.0.lock().unwrap().pins.contains_key(&pin_path(2, 150)));
+    let s = t.snapshot();
+    assert_eq!(s.failures.len(), 1);
+    assert_eq!(
+        (&s.failures[0].key, s.failures[0].reason),
+        (&unit_key("user.slice"), AttachmentFailure::KernelError)
+    );
+    assert!(s.conflicts.is_empty());
+    assert!(covered(&t, 1).is_empty(), "attached, not covered yet");
+    assert!(t.retry.is_some());
+    fake.0.lock().unwrap().attach_errno = None;
+    t.retry = None;
+    t.pass().await;
+    assert!(app_keys(&t).is_empty());
+    let s = t.snapshot();
+    assert!(s.failures.is_empty() && s.conflicts.is_empty());
+    assert_eq!(s.groups[0].attached.len(), 1);
+    assert_eq!(covered(&t, 1), [(CHR.to_owned(), unit_key("user.slice"))]);
+    // A pin that cannot be removed is tried again like a launch's; both
+    // links are attached meanwhile, and the scope is shown as attached, not
+    // as covered.
+    let fake = Fake::default();
+    chromium_desktop(&fake);
+    let mut t = launch_task(&fake, vec![application(2, CHROMIUM)]);
+    t.watch.started();
+    t.pass().await;
+    t.setup = setup(
+        vec![group(1, "user.slice", true), application(2, CHROMIUM)],
+        Availability::Available,
+    );
+    t.units = Some(connected(&[("user.slice", Some("/user.slice"))]));
+    fake.0.lock().unwrap().remove_fails = true;
+    t.pass().await;
+    assert_eq!(t.attachments.len(), 2, "both attached");
+    assert!(t.sweep.is_some(), "its removal is tried again each minute");
+    let s = t.snapshot();
+    assert!(s.failures.is_empty());
+    assert_eq!(s.groups[1].attached.len(), 1, "shown as attached, which it is");
+    assert!(covered(&t, 1).is_empty(), "covered only once its pin is gone");
+    fake.0.lock().unwrap().remove_fails = false;
+    t.sweep = None;
+    t.pass().await;
+    assert!(app_keys(&t).is_empty());
+    assert_eq!(covered(&t, 1), [(CHR.to_owned(), unit_key("user.slice"))]);
+    assert_eq!(fake.0.lock().unwrap().attaches, 2, "never attached again");
+}
+
+/// Both reviewers' finding: at a start, an application's and a launch's
+/// pin inside a slice whose unit is not attached are adopted and kept, and
+/// a launch there is accepted, for as long as the slice's own attachment
+/// does not exist: the system manager silent, or the attachment failing.
+/// Only when the slice is attached are they removed, after it.
+#[tokio::test]
+async fn as105_at_a_start_pins_inside_a_unit_that_is_not_attached_are_kept() {
+    let entry = |group: &str, number: u8, path: &str, id: u64| RecordEntry {
+        group: group.into(),
+        number,
+        cgroup: path.into(),
+        cgroup_id: id,
+        in_place: false,
+        coverage_unknown: false,
+        since: "2026-11-25T00:00:00Z".into(),
+        origin: None,
+    };
+    let other = format!("{APPS}/polywan-direct-9.scope");
+    // `slice_pin`: the slice's own pin of the former run is there too.
+    let world = |slice_pin: bool| {
+        let fake = Fake::default();
+        chromium_desktop(&fake);
+        {
+            let mut w = fake.0.lock().unwrap();
+            w.cgroups.insert(SCOPE.into(), 151);
+            w.cgroups.insert(other.clone(), 152);
+            let mut pins = vec![(2, 150), (3, 151)];
+            if slice_pin {
+                pins.push((1, 10));
+            }
+            for (g, id) in pins {
+                w.pins.insert(pin_path(g, id), Some(facts(id, TAG)));
+            }
+            w.record = Some(Record {
+                attachments: vec![
+                    entry("unit:user.slice", 1, "/user.slice", 10),
+                    entry(&format!("application:{CHROMIUM}"), 2, CHR, 150),
+                    entry("launcher:direct", 3, SCOPE, 151),
+                ],
+            });
+        }
+        let mut t = launch_task(
+            &fake,
+            vec![
+                group(1, "user.slice", true),
+                application(2, CHROMIUM),
+                launcher(3, "direct"),
+            ],
+        );
+        t.watch.started();
+        (fake, t)
+    };
+    let dynamic = (Number::new(2).unwrap(), 150);
+    let launch = (Number::new(3).unwrap(), 151);
+    // Kept, nothing covered, and a launch accepted (it goes on to its
+    // attachment, and ends at the requester's check).
+    async fn kept(t: &mut Task<Fake>, fake: &Fake, other: &str, when: &str) {
+        assert!(
+            t.attachments.contains_key(&(Number::new(2).unwrap(), 150))
+                && t.attachments.contains_key(&(Number::new(3).unwrap(), 151)),
+            "{when}: the pins are adopted"
+        );
+        assert!(fake.0.lock().unwrap().unlinks.is_empty(), "{when}: no pin is removed");
+        assert!(
+            t.snapshot().groups.iter().all(|g| g.covered.is_empty()),
+            "{when}: nothing is covered"
+        );
+        let attaches = fake.0.lock().unwrap().attaches;
+        let o = t.launch(request_at(fake, "direct", other, false)).await;
+        assert!(
+            matches!(o, Outcome::Refused(ErrorCode::TargetChanged, _)),
+            "{when}: {o:?}"
+        );
+        assert_eq!(
+            fake.0.lock().unwrap().attaches,
+            attaches + 1,
+            "{when}: the launch was attached"
+        );
+    }
+    // The system manager silent.
+    let (fake, mut t) = world(false);
+    t.pass().await;
+    kept(&mut t, &fake, &other, "the manager silent").await;
+    assert!(t.snapshot().failures.is_empty());
+    fake.0.lock().unwrap().calls.clear();
+    t.units = Some(connected(&[("user.slice", Some("/user.slice"))]));
+    t.retry = None;
+    t.pass().await;
+    assert_eq!(
+        fake.0.lock().unwrap().calls,
+        ["attach 1 /user.slice".to_owned(), removal(2, 150), removal(3, 151)],
+        "the slice first, then the pins inside it"
+    );
+    assert!(!t.attachments.contains_key(&dynamic) && !t.attachments.contains_key(&launch));
+    assert_eq!(covered(&t, 1), [(CHR.to_owned(), unit_key("user.slice"))]);
+    assert_eq!(covered(&t, 2), [(SCOPE.to_owned(), unit_key("user.slice"))]);
+    let s = t.snapshot();
+    assert!(s.conflicts.is_empty() && s.failures.is_empty(), "{s:?}");
+    // The slice's attachment failing.
+    let (fake, mut t) = world(false);
+    fake.0.lock().unwrap().attach_fails_at.insert("/user.slice".into());
+    t.units = Some(connected(&[("user.slice", Some("/user.slice"))]));
+    t.pass().await;
+    kept(&mut t, &fake, &other, "the attachment failing").await;
+    let s = t.snapshot();
+    assert_eq!(s.failures.len(), 1, "{:?}", s.failures);
+    assert_eq!(s.failures[0].key, unit_key("user.slice"));
+    assert!(s.conflicts.is_empty());
+    // Waiting for its retry: still kept.
+    t.pass().await;
+    assert!(t.attachments.contains_key(&dynamic) && t.attachments.contains_key(&launch));
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.attach_fails_at.clear();
+        w.calls.clear();
+    }
+    t.retry = None;
+    t.pass().await;
+    assert_eq!(
+        fake.0.lock().unwrap().calls,
+        ["attach 1 /user.slice".to_owned(), removal(2, 150), removal(3, 151)]
+    );
+    assert_eq!(covered(&t, 1), [(CHR.to_owned(), unit_key("user.slice"))]);
+    assert!(t.snapshot().failures.is_empty());
+    // With the slice's own pin: adopted once the manager answers, never
+    // dropped for the pins inside it, which go after its adoption.
+    let (fake, mut t) = world(true);
+    t.pass().await;
+    assert!(t.attachments.contains_key(&dynamic) && t.attachments.contains_key(&launch));
+    assert!(fake.0.lock().unwrap().unlinks.is_empty());
+    t.units = Some(connected(&[("user.slice", Some("/user.slice"))]));
+    t.retry = None;
+    t.pass().await;
+    {
+        let w = fake.0.lock().unwrap();
+        assert_eq!(w.attaches, 0, "adopted, not attached again");
+        assert_eq!(w.calls, [removal(2, 150), removal(3, 151)], "the slice's pin stays");
+    }
+    assert_eq!(t.attachments.len(), 1);
+    assert_eq!(covered(&t, 2), [(SCOPE.to_owned(), unit_key("user.slice"))]);
+}
+
+/// A restart in the settled state: the slice's pin of the former run, the
+/// application's scope alive (covered then). The pin is no precedence
+/// until it is adopted and verified: while the system manager is silent
+/// the scope is attached like any other, without a failure; when the pin
+/// is adopted, the scope's attachment is removed after it and the scope
+/// covered again.
+#[tokio::test]
+async fn as105_at_a_restart_the_slices_pin_covers_only_once_it_is_adopted() {
+    let fake = Fake::default();
+    chromium_desktop(&fake);
+    fake.0
+        .lock()
+        .unwrap()
+        .pins
+        .insert(pin_path(1, 10), Some(facts(10, TAG)));
+    let mut t = launch_task(&fake, vec![group(1, "user.slice", true), application(2, CHROMIUM)]);
+    t.watch.started();
+    t.pass().await;
+    assert_eq!(app_keys(&t).len(), 1, "a pin not judged yet is no precedence");
+    let s = t.snapshot();
+    assert!(s.failures.is_empty() && s.conflicts.is_empty(), "{s:?}");
+    assert!(
+        t.new_failures.is_empty() && t.reported.is_empty(),
+        "no failure, no event"
+    );
+    assert!(covered(&t, 1).is_empty());
+    t.units = Some(connected(&[("user.slice", Some("/user.slice"))]));
+    t.pass().await;
+    assert_eq!(
+        fake.0.lock().unwrap().calls,
+        [format!("attach 2 {CHR}"), removal(2, 150)],
+        "the slice's pin is adopted, then the scope's attachment removed"
+    );
+    assert_eq!(t.attachments.len(), 1);
+    assert_eq!(covered(&t, 1), [(CHR.to_owned(), unit_key("user.slice"))]);
+    let s = t.snapshot();
+    assert!(s.failures.is_empty() && t.new_failures.is_empty(), "{s:?}");
+}
+
+/// A pin found at the start and judged late, inside a slice attached
+/// meanwhile, is adopted and then removed like any covered attachment: its
+/// control group is never shown as covered before the unlink succeeded.
+/// When the unlink fails it stays, listed as attached and not as covered,
+/// and its removal is retried, for as long as the slice's attachment
+/// covers it: when the cover has ended before the retry (the slice's
+/// policy removed), the attachment stays.
+#[tokio::test]
+async fn as105_a_startup_pin_whose_removal_fails_stays_attached_and_is_not_covered() {
+    // An application's and a launch's pin adopted inside the attached
+    // slice, their unlink failing.
+    async fn stuck() -> (Fake, Task<Fake>) {
+        let entry = |group: &str, number: u8, path: &str, id: u64| RecordEntry {
+            group: group.into(),
+            number,
+            cgroup: path.into(),
+            cgroup_id: id,
+            in_place: false,
+            coverage_unknown: false,
+            since: "2026-11-25T00:00:00Z".into(),
+            origin: None,
+        };
+        let fake = Fake::default();
+        chromium_desktop(&fake);
+        {
+            let mut w = fake.0.lock().unwrap();
+            w.cgroups.insert(SCOPE.into(), 151);
+            // Their links cannot be read yet: the pins wait past the
+            // slice's attachment.
+            w.pins.insert(pin_path(2, 150), None);
+            w.pins.insert(pin_path(3, 151), None);
+            w.record = Some(Record {
+                attachments: vec![
+                    entry(&format!("application:{CHROMIUM}"), 2, CHR, 150),
+                    entry("launcher:direct", 3, SCOPE, 151),
+                ],
+            });
+        }
+        let mut t = launch_task(
+            &fake,
+            vec![
+                group(1, "user.slice", true),
+                application(2, CHROMIUM),
+                launcher(3, "direct"),
+            ],
+        );
+        t.watch.started();
+        t.units = Some(connected(&[("user.slice", Some("/user.slice"))]));
+        t.pass().await;
+        assert_eq!(fake.0.lock().unwrap().calls, ["attach 1 /user.slice"]);
+        assert_eq!(t.waiting.len(), 2, "not judged yet");
+        assert!(
+            t.snapshot().groups.iter().all(|g| g.covered.is_empty()),
+            "a link not judged yet may still be attached there"
+        );
+        // Readable now; their unlink fails.
+        {
+            let mut w = fake.0.lock().unwrap();
+            w.pins.insert(pin_path(2, 150), Some(facts(150, TAG)));
+            w.pins.insert(pin_path(3, 151), Some(facts(151, TAG)));
+            w.remove_fails = true;
+        }
+        t.retry = None;
+        t.pass().await;
+        assert!(t.waiting.is_empty(), "adopted");
+        let s = t.snapshot();
+        assert_eq!(s.groups[1].attached.len(), 1, "{s:?}");
+        assert_eq!(s.groups[1].attached[0].cgroup, CHR);
+        assert_eq!(s.groups[2].attached.len(), 1, "{s:?}");
+        assert_eq!(s.groups[2].attached[0].cgroup, SCOPE);
+        assert!(
+            s.groups.iter().all(|g| g.covered.is_empty()),
+            "attached, so not covered: {s:?}"
+        );
+        assert!(s.failures.is_empty() && s.conflicts.is_empty(), "{s:?}");
+        assert_eq!(t.watch.removing.len(), 2, "their removal is retried");
+        assert!(t.sweep.is_some());
+        assert!(fake.0.lock().unwrap().unlinks.is_empty());
+        (fake, t)
+    }
+    // The retry succeeds while the slice covers them: covered from then on.
+    let (fake, mut t) = stuck().await;
+    fake.0.lock().unwrap().remove_fails = false;
+    t.sweep = None;
+    t.pass().await;
+    assert_eq!(t.attachments.len(), 1);
+    assert_eq!(covered(&t, 1), [(CHR.to_owned(), unit_key("user.slice"))]);
+    assert_eq!(covered(&t, 2), [(SCOPE.to_owned(), unit_key("user.slice"))]);
+    assert_eq!(fake.0.lock().unwrap().attaches, 1, "the slice alone was ever attached");
+    // The cover ends before the retry (a reload removes the slice's
+    // policy): nothing covers them any more, so they stay attached, their
+    // removal is dropped, and the application is never left without its
+    // group.
+    let (fake, mut t) = stuck().await;
+    fake.0.lock().unwrap().remove_fails = false;
+    t.setup = setup(
+        vec![application(2, CHROMIUM), launcher(3, "direct")],
+        Availability::Available,
+    );
+    t.sweep = None;
+    t.pass().await;
+    {
+        let w = fake.0.lock().unwrap();
+        assert_eq!(w.unlinks, [pin_path(1, 10)], "the slice's pin alone is removed");
+        assert!(w.pins.contains_key(&pin_path(2, 150)) && w.pins.contains_key(&pin_path(3, 151)));
+    }
+    assert_eq!(
+        app_keys(&t).keys().cloned().collect::<Vec<_>>(),
+        [CHR.to_owned()],
+        "the application keeps its attachment"
+    );
+    assert!(
+        t.attachments.contains_key(&(Number::new(3).unwrap(), 151)),
+        "and the launch its own"
+    );
+    assert_eq!(t.attachments.len(), 2);
+    assert!(t.watch.removing.is_empty(), "no removal is tried again");
+    assert!(t.snapshot().groups.iter().all(|g| g.covered.is_empty()));
+    t.sweep = None;
+    t.launch_all = true;
+    t.pass().await;
+    assert_eq!(t.attachments.len(), 2, "nor at a later check");
+    assert_eq!(fake.0.lock().unwrap().unlinks.len(), 1);
+}
+
+/// While PolyWAN's own control group cannot be read no unit group is
+/// attached, so none covers: nothing is shown as covered, and a launch is
+/// not refused with `covered_by_unit`.
+#[tokio::test]
+async fn as105_an_unreadable_own_control_group_covers_nothing() {
+    let fake = Fake::default();
+    chromium_desktop(&fake);
+    {
+        let mut w = fake.0.lock().unwrap();
+        w.own_unknown = true;
+        w.cgroups.insert(SCOPE.into(), 151);
+    }
+    let mut t = launch_task(
+        &fake,
+        vec![
+            group(1, "user.slice", true),
+            application(2, CHROMIUM),
+            launcher(3, "direct"),
+        ],
+    );
+    t.watch.started();
+    t.units = Some(connected(&[("user.slice", Some("/user.slice"))]));
+    t.pass().await;
+    assert_eq!(fake.0.lock().unwrap().attaches, 0, "nothing is attached");
+    assert_eq!(t.covering(CHR), None);
+    assert!(t.snapshot().groups.iter().all(|g| g.covered.is_empty()));
+    let s = t.snapshot();
+    assert!(
+        s.failures.iter().any(|f| f.key == unit_key("user.slice"))
+            && s.failures
+                .iter()
+                .any(|f| f.key == GroupKey::Application(CHROMIUM.into())),
+        "each says that PolyWAN's own control group cannot be read: {:?}",
+        s.failures
+    );
+    let o = t.launch(request_at(&fake, "direct", SCOPE, false)).await;
+    assert!(
+        !matches!(o, Outcome::Refused(ErrorCode::CoveredByUnit, _)),
+        "the slice's policy does not apply: {o:?}"
+    );
+    // An attachment that came to hold PolyWAN would cover nothing either.
+    let mut t = launch_task(&fake, vec![group(1, "system.slice", false), launcher(3, "direct")]);
+    t.own = Some(OWN.into());
+    t.attachments.insert(
+        (Number::new(1).unwrap(), 2),
+        Attachment {
+            group: Number::new(1).unwrap(),
+            key: unit_key("system.slice"),
+            cgroup: "/system.slice".into(),
+            cgroup_id: 2,
+            pin: pin_path(1, 2),
+            in_place: false,
+            coverage_unknown: false,
+            since: now(),
+            origin: None,
+        },
+    );
+    assert_eq!(t.covering(LAUNCH_SCOPE), None);
+    t.own = None;
+    assert_eq!(
+        t.covering(LAUNCH_SCOPE),
+        None,
+        "an unknown own control group is taken as held"
+    );
+}
+
+/// A login with `unit = "user-UID.slice"`: whether the scope is found before
+/// the slice's resolution or after, the slice ends attached and the scope
+/// covered, never in conflict.
+#[tokio::test]
+async fn as105_a_login_ends_covered_whichever_of_the_scope_and_the_slice_comes_first() {
+    let groups = || vec![group(1, "user-1000.slice", true), application(2, CHROMIUM)];
+    let slice = "/user.slice/user-1000.slice";
+    let before = |fake: &Fake| {
+        let mut w = fake.0.lock().unwrap();
+        w.cgroups.insert("/user.slice".into(), 10);
+        w.cgroups.insert("/system.slice".into(), 2);
+    };
+    // The scope first: attached like any other, then removed after the
+    // slice's attachment.
+    let fake = Fake::default();
+    before(&fake);
+    let mut t = launch_task(&fake, groups());
+    t.watch.started();
+    // Nobody logged in: the manager answers that the slice has no control
+    // group.
+    t.units = Some(connected(&[("user-1000.slice", None)]));
+    t.pass().await;
+    chromium_desktop(&fake);
+    t.watch.walk = true;
+    t.pass().await;
+    assert_eq!(app_keys(&t).len(), 1, "nothing covers it yet");
+    t.units = Some(connected(&[("user-1000.slice", Some(slice))]));
+    t.pass().await;
+    assert_eq!(
+        fake.0.lock().unwrap().calls,
+        [format!("attach 2 {CHR}"), format!("attach 1 {slice}"), removal(2, 150)]
+    );
+    assert_eq!(covered(&t, 1), [(CHR.to_owned(), unit_key("user-1000.slice"))]);
+    let s = t.snapshot();
+    assert!(s.conflicts.is_empty() && s.failures.is_empty(), "{s:?}");
+    // The slice first: the scope is never attached.
+    let fake = Fake::default();
+    before(&fake);
+    let mut t = launch_task(&fake, groups());
+    t.watch.started();
+    t.units = Some(connected(&[("user-1000.slice", None)]));
+    t.pass().await;
+    desktop(&fake, 1000, 100);
+    t.units = Some(connected(&[("user-1000.slice", Some(slice))]));
+    t.watch.walk = true;
+    t.pass().await;
+    fake.0.lock().unwrap().cgroups.insert(CHR.into(), 150);
+    t.watch.walk = true;
+    t.pass().await;
+    assert_eq!(fake.0.lock().unwrap().calls, [format!("attach 1 {slice}")]);
+    assert_eq!(covered(&t, 1), [(CHR.to_owned(), unit_key("user-1000.slice"))]);
+    let s = t.snapshot();
+    assert!(s.conflicts.is_empty() && s.failures.is_empty(), "{s:?}");
+}
+
+/// The controls: what the precedence does not change. Two `unit` groups
+/// whose control groups nest stay a conflict (the first attachment stays),
+/// also with a dynamic attachment inside, which the attached one covers
+/// and the other does not; an application against a launcher stays a
+/// conflict; so does a dynamic attachment around a unit's control group; a
+/// slice that holds PolyWAN itself is never attached, so it covers
+/// nothing.
+#[tokio::test]
+async fn as105_between_two_unit_groups_and_between_two_dynamic_groups_nothing_changes() {
+    // Two unit groups, the outer one attached first.
+    let fake = Fake::default();
+    chromium_desktop(&fake);
+    let mut t = launch_task(
+        &fake,
+        vec![
+            group(1, "user.slice", false),
+            group(2, "user-1000.slice", true),
+            application(3, CHROMIUM),
+        ],
+    );
+    t.watch.started();
+    t.units = Some(connected(&[
+        ("user.slice", Some("/user.slice")),
+        ("user-1000.slice", Some("/user.slice/user-1000.slice")),
+    ]));
+    t.pass().await;
+    let s = t.snapshot();
+    assert_eq!(
+        fake.0.lock().unwrap().calls,
+        [
+            format!("attach 3 {CHR}"),
+            "attach 1 /user.slice".to_owned(),
+            removal(3, 150)
+        ],
+        "the inner slice is never attached"
+    );
+    assert_eq!(s.conflicts.len(), 1, "{:?}", s.conflicts);
+    assert_eq!(
+        (&s.conflicts[0].group, &s.conflicts[0].with),
+        (&unit_key("user-1000.slice"), &unit_key("user.slice"))
+    );
+    assert_eq!(s.failures.len(), 1);
+    assert_eq!(s.failures[0].reason, AttachmentFailure::GroupConflict);
+    assert_eq!(
+        covered(&t, 2),
+        [(CHR.to_owned(), unit_key("user.slice"))],
+        "covered by the slice that is attached, not by the one in conflict"
+    );
+    // An application against a launcher: the first attachment stays.
+    let fake = Fake::default();
+    chromium_desktop(&fake);
+    let mut t = launch_task(&fake, vec![application(1, CHROMIUM), launcher(2, "web")]);
+    t.watch.started();
+    t.started = true;
+    attached_launch(&mut t, &fake, 2, "web", CHR, 150, None);
+    t.pass().await;
+    let s = t.snapshot();
+    assert!(app_keys(&t).is_empty());
+    assert_eq!(s.conflicts.len(), 1);
+    assert_eq!(s.failures[0].reason, AttachmentFailure::GroupConflict);
+    assert!(s.groups.iter().all(|g| g.covered.is_empty()));
+    assert!(t.retry.is_some(), "retried while the scope lives");
+    // A dynamic attachment around a unit's control group does not yield:
+    // its program would run last there. The conflict stays, as before.
+    let fake = Fake::default();
+    let inner = format!("{LAUNCH_SCOPE}/inner.service");
+    fake.0.lock().unwrap().cgroups.insert(inner.clone(), 301);
+    let mut t = launch_task(&fake, vec![group(1, "inner.service", false), launcher(2, "web")]);
+    t.started = true;
+    attached_launch(&mut t, &fake, 2, "web", LAUNCH_SCOPE, 300, Some(Origin::Pid));
+    t.units = Some(connected(&[("inner.service", Some(inner.as_str()))]));
+    t.pass().await;
+    let s = t.snapshot();
+    assert_eq!(s.conflicts.len(), 1, "{:?}", s.conflicts);
+    assert_eq!(s.conflicts[0].with, GroupKey::Launcher("web".into()));
+    assert_eq!(fake.0.lock().unwrap().attaches, 0);
+    assert_eq!(t.attachments.len(), 1, "the launch's attachment stays");
+    // A slice that holds PolyWAN itself: never attached, covers nothing.
+    let fake = Fake::default();
+    fake.0.lock().unwrap().cgroups.insert("/system.slice".into(), 2);
+    let mut t = launch_task(&fake, vec![group(1, "system.slice", false), launcher(2, "web")]);
+    t.started = true;
+    attached_launch(&mut t, &fake, 2, "web", LAUNCH_SCOPE, 300, Some(Origin::Pid));
+    t.units = Some(connected(&[("system.slice", Some("/system.slice"))]));
+    t.pass().await;
+    assert_eq!(t.snapshot().holds_own.len(), 1);
+    assert_eq!(t.attachments.len(), 1, "root's launch stays attached");
+    assert_eq!(fake.0.lock().unwrap().attaches, 0);
+    assert_eq!(t.covering(LAUNCH_SCOPE), None);
+    assert!(covered(&t, 1).is_empty());
+}
+
+/// A moved program of a launch is followed like any other while the slice
+/// around it is not attached (its attachment failing); once the slice is
+/// attached, the launch's and the followed scope's attachments are removed
+/// after it, with the launch's following, and nothing is reported as not
+/// followed.
+#[tokio::test]
+async fn as105_a_moved_program_is_followed_until_the_slice_is_attached() {
+    let fake = Fake::default();
+    let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
+    t.setup = setup(
+        vec![launcher(1, "web"), group(4, "user.slice", true)],
+        Availability::Available,
+    );
+    t.units = Some(connected(&[("user.slice", Some("/user.slice"))]));
+    fake.0.lock().unwrap().attach_fails_at.insert("/user.slice".into());
+    t.pass().await;
+    assert!(t.attachments.contains_key(&launch_key()));
+    let path = format!("{APPS}/app-chromium-{LP}.scope");
+    proc_(&fake, LP, LS, 1, 1000, &path);
+    created(&mut t, &fake, &format!("app-chromium-{LP}.scope"), 160).await;
+    assert_eq!(
+        followed(&t, &path),
+        Some(Origin::Followed { launch: 150 }),
+        "the slice's policy does not apply yet"
+    );
+    assert!(covered(&t, 0).is_empty());
+    // The slice attached.
+    fake.0.lock().unwrap().attach_fails_at.clear();
+    t.retry = None;
+    t.pass().await;
+    assert!(t.attachments.values().all(|a| !a.dynamic()), "{:?}", t.attachments);
+    assert!(t.follow.launches.is_empty(), "no launch is left to follow");
+    assert_eq!(
+        covered(&t, 0),
+        [
+            (path.clone(), unit_key("user.slice")),
+            (SCOPE.to_owned(), unit_key("user.slice"))
+        ]
+    );
+    let s = t.snapshot();
+    assert!(
+        s.not_followed.is_empty() && s.not_followable.is_empty() && s.unmatched.is_empty(),
+        "{s:?}"
+    );
+}
+
+/// A registered service's handshake is not refused for an application or
+/// launcher attachment inside its control group: the service is attached,
+/// then that attachment removed.
+#[tokio::test]
+async fn as105_a_handshake_wins_over_a_dynamic_attachment_inside_the_service() {
+    let fake = Fake::default();
+    let cg = own_cgroup();
+    fake.0.lock().unwrap().cgroups.insert(cg.clone(), 100);
+    let mut t = task(
+        &fake,
+        setup(
+            vec![group(1, "a.service", true), launcher(2, "web")],
+            Availability::Available,
+        ),
+    );
+    t.started = true;
+    let below = format!("{cg}/sub.scope");
+    attached_launch(&mut t, &fake, 2, "web", &below, 600, Some(Origin::Pid));
+    t.units = Some(connected(&[("a.service", None)]));
+    let o = t
+        .handshake(request("a.service", running("a.service", Some(&cg)), &cg))
+        .await;
+    assert_eq!(o, Outcome::Attached);
+    let pin = pin_path(2, 600);
+    assert_eq!(
+        fake.0.lock().unwrap().calls,
+        [
+            format!("attach 1 {cg}"),
+            format!("remove {}", pin.file_name().unwrap().to_string_lossy())
+        ]
+    );
+    assert_eq!(t.attachments.len(), 1);
+    assert_eq!(covered(&t, 1), [(below, unit_key("a.service"))]);
 }

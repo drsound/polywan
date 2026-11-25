@@ -230,9 +230,15 @@ async fn collect_all(o: &Options, now: SystemTime) -> Collected {
             .map(|(_, d)| (!root, d)),
         _ => None,
     };
+    // As root, what the file names (its nft_path) is used only when the
+    // file passes the startup's trust checks (FR-CFG-5, 19h A4); otherwise
+    // the default nft runs, and the check section says why.
+    let trusted = valid
+        .as_ref()
+        .filter(|c| !root || crate::checks::trusted(&o.config, c).errors().is_empty());
     let status = collect::status(&o.socket).await;
     let events = collect::events(&o.socket).await;
-    let versions = versions(valid.as_ref()).await;
+    let versions = versions(trusted).await;
     let interfaces = {
         let state = match (&config, &valid) {
             (_, Some(_)) => crate::interfaces::ConfigRead::Read,
@@ -247,7 +253,7 @@ async fn collect_all(o: &Options, now: SystemTime) -> Collected {
         crate::interfaces::listing_bounded(valid.as_ref(), state, collect::DEADLINE, collect::ROUTES).await
     };
     let (rules, routes) = collect::rules_and_routes().await;
-    let nft = nft_table(valid.as_ref()).await;
+    let nft = nft_table(trusted).await;
     let journal = collect::journal().await;
     let hosts = collect::host_names(Path::new("/"));
     // Server names: the overlays' files, tailscaled's preferences and

@@ -161,13 +161,13 @@ pub fn conflict(g: &GroupSpec, others: &[&GroupSpec]) -> Outcome {
     }
 }
 
-/// Whether the configuration at the default path, trusted (FR-CFG-5) and
-/// valid offline, has a `unit` policy writing `name` (C6): a service
-/// registered on disk but not reloaded.
+/// Whether the configuration at the default path, as the generator reads
+/// it (FR-GRP-2: the file's own trust, and a file that is TOML but not
+/// valid read for its registrations), has a `unit` policy writing `name`
+/// (C6): a service registered on disk but not reloaded.
 pub fn registered_on_disk(name: &str) -> bool {
-    // As the generator reads it: the same path, trust and registrations.
     let path = super::generator::config_path();
-    crate::cli::load_trusted(&path).is_ok_and(|c| super::effective::expected(&c).0.contains_key(name))
+    super::generator::read(&path).is_ok_and(|r| r.expected.contains_key(name))
 }
 
 /// The daemon's answer to a handshake that arrived at `received` from the

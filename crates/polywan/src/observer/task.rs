@@ -32,8 +32,9 @@ use super::{Reread, View};
 /// State's inbox in bytes.
 const BATCH: usize = 1000;
 
-/// The Router Advertisement reports forwarded at most beside a
-/// subscription's item, so that they cannot hold the loop (PK7-R8).
+/// The Router Advertisement reports forwarded at most in one item, beside
+/// a subscription's item too, so that they cannot hold the loop (PK7-R8):
+/// one item, so one pass of the State, however many reports wait (19h C1).
 const ADVERTISEMENTS: usize = 64;
 
 /// What the State asks of the Observer.
@@ -65,9 +66,9 @@ pub enum Observed {
     Resynced(Result<View, KernelError>),
     Reread(Result<super::Tables, KernelError>),
     Rules(Result<Vec<netlink_packet_route::RouteNetlinkMessage>, KernelError>),
-    /// Router Advertisements arrived from a router on an interface (one
-    /// report per window, PK12-D6).
-    RouterAdvertisement(crate::ra::Advertisement),
+    /// Router Advertisements arrived from routers on interfaces (one entry
+    /// per window and pair, PK12-D6), in the order reported.
+    RouterAdvertisements(Vec<crate::ra::Advertisement>),
     Nftables(nftables::Event),
     Executed(Executed),
     /// An `nft` child of PolyWAN's ended, and whether it succeeded; the
@@ -79,7 +80,7 @@ pub enum Observed {
 pub struct Observer {
     pub routes: Subscription,
     pub nftables: nftables::Subscription,
-    pub advertisements: mpsc::UnboundedReceiver<crate::ra::Advertisement>,
+    pub advertisements: mpsc::Receiver<Vec<crate::ra::Advertisement>>,
     pub dumper: Client,
     /// The `nft` children that ended (`nftctl::retirements`).
     pub retired: mpsc::UnboundedReceiver<(u32, bool)>,
@@ -168,10 +169,7 @@ pub async fn run(
                     all.extend(o.routes.drain(BATCH).map_err(|e| format!("netlink subscription: {e}"))?.0);
                     forward(all, &send).await?;
                     forward_nftables(&mut o.nftables, &send).await?;
-                    for _ in 0..ADVERTISEMENTS {
-                        let Ok(i) = o.advertisements.try_recv() else { break };
-                        send(Observed::RouterAdvertisement(i)).await?;
-                    }
+                    forward_advertisements(Vec::new(), &mut o.advertisements, &send).await?;
                     None
                 }
                 e = o.nftables.next() => {
@@ -179,14 +177,11 @@ pub async fn run(
                     send(Observed::Nftables(e)).await?;
                     forward_nftables(&mut o.nftables, &send).await?;
                     forward_routes(&mut o.routes, &send).await?;
-                    for _ in 0..ADVERTISEMENTS {
-                        let Ok(i) = o.advertisements.try_recv() else { break };
-                        send(Observed::RouterAdvertisement(i)).await?;
-                    }
+                    forward_advertisements(Vec::new(), &mut o.advertisements, &send).await?;
                     None
                 }
                 Some(i) = o.advertisements.recv() => {
-                    send(Observed::RouterAdvertisement(i)).await?;
+                    forward_advertisements(i, &mut o.advertisements, &send).await?;
                     None
                 }
             },
@@ -253,6 +248,27 @@ pub async fn run(
             Request::Token(t) => t.ack(),
         }
     }
+}
+
+/// Forwards `first` and the Router Advertisement reports waiting, up to
+/// [`ADVERTISEMENTS`] of them, as one item.
+async fn forward_advertisements<F, Fut>(
+    mut first: Vec<crate::ra::Advertisement>,
+    rx: &mut mpsc::Receiver<Vec<crate::ra::Advertisement>>,
+    send: &F,
+) -> Result<(), String>
+where
+    F: Fn(Observed) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    for _ in 0..ADVERTISEMENTS {
+        let Ok(more) = rx.try_recv() else { break };
+        first.extend(more);
+    }
+    if first.is_empty() {
+        return Ok(());
+    }
+    send(Observed::RouterAdvertisements(first)).await
 }
 
 /// Forwards notifications in items of at most [`BATCH`].

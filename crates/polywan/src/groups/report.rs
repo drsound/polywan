@@ -10,15 +10,15 @@ use crate::doc::{Code, Finding, Object, ObjectKind, Severity, UnattachedReason};
 use crate::events::{EventBody, NewEvent};
 use crate::model::GroupKey;
 use crate::status::{
-    AttachedCgroup, GroupStatus, GroupsAvailability, GroupsStatus, LaunchNotFollowable, LaunchNotFollowed,
-    ServiceStatus, UnmatchedScope,
+    AttachedCgroup, CoveredCgroup, GroupStatus, GroupsAvailability, GroupsStatus, LaunchNotFollowable,
+    LaunchNotFollowed, ServiceStatus, UnmatchedScope,
 };
 
 use super::cgroup::shown;
 use super::manager::Link;
 use super::runtime::{
-    Availability, Failure, LimitCause, NotFollowableReason, NotFollowed, NotFollowedReason, ServiceAttachment,
-    Snapshot, WatchLimit,
+    Availability, CoveredView, Failure, LimitCause, NotFollowableReason, NotFollowed, NotFollowedReason,
+    ServiceAttachment, Snapshot, WatchLimit,
 };
 
 /// The status section.
@@ -67,6 +67,14 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
                     .collect(),
                 pending: g.pending.iter().map(|c| crate::status::text(c)).collect(),
                 failed: g.failed.iter().map(|c| crate::status::text(c)).collect(),
+                covered: g
+                    .covered
+                    .iter()
+                    .map(|c| CoveredCgroup {
+                        cgroup: crate::status::text(&c.cgroup),
+                        by: c.by.to_string(),
+                    })
+                    .collect(),
             })
             .collect(),
         services: s
@@ -174,6 +182,56 @@ fn limit_text(l: &WatchLimit) -> String {
     }
 }
 
+/// The words of a `unit` group's policy: its unit's name.
+fn unit_name(key: &GroupKey) -> String {
+    match key {
+        GroupKey::Unit(u) => u.clone(),
+        k => k.to_string(),
+    }
+}
+
+/// `group_covered_by_unit` (FR-GRP-1's precedence) for the `application`
+/// or launcher group `key`, whose control groups `covered` a `unit` group
+/// covers: the summary and the detail, the remedy first.
+fn covered_texts(key: &GroupKey, covered: &[CoveredView]) -> (String, String) {
+    let mut units: Vec<String> = covered.iter().map(|c| unit_name(&c.by)).collect();
+    units.sort();
+    units.dedup();
+    let policies = match &units[..] {
+        [one] => format!("the policy for {one}"),
+        many => format!("the policies for {}", many.join(", ")),
+    };
+    // Whose programs: the users whose managers hold the control groups.
+    let uids: std::collections::BTreeSet<Option<u32>> = covered
+        .iter()
+        .map(|c| match super::launch::place(&c.cgroup).map(|p| p.manager) {
+            Some(super::launch::Manager::User(u)) => Some(u),
+            _ => None,
+        })
+        .collect();
+    let whose = match uids.iter().copied().collect::<Vec<_>>()[..] {
+        [Some(uid)] => format!("user {uid}'s programs"),
+        ref many if many.iter().all(Option::is_some) => format!("the programs of {} users", many.len()),
+        _ => "the programs it selects".to_owned(),
+    };
+    let covers = if units.len() == 1 { "covers" } else { "cover" };
+    let summary = format!("group {key} does not apply to {whose}: {policies} {covers} them");
+    let (what, more) = match key {
+        GroupKey::Application(id) => (
+            format!("To let {id} follow its own policy"),
+            " PolyWAN attaches the application again by itself once nothing covers it.",
+        ),
+        _ => (
+            format!("To let the programs launched in {} follow its policy", launcher_of(key)),
+            " A launch that was attached before is not attached again: launch the program again, or run polywan attach, once nothing covers it.",
+        ),
+    };
+    let detail = format!(
+        "{what}, narrow or remove {policies} (a `user` policy placed after this group's does not take programs away from it). Why: a policy on a slice or service applies to everything that runs inside it and takes precedence over application and launcher policies there; polywan status lists the control groups it covers.{more}"
+    );
+    (summary, detail)
+}
+
 fn unavailable_texts(s: &Snapshot) -> Option<(String, String)> {
     let tested = s.tested.as_ref();
     match tested.map(|t| &t.availability) {
@@ -232,6 +290,17 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
                 "Keep the policies of one of the two groups, or move the unit out of the other's slice (Slice= in its unit). {} ({}) is the same as, or inside or around, {} ({}), already attached; a program on a nested control group would mark its sockets before the other's, so PolyWAN keeps the existing attachment and does not make this one.",
                 c.cgroup, c.group, c.with_cgroup, c.with
             )),
+            since.clone(),
+        )));
+    }
+    for g in s.groups.iter().filter(|g| !g.covered.is_empty()) {
+        let (summary, detail) = covered_texts(&g.key, &g.covered);
+        v.extend(logged(Finding::new(
+            Code::GroupCoveredByUnit,
+            Severity::Info,
+            Object::group(&g.key.to_string()),
+            shown(&summary),
+            shown(&detail),
             since.clone(),
         )));
     }
@@ -880,5 +949,100 @@ mod tests {
                 .iter()
                 .all(|f| !serde_json::to_string(f).unwrap().contains("\\u001b"))
         );
+    }
+    /// AS-105, FR-GRP-1's precedence: the control groups a `unit` group
+    /// covers reach the status under their group, and the findings as
+    /// `group_covered_by_unit`: information, the remedy first, that degrades
+    /// nothing and is neither a conflict nor a failed attachment.
+    #[test]
+    fn as105_covered_control_groups_reach_the_status_and_the_findings() {
+        use crate::groups::runtime::GroupView;
+        let m = "/user.slice/user-1000.slice/user@1000.service/app.slice";
+        let by = GroupKey::Unit("user.slice".into());
+        let view = |key: GroupKey, n: u8, cgroups: &[String]| GroupView {
+            key,
+            number: crate::model::Number::new(n).unwrap(),
+            designates: None,
+            attached: Vec::new(),
+            pending: Vec::new(),
+            failed: Vec::new(),
+            covered: cgroups
+                .iter()
+                .map(|c| CoveredView {
+                    cgroup: c.clone(),
+                    by: by.clone(),
+                })
+                .collect(),
+        };
+        let chromium = GroupKey::Application("org.chromium.Chromium".into());
+        let s = Snapshot {
+            groups: vec![
+                view(by.clone(), 1, &[]),
+                view(chromium, 2, &[format!("{m}/app-org.chromium.Chromium-4242.scope")]),
+                view(
+                    GroupKey::Launcher("direct".into()),
+                    3,
+                    &[
+                        format!("{m}/polywan-direct-0a1b2c3d.scope"),
+                        "/user.slice/user-1001.slice/user@1001.service/app.slice/polywan-direct-1.scope".to_owned(),
+                    ],
+                ),
+            ],
+            ..Snapshot::default()
+        };
+        let f = findings(&s, "2026-11-25T00:00:00Z");
+        crate::doc::testing::expect_code(&f, Code::GroupCoveredByUnit);
+        assert_eq!(
+            f.iter().map(Finding::code).collect::<Vec<_>>(),
+            [Code::GroupCoveredByUnit, Code::GroupCoveredByUnit],
+            "one per covered group, nothing else: {f:?}"
+        );
+        assert!(f.iter().all(|x| x.severity() == Severity::Info));
+        let json: Vec<serde_json::Value> = f.iter().map(|x| serde_json::to_value(x).unwrap()).collect();
+        assert_eq!(json[0]["object"]["kind"], "group");
+        assert_eq!(json[0]["object"]["name"], "application:org.chromium.Chromium");
+        assert_eq!(
+            json[0]["summary"],
+            "group application:org.chromium.Chromium does not apply to user 1000's programs: the policy for user.slice covers them"
+        );
+        let detail = json[0]["detail"].as_str().unwrap();
+        assert!(
+            detail.starts_with(
+                "To let org.chromium.Chromium follow its own policy, narrow or remove the policy for user.slice ("
+            ),
+            "{detail}"
+        );
+        assert!(
+            detail.contains(" Why: a policy on a slice or service applies to everything"),
+            "{detail}"
+        );
+        assert_eq!(
+            json[1]["summary"],
+            "group launcher:direct does not apply to the programs of 2 users: the policy for user.slice covers them"
+        );
+        assert!(
+            json[1]["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("To let the programs launched in direct follow its policy, narrow or remove"),
+            "{}",
+            json[1]["detail"]
+        );
+        let st = serde_json::to_value(status(&s)).unwrap();
+        assert_eq!(st["groups"][0]["covered"]["entries"].as_array().unwrap().len(), 0);
+        let covered = &st["groups"][1]["covered"]["entries"][0];
+        assert_eq!(covered["by"], "unit:user.slice");
+        assert_eq!(covered["cgroup"], format!("{m}/app-org.chromium.Chromium-4242.scope"));
+        assert_eq!(st["groups"][2]["covered"]["entries"].as_array().unwrap().len(), 2);
+        // A scope of the system manager (root's launch) names no user.
+        let system = Snapshot {
+            groups: vec![view(
+                GroupKey::Launcher("direct".into()),
+                3,
+                &["/work.slice/polywan-direct-1.scope".to_owned()],
+            )],
+            ..Snapshot::default()
+        };
+        assert!(findings(&system, "")[0].summary().contains("the programs it selects"));
     }
 }

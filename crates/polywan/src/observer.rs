@@ -77,6 +77,20 @@ pub(crate) async fn dump<D: Dumper>(c: &D, filter: impl Into<Message>) -> Result
     Ok(last)
 }
 
+/// A strict dump of one routing table. A table the kernel does not hold
+/// (never used in that family, or removed with its last route) is empty:
+/// the kernel ends such a dump with `ENOENT` ("FIB table does not
+/// exist"), which the end of a dump now carries (19h B L-4, Fable 19h-F1).
+async fn table<D: Dumper>(c: &D, f: Family, t: u32) -> Result<Dump, KernelError> {
+    match dump(c, msg::route_dump(f, Some(t))).await {
+        Err(e) if e.errno == crate::netlink::ENOENT => Ok(Dump {
+            messages: Vec::new(),
+            interrupted: false,
+        }),
+        other => other,
+    }
+}
+
 /// A view built from dumps.
 #[derive(Debug)]
 pub struct View {
@@ -138,7 +152,7 @@ pub async fn resync<D: Dumper>(c: &D, scope: &Scope, old: &System) -> Result<Vie
         .collect();
     for (f, t) in missing_tables {
         // A strict dump of one table is small enough for one batch.
-        let d = dump(c, msg::route_dump(f, Some(t))).await?;
+        let d = table(c, f, t).await?;
         for m in d.routing() {
             if let RouteNetlinkMessage::NewRoute(_) = m {
                 new.apply(scope, m);
@@ -193,14 +207,13 @@ pub async fn reread<D: Dumper>(c: &D, scope: &Scope, tables: &[Reread]) -> Resul
     let mut out = Vec::new();
     for r in tables {
         let (f, t) = r.table;
-        let mut messages: Vec<RouteNetlinkMessage> =
-            dump(c, msg::route_dump(f, Some(t))).await?.into_routing().collect();
+        let mut messages: Vec<RouteNetlinkMessage> = table(c, f, t).await?.into_routing().collect();
         // Identities, not counts: a dump can repeat one entry and omit
         // another (S3).
         let mut seen = System::default();
         seen.replace_table(scope, f, t, &messages);
         if r.known.iter().any(|k| !seen.routes.contains_key(k)) {
-            messages.extend(dump(c, msg::route_dump(f, Some(t))).await?.into_routing());
+            messages.extend(table(c, f, t).await?.into_routing());
         }
         out.push(((f, t), messages));
     }

@@ -766,6 +766,7 @@ mod tests {
                     .collect(),
                     pending: Default::default(),
                     failed: Default::default(),
+                    covered: Default::default(),
                 }],
                 ..crate::status::GroupsStatus::default()
             },

@@ -6156,3 +6156,77 @@ fn as70_turning_the_kill_switch_on_reads_the_peers_again() -> Result<()> {
         .with_context(|| f.log())?;
     Ok(())
 }
+
+/// AS-106 (FR-KS-1's boundary), the kill switch on, a WireGuard overlay:
+/// a non-root user's traffic through the tunnel passes, and its outer
+/// packets on the uplinks carry that user's socket (counted by `meta skuid
+/// != 0` with the transport's mark), which is why no exception is tied to
+/// the socket's owner. The control: a rule admitting only root's and the
+/// kernel's sockets as the transport (the owner gate the design rejected)
+/// drops every outer packet of that user's tunnelled UDP, root's still
+/// passing.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as106_a_non_root_users_tunnelled_traffic_passes_the_kill_switch() -> Result<()> {
+    let fam = Family::V4;
+    let t = build();
+    wg_quick(&t, fam, Some(1))?;
+    let config = overlay_config(&[fam], &["wg0"], "overlay_kill_switch = true", "");
+    let mut f = t.prepare_polywan(&config)?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    wait_derivation(&t, &f, "derived", None, Duration::from_secs(5))?;
+    t.wait_wireguard_handshake("wg0", Duration::from_secs(10))?;
+    let r = t.router();
+    let (mark, mask) = (transport_mark(), !polywan::mask());
+    let transport = format!("oifname {{ \"wana\", \"wanb\" }} meta mark & {mask:#010x} == {mark:#010x}");
+    r.sh(&format!(
+        "nft -f - <<'EOF'\ntable inet as106 {{\n chain post {{ type filter hook postrouting priority 100;\n  {transport} meta skuid != 0 counter\n }}\n}}\nEOF"
+    ))?;
+    let dst = testbed::plan::server(fam, 1);
+    let connect = |user: &str| -> Result<bool> {
+        let out = r.sh(&format!(
+            "setpriv --reuid={user} --regid={user} --clear-groups python3 -c \"import socket; s = socket.create_connection(('{dst}', {TCP_PORT}), timeout=3); print('connected')\" 2>&1 || true"
+        ))?;
+        Ok(out.contains("connected"))
+    };
+    let counted = || -> Result<u64> {
+        let out = r.sh("nft list chain inet as106 post")?;
+        Ok(out
+            .split("packets ")
+            .skip(1)
+            .filter_map(|s| s.split_whitespace().next()?.parse::<u64>().ok())
+            .sum())
+    };
+    assert!(connect("65534")?, "a non-root user's connection through wg0");
+    assert!(counted()? > 0, "its outer packets carry a non-root socket");
+    // The control: the owner gate. The tunnelled UDP of the non-root user
+    // meets it, every outer packet.
+    r.sh(&format!(
+        "nft -f - <<'EOF'\nadd rule inet as106 post {transport} meta skuid != 0 counter drop\nEOF"
+    ))?;
+    let dropped = || -> Result<u64> {
+        let out = r.sh("nft list chain inet as106 post")?;
+        Ok(out
+            .lines()
+            .filter(|l| l.contains(" drop"))
+            .filter_map(|l| {
+                l.split("packets ")
+                    .nth(1)?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .sum())
+    };
+    let sink = testbed::plan::UDP_SINK_PORT;
+    r.sh(&format!(
+        "setpriv --reuid=65534 --regid=65534 --clear-groups python3 -c \"import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'x', ('{dst}', {sink})) for _ in range(3)]\""
+    ))?;
+    t.wait_for("the owner gate's drops", Duration::from_secs(3), || Ok(dropped()? >= 3))
+        .with_context(|| r.sh("nft list table inet as106").unwrap_or_default())?;
+    assert!(connect("0")?, "root's still passes");
+    drop(f);
+    Ok(())
+}

@@ -62,6 +62,19 @@ fn a_permanent_address_matches_its_device_and_follows_renames() {
 }
 
 #[test]
+fn a_device_whose_name_the_configuration_would_refuse_is_not_used() {
+    // 19h B L-3: a quote or `*` would change what nftables reads.
+    let c = cfg("");
+    let (fibre, _) = ids(&c);
+    for name in ["wan\"0", "wan*", "wan\\0"] {
+        let i = identify(&c, &links(vec![link(3, name, Some(A), A)]), &none());
+        assert_eq!(i.uplink(fibre), None, "{name}");
+        assert_eq!(i.device(Block::Uplink(fibre)), None, "{name}");
+        assert_eq!(i.uplink_on(3), None, "{name}");
+    }
+}
+
+#[test]
 fn absent_devices_have_a_name_only_when_identified_by_interface() {
     let c = cfg("");
     let (fibre, lte) = ids(&c);

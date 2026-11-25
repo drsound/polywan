@@ -527,6 +527,20 @@ pub struct GroupStatus {
     pub attached: BoundedList<AttachedCgroup, { bound::ATTACHED }>,
     pub pending: BoundedList<Bounded<{ bound::TEXT }>, { bound::PENDING }>,
     pub failed: BoundedList<Bounded<{ bound::TEXT }>, { bound::PENDING }>,
+    /// For an `application` or launcher group, the control groups that a
+    /// `unit` group covers (FR-GRP-1): not attached, the unit's policy
+    /// applying there.
+    pub covered: BoundedList<CoveredCgroup, { bound::PENDING }>,
+}
+
+/// A control group of an `application` or launcher group that a `unit`
+/// group covers (FR-GRP-1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct CoveredCgroup {
+    pub cgroup: Bounded<{ bound::TEXT }>,
+    /// The key of the `unit` group that covers it.
+    pub by: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

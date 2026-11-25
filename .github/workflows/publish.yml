@@ -2,7 +2,8 @@
 # DIST-1; release.yml drafts it): the crate on crates.io by trusted
 # publishing (OpenID Connect, no stored token) and the release's AUR bundle
 # in the Arch User Repository as polywan-bin (SSH key in the secret
-# AUR_SSH_PRIVATE_KEY). Release candidates are not published (they are not
+# AUR_SSH_PRIVATE_KEY of the environment release, which only v2.* tags
+# may use). Release candidates are not published (they are not
 # for production use). Only the public repository publishes. Each job can
 # be re-run: a version already published is reported and left as it is.
 # Actions are pinned by commit, as in release.yml.
@@ -28,10 +29,22 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      attestations: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.release.tag_name }}
+      - name: The checked-out commit is the one the release attests
+        # A tag moved after the release build would otherwise publish a
+        # crate that differs from the attested release, for good (19h C5).
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/release"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -D "$RUNNER_TEMP/release"
+          gh attestation verify "$RUNNER_TEMP/release/SHA256SUMS" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-ref "refs/tags/$TAG" --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # branch stable
       - name: The tag names the workspace version
         id: version
@@ -53,7 +66,10 @@ jobs:
         if: steps.version.outputs.published != 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish -p polywan --locked
+        # Verified by release.yml's check job on the same commit (the
+        # dry run): no build here, so no third-party build script runs
+        # beside the publication token.
+        run: cargo publish -p polywan --locked --no-verify
 
   aur:
     name: AUR (polywan-bin)
@@ -101,7 +117,7 @@ jobs:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: |
           if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
-            echo "::error::the repository secret AUR_SSH_PRIVATE_KEY is not set: add the private key whose public key is registered in the AUR account that maintains polywan-bin, then re-run this job"
+            echo "::error::the secret AUR_SSH_PRIVATE_KEY of the environment release is not set: add the private key whose public key is registered in the AUR account that maintains polywan-bin, then re-run this job"
             exit 1
           fi
           cd "$RUNNER_TEMP"

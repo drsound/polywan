@@ -503,6 +503,45 @@ fn across(cx: &mut Ctx, c: &Config, routing: Option<&Range<usize>>, firewall: Op
             }
         }
     }
+    // FR-GRP-1, FR-CFG-15: `user.slice` holds every user's session, and a
+    // `unit` group takes precedence over `application` and launcher
+    // groups inside its control group: beside it those policies can never
+    // apply to a user's programs. The names establish it, offline too.
+    let policy_of = |g: &GroupKey| c.policies.iter().find(|p| p.group().as_ref() == Some(g));
+    if let Some(slice) = policy_of(&GroupKey::Unit("user.slice".into())) {
+        for g in groups.iter().filter(|g| g.dynamic()) {
+            let Some(p) = policy_of(g) else {
+                continue;
+            };
+            let (reach, programs, effect) = match g {
+                GroupKey::Application(id) => (
+                    "can never apply",
+                    id.clone(),
+                    "the application is never attached to its group",
+                ),
+                _ => (
+                    "can never apply in a user's session",
+                    "the programs launched in the group".to_owned(),
+                    "polywan launch refuses to start a program there (root's own launches, which run outside user.slice, still follow their policy)",
+                ),
+            };
+            cx.push(
+                None,
+                "policy",
+                format!(
+                    "{} {reach}: user.slice, selected by {}, contains every user's applications and launches",
+                    p.name, slice.name
+                ),
+                format!(
+                    "Narrow or remove {:?}: to send the users' other traffic the same way, replace it with `user` policies placed after {:?}, which leave {programs} to this policy. Why: a policy on a slice applies to everything that runs inside it and takes precedence over application and launcher policies there, and user.slice holds every user's session, so {effect}.",
+                    slice.name, p.name
+                ),
+                Code::GroupCoveredByUnit,
+                CheckSeverity::Warning,
+                Object::group(&g.to_string()),
+            );
+        }
+    }
     // FR-CFG-17: capacity, without the reservations (offline).
     let paths = c.uplinks.len() + c.overlays.len();
     let local = c.policies.iter().filter(|p| p.scope == Scope::Local).count();
@@ -1699,7 +1738,7 @@ const SUN_PATH_MAX: usize = 107;
 /// FR-API-1: an absolute socket path within the `sun_path` limit, also
 /// while it is being set up (no transiently permissive socket), without `.` or `..` components, so that two
 /// paths are distinct exactly when their components differ.
-fn check_socket_path(path: &Path) -> Result<(), String> {
+pub fn check_socket_path(path: &Path) -> Result<(), String> {
     use std::path::Component;
     if !path.is_absolute() {
         return Err("must be an absolute path".into());
@@ -1710,6 +1749,10 @@ fn check_socket_path(path: &Path) -> Result<(), String> {
         || path.as_os_str().as_encoded_bytes().ends_with(b"/")
     {
         return Err("must name a file, without \".\" or \"..\" components".into());
+    }
+    // The path reaches the handshake drop-ins' command lines (19h A3).
+    if path.as_os_str().as_encoded_bytes().iter().any(u8::is_ascii_control) {
+        return Err("must not contain control characters".into());
     }
     let len = path.as_os_str().len();
     let parent = path.parent().map_or(0, |p| p.as_os_str().len());

@@ -11,6 +11,14 @@
 //! creation is attached before its process arrives (N2); one found by a
 //! walk ran before, its older sockets unmarked (`in_place`).
 //!
+//! A unit that a `unit` group covers (FR-GRP-1's precedence: the slice or
+//! service it runs in is attached for a policy of its own) is not attached
+//! and is no failure: it stays wanted, shown as covered, costs no kernel
+//! call and no retry while the cover lasts, and is attached in place at
+//! the first pass after the cover ends. Only that group's own attachment
+//! covers: while it does not exist the unit is attached like any other,
+//! and removed once it does.
+//!
 //! The attachment is an ordinary dynamic one (pinned, recorded with its
 //! path, verified by its parent's `IN_DELETE`, adopted at a start by its
 //! record's path). A failure is reported once and retried with FR-REC-5's
@@ -41,8 +49,24 @@ pub struct Want {
     pub group: Number,
     /// Found by a walk: its processes may have run before.
     pub in_place: bool,
-    /// Not attempted yet (attempted at once, not at the retry).
+    /// Not attempted yet (attempted at once, not at the retry); for a
+    /// covered unit, announced removed since it was last seen there.
     pub fresh: bool,
+    /// The `unit` group that covers it (FR-GRP-1): not attached while it
+    /// does.
+    pub covered: Option<GroupKey>,
+}
+
+/// Why a launcher or `application` group's attachment is not made on a
+/// control group (FR-GRP-1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Nesting {
+    /// A usable `unit` group covers it, by its control group `cgroup`: the
+    /// unit's policy applies there (the precedence of `unit` groups).
+    Covered { by: GroupKey, cgroup: String },
+    /// Another group's attachment or control group is there or nests with
+    /// it: the existing one stays (`group_conflict`).
+    Conflict { with: GroupKey, with_cgroup: String },
 }
 
 /// The applications' bookkeeping.
@@ -135,6 +159,7 @@ impl<K: Kernel> Task<K> {
                     group,
                     in_place: !fresh,
                     fresh: true,
+                    covered: None,
                 },
             );
         }
@@ -158,19 +183,60 @@ impl<K: Kernel> Task<K> {
     }
 
     /// Attaches the wanted units not attached yet: new ones at once, failed
-    /// ones at the retry.
+    /// ones at the retry, and none that a `unit` group's attachment covers
+    /// (FR-GRP-1's precedence), which are attached at once when their cover
+    /// ends.
     pub(super) async fn attach_apps(&mut self) {
         if self.apps.wants.is_empty() {
             return;
         }
         let attached = self.app_attached();
-        let todo: Vec<(String, Want)> = self
-            .apps
-            .wants
-            .iter()
-            .filter(|(p, w)| !attached.contains(&(w.group, (*p).clone())) && (w.fresh || self.retry.is_none()))
-            .map(|(p, w)| (p.clone(), w.clone()))
-            .collect();
+        let covers = self.unit_covers();
+        let unjudged = self.unjudged();
+        // A full check of the launch attachments is due: the covered units
+        // are looked at too (an event lost with an overflow).
+        let (full, retry) = (self.launch_all, self.retry.is_some());
+        let mut todo: Vec<(String, Want)> = Vec::new();
+        let mut covered: Vec<(String, Number, GroupKey)> = Vec::new();
+        let mut look = Vec::new();
+        for (path, w) in &mut self.apps.wants {
+            let by = covers
+                .iter()
+                .find(|(_, p)| cgroup::at_or_below(path, p))
+                .map(|(by, _)| by);
+            if attached.contains(&(w.group, path.clone())) {
+                // Attached is not covered: under a unit's attachment its
+                // removal is retried, and it is listed as attached until
+                // its pin is gone.
+                w.covered = None;
+            } else if let Some(by) = by.filter(|_| !unjudged.contains(&w.group)) {
+                if w.fresh || full {
+                    look.push(path.clone());
+                }
+                covered.push((path.clone(), w.group, by.clone()));
+            } else if by.is_some() {
+                // A pin of its group is not judged yet and may be on this
+                // very unit: the attempt looks, and shows it as covered
+                // only when no link of the group is there.
+                if w.fresh || !retry {
+                    todo.push((path.clone(), w.clone()));
+                }
+            } else if w.covered.take().is_some() || w.fresh || !retry {
+                todo.push((path.clone(), w.clone()));
+            }
+        }
+        for (path, group, by) in covered {
+            self.cover_want(&path, group, &by);
+        }
+        if !look.is_empty() {
+            // A covered unit that ended is forgotten.
+            let ended = self
+                .k(move |k| look.into_iter().filter(|p| gone(k, p)).collect::<Vec<_>>())
+                .await;
+            for path in ended {
+                self.drop_want(&path);
+            }
+        }
         // Ended dynamic attachments reclaimed at most once (R2-3).
         let mut reclaimed = false;
         for (path, want) in todo {
@@ -184,10 +250,71 @@ impl<K: Kernel> Task<K> {
             .apps
             .wants
             .iter()
-            .any(|(p, w)| !attached.contains(&(w.group, p.clone())))
+            .any(|(p, w)| w.covered.is_none() && !attached.contains(&(w.group, p.clone())))
         {
             self.schedule_retry();
         }
+    }
+
+    /// What the `unit` groups cover now, brought to the bookkeeping after
+    /// a pass changed their attachments (no kernel call): a wanted unit
+    /// newly covered is marked, so that the snapshot shows it; one whose
+    /// cover ended in this pass is attached by another pass, due at once.
+    pub(super) fn settle_covers(&mut self) {
+        self.prune_covered();
+        if self.apps.wants.is_empty() {
+            return;
+        }
+        let attached = self.app_attached();
+        let covers = self.unit_covers();
+        let unjudged = self.unjudged();
+        let mut covered: Vec<(String, Number, GroupKey)> = Vec::new();
+        for (path, w) in &self.apps.wants {
+            // One whose group has a pin not judged yet is left to the next
+            // attempt, which looks whether that pin is on it.
+            if attached.contains(&(w.group, path.clone())) || unjudged.contains(&w.group) {
+                continue;
+            }
+            match covers.iter().find(|(_, p)| cgroup::at_or_below(path, p)) {
+                Some((by, _)) if w.covered.as_ref() != Some(by) => covered.push((path.clone(), w.group, by.clone())),
+                Some(_) => {}
+                None if w.covered.is_some() => self.again = true,
+                None => {}
+            }
+        }
+        for (path, group, by) in covered {
+            self.cover_want(&path, group, &by);
+        }
+    }
+
+    /// The groups that have a pin found at the start and not judged yet:
+    /// a link of theirs may still be attached where nothing is recorded.
+    fn unjudged(&self) -> BTreeSet<Number> {
+        self.waiting
+            .values()
+            .filter_map(|(n, _)| match n {
+                Name::Group { group, .. } => Some(*group),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The wanted unit at `path`, with no link of its group attached, is
+    /// covered by the `unit` group `by` (FR-GRP-1's precedence): not a
+    /// failure, not a conflict, not retried; its processes run meanwhile,
+    /// so a later attachment is in place.
+    pub(super) fn cover_want(&mut self, path: &str, group: Number, by: &GroupKey) {
+        let Some(w) = self.apps.wants.get_mut(path).filter(|w| w.group == group) else {
+            return;
+        };
+        if w.covered.as_ref() != Some(by) {
+            tracing::debug!("{path} is covered by {by}: not attached");
+        }
+        w.covered = Some(by.clone());
+        w.fresh = false;
+        w.in_place = true;
+        self.failures.remove(&(group, path.to_owned()));
+        self.apps.conflicts.remove(path);
     }
 
     /// Forgets a wanted unit that ended, with its failures and conflict; a
@@ -227,9 +354,11 @@ impl<K: Kernel> Task<K> {
             // Not a unit of that user's manager (or PolyWAN's own): never.
             Err(_) => return self.drop_want(path),
         }
-        // The unit still there, and no pin found at the start that may
-        // hold it or a control group around it (C4, 15's Fable R1).
-        match self.waiting_around(path).await {
+        // The unit still there, and no pin of this group found at the start
+        // and not judged yet that may hold it or a control group around it:
+        // never a second attachment of the group (C4, S7a). Another
+        // group's waiting pin is no obstacle ([`Self::waiting_around`]).
+        match self.waiting_around(g.number, path).await {
             Ok(false) => {}
             Ok(true) => {
                 let detail = "an attachment found at PolyWAN's start, not judged yet, may hold it".to_owned();
@@ -246,18 +375,22 @@ impl<K: Kernel> Task<K> {
             }
             Err(_) => return self.drop_want(path),
         }
-        if let Some((with, with_cgroup)) = self.nesting_other(g.number, path).await {
-            self.apps.conflicts.insert(
-                path.to_owned(),
-                Conflict {
-                    group: g.key.clone(),
-                    cgroup: path.to_owned(),
-                    with,
-                    with_cgroup,
-                },
-            );
-            let detail = "nested with another group's control group".to_owned();
-            return self.fail(&g, path, AttachmentFailure::GroupConflict, None, detail);
+        match self.nesting_other(g.number, path).await {
+            None => {}
+            Some(Nesting::Covered { by, .. }) => return self.cover_want(path, g.number, &by),
+            Some(Nesting::Conflict { with, with_cgroup }) => {
+                self.apps.conflicts.insert(
+                    path.to_owned(),
+                    Conflict {
+                        group: g.key.clone(),
+                        cgroup: path.to_owned(),
+                        with,
+                        with_cgroup,
+                    },
+                );
+                let detail = "nested with another group's control group".to_owned();
+                return self.fail(&g, path, AttachmentFailure::GroupConflict, None, detail);
+            }
         }
         if let Some(detail) = self
             .dynamic_capacity(path, true, !std::mem::replace(reclaimed, true))
@@ -274,10 +407,20 @@ impl<K: Kernel> Task<K> {
         }
     }
 
-    /// Another group's attachment or resolved control group that is the
-    /// control group at `path` or nests with it (FR-GRP-1); a dynamic
-    /// attachment is verified first, it may have ended (15 F3).
-    pub(super) async fn nesting_other(&mut self, number: Number, path: &str) -> Option<(GroupKey, String)> {
+    /// Why the launcher or `application` group `number` gets no attachment
+    /// on the control group at `path` (FR-GRP-1): a usable `unit` group's
+    /// attachment covers it (asked first), or another group's attachment is
+    /// there or nests with it, or a `unit` group's resolved control group
+    /// is below it (its program would run before this one's, whichever is
+    /// attached first); a dynamic attachment is verified first, it may have
+    /// ended (15 F3). A `unit` group resolved on the path or above it and
+    /// not attached is no obstacle: until its own attachment exists the
+    /// dynamic one is made, and removed after it.
+    pub(super) async fn nesting_other(&mut self, number: Number, path: &str) -> Option<Nesting> {
+        self.own().await;
+        if let Some((by, cgroup)) = self.covering(path) {
+            return Some(Nesting::Covered { by, cgroup });
+        }
         let nested: BTreeSet<(Number, u64)> = self
             .attachments
             .iter()
@@ -296,45 +439,60 @@ impl<K: Kernel> Task<K> {
                     .filter(|o| o.number != number && self.setup.usable(o))
                     .find_map(|o| {
                         self.resolved(o)
-                            .filter(|p| cgroup::nested(p, path))
+                            .filter(|p| p != path && cgroup::at_or_below(p, path))
                             .map(|p| (o.key.clone(), p))
                     })
             })
+            .map(|(with, with_cgroup)| Nesting::Conflict { with, with_cgroup })
     }
 
-    /// Whether a pin found at the start and not judged yet may designate
-    /// the control group at `path` or one around it.
-    pub(super) async fn waiting_around(&mut self, path: &str) -> Result<bool, OpenError> {
-        self.waiting_around_held(path, None).await
+    /// Whether a pin of the group `number` itself, found at the start and
+    /// not judged yet, may designate the control group at `path` or one
+    /// around it: a second attachment of the group there would double its
+    /// program (S7a). Another group's waiting pin is no obstacle
+    /// (FR-GRP-1): a `unit` group's is no precedence until it is adopted
+    /// and verified, so until then attachments are made and requests
+    /// accepted as without it (its link, if it is live, runs last there),
+    /// and once it is adopted what yields to it is removed.
+    pub(super) async fn waiting_around(&mut self, number: Number, path: &str) -> Result<bool, OpenError> {
+        self.waiting_around_held(number, path, None).await
     }
 
     /// [`Self::waiting_around`], the control group at `path` being `held`
     /// (its inode) when the caller holds it open: a request's own
     /// descriptor, never what is at the path now (15's stale requests).
-    pub(super) async fn waiting_around_held(&mut self, path: &str, held: Option<u64>) -> Result<bool, OpenError> {
+    pub(super) async fn waiting_around_held(
+        &mut self,
+        number: Number,
+        path: &str,
+        held: Option<u64>,
+    ) -> Result<bool, OpenError> {
         let waiting: Vec<u64> = self
             .waiting
             .values()
             .filter_map(|(n, _)| match n {
-                Name::Group { cgroup_id, .. } => Some(*cgroup_id),
+                Name::Group { group, cgroup_id } if *group == number => Some(*cgroup_id),
                 _ => None,
             })
             .collect();
         // A request holds its control group: nothing to open when no pin
-        // waits. Otherwise the control group is opened anyway, which also
-        // says whether it still exists.
+        // of the group waits. Otherwise the control group is opened anyway,
+        // which also says whether it still exists; those around it only
+        // when a pin of the group waits.
         if waiting.is_empty() && held.is_some() {
             return Ok(false);
         }
-        let p = path.to_owned();
+        let (p, around) = (path.to_owned(), !waiting.is_empty());
         let inodes = self
             .k(move |k| {
                 let mut v = vec![match held {
                     Some(i) => i,
                     None => k.open(&p)?.inode,
                 }];
-                for a in launch::ancestors(&p) {
-                    v.push(k.open(&a)?.inode);
+                if around {
+                    for a in launch::ancestors(&p) {
+                        v.push(k.open(&a)?.inode);
+                    }
                 }
                 Ok::<_, OpenError>(v)
             })

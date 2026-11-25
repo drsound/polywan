@@ -892,6 +892,8 @@ fn api_sockets_are_checked() {
     assert!(has(&d, "api.status_socket", "components"));
     let d = api("socket = \"/run/x/\"").unwrap_err();
     assert!(has(&d, "api.socket", "must name a file"));
+    let d = api("socket = \"/run/x/a\\nb.sock\"").unwrap_err();
+    assert!(has(&d, "api.socket", "control characters"));
     let long = format!("/run/{}/a.sock", "d".repeat(80));
     let d = api(&format!("socket = \"{long}\"")).unwrap_err();
     assert!(has(&d, "api.socket", "too long"));
@@ -1401,6 +1403,58 @@ fn as56_nested_slices_are_refused() {
     // Siblings are fine.
     let ok = text.replace("a-b.slice", "ab.slice");
     assert_eq!(parse(&ok).unwrap().groups().len(), 2);
+}
+
+/// AS-105, FR-GRP-1: `user.slice` beside an `application` or `launcher`
+/// policy is accepted, and each of those policies is warned about offline
+/// (`group_covered_by_unit`): a `unit` group takes precedence inside its
+/// control group, and `user.slice` holds every user's session. A narrower
+/// slice, or `user.slice` beside `user` policies, is not warned about.
+#[test]
+fn as105_user_slice_beside_an_application_or_launcher_policy_is_warned_about() {
+    let policy =
+        |name: &str, who: &str| format!("[[policy]]\nname = \"{name}\"\nscope = \"local\"\n{who}\nuplink = \"a\"\n");
+    let text = |unit: &str| {
+        format!(
+            "{MINIMAL}{}{}{}",
+            policy("browser-via-a", "application = \"org.chromium.Chromium\""),
+            policy("direct", "launcher = \"direct\""),
+            policy("everyone-via-a", &format!("unit = \"{unit}\""))
+        )
+    };
+    let w: Vec<Diagnostic> = warnings(&text("user.slice"))
+        .into_iter()
+        .filter(|d| d.code == Code::GroupCoveredByUnit)
+        .collect();
+    crate::doc::testing::expect_code(&findings(&w), Code::GroupCoveredByUnit);
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert!(w.iter().all(|d| d.severity == CheckSeverity::Warning));
+    assert_eq!(
+        w[0].summary,
+        "browser-via-a can never apply: user.slice, selected by everyone-via-a, contains every user's applications and launches"
+    );
+    assert_eq!(w[0].object, Object::group("application:org.chromium.Chromium"));
+    assert!(
+        w[0].detail.starts_with("Narrow or remove \"everyone-via-a\": "),
+        "{}",
+        w[0].detail
+    );
+    assert!(
+        w[1].summary
+            .starts_with("direct can never apply in a user's session: user.slice, selected by"),
+        "{}",
+        w[1].summary
+    );
+    assert_eq!(w[1].object, Object::group("launcher:direct"));
+    let none = |text: &str| !codes(&warnings(text)).contains(&Code::GroupCoveredByUnit);
+    for unit in ["user-1000.slice", "user@1000.service", "work.slice", "a.service"] {
+        assert!(none(&text(unit)), "{unit}");
+    }
+    assert!(none(&format!(
+        "{MINIMAL}{}{}",
+        policy("everyone-via-a", "unit = \"user.slice\""),
+        policy("alice", "user = \"alice\"")
+    )));
 }
 
 /// AS-56: the same `unit` in two policies shares one group.

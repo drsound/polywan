@@ -95,7 +95,8 @@ fn messages(datagram: &[u8], own: u32) -> Vec<Message> {
             ])
         };
         let len = word(0) as usize;
-        if len < HEADER || off + len > datagram.len() {
+        // Not `off + len`: on 32 bits a length near 4 GiB would wrap.
+        if len < HEADER || len > datagram.len() - off {
             break;
         }
         let kind = u16::from_ne_bytes([datagram[off + 4], datagram[off + 5]]);

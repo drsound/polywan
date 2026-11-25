@@ -4,18 +4,23 @@
 //! (M2 inventory D6). A raw ICMPv6 socket receives a copy of every
 //! advertisement that reaches the host, with the receiving interface as the
 //! scope of its link-local source. Each (interface, router) that sent
-//! advertisements has one report per window however many arrive (beside
-//! the revocations sent at once, below),
-//! with the latest router lifetime and its receipt time, so that the daemon
+//! advertisements has one entry per window however many arrive, with the
+//! latest router lifetime and its receipt time, so that the daemon
 //! re-reads the tables of the interface's advertised default routes and
-//! follows a retained gateway's validity (FR-DISC-3, PK12-D6). A zero
-//! lifetime is reported at once, the window's report then carries its
-//! latest advertisement: a router that revokes and advertises again within
-//! one window is not left revoked until its next advertisement. Reception
-//! is evidence of the advertisement only: the kernel's own acceptance is
-//! what the routes show.
+//! follows a retained gateway's validity (FR-DISC-3, PK12-D6). A window's
+//! entries go as one report. A zero lifetime is reported at once, the
+//! first of each interface in a window (later ones wait for the window's
+//! report, at most 100 ms); the window's report then carries the latest
+//! advertisement: a router that revokes and advertises again within one
+//! window is not left revoked until its next advertisement. So a flood of
+//! advertisements, whatever their sources and lifetimes, costs the daemon
+//! at most two reports per interface per window (19h C1), and a State
+//! that falls behind gets the reports waiting merged into one while the
+//! listener keeps reading. Reception is
+//! evidence of the advertisement only: the kernel's own acceptance is what
+//! the routes show.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::io::IoSliceMut;
 use std::net::Ipv6Addr;
@@ -68,15 +73,19 @@ pub struct Advertisement {
     pub overflow: bool,
 }
 
-/// Starts the listener; it reports advertisements on `tx`.
+/// The reports the channel to the Observer holds: beyond them, the
+/// listener merges the reports waiting into one (`Outbox`) and keeps
+/// reading.
+pub const QUEUE: usize = 16;
+
 /// How long a listener that cannot open or that failed waits before it
 /// tries again (FR-DISC-5).
 const RETRY: Duration = Duration::from_secs(30);
 
-/// The listener: it opens its socket, listens, and when the socket cannot
+/// The listener, which reports advertisements on `tx`: it opens its socket, listens, and when the socket cannot
 /// be opened or fails, says so on `inbox` (`ra_observation_unavailable`,
 /// FR-DISC-5) and tries again every [`RETRY`]; it never ends.
-pub fn spawn(tx: mpsc::UnboundedSender<Advertisement>, inbox: mpsc::Sender<crate::inbox::Item>) -> JoinHandle<()> {
+pub fn spawn(tx: mpsc::Sender<Vec<Advertisement>>, inbox: mpsc::Sender<crate::inbox::Item>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut shown: Option<Option<String>> = None;
         loop {
@@ -129,14 +138,12 @@ fn receive(s: &Socket, buf: &mut [u8; HEADER_LEN]) -> io::Result<(usize, Option<
     Ok((m.bytes, m.address, hops))
 }
 
-async fn listen(fd: AsyncFd<Socket>, tx: mpsc::UnboundedSender<Advertisement>) {
+async fn listen(fd: AsyncFd<Socket>, tx: mpsc::Sender<Vec<Advertisement>>) {
     // Only the fixed part is read; the rest of the datagram is discarded.
     let mut buf = [0u8; HEADER_LEN];
-    let mut pending: BTreeMap<(u32, Ipv6Addr), Advertisement> = BTreeMap::new();
-    // Interfaces whose dropped advertisements had a zero lifetime: bounded
-    // by the host's interfaces (the receiving interface is the scope).
-    let mut overflowed: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut window = Window::default();
     let mut due: Option<Instant> = None;
+    let mut outbox = Outbox::default();
     loop {
         tokio::select! {
             ready = fd.readable() => {
@@ -146,21 +153,27 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::UnboundedSender<Advertisement>) {
                 let mut read = 0;
                 // One receipt time per batch: the batch is read at once.
                 let received_ms = crate::state::boottime_ms().unwrap_or(0);
+                let mut now = Vec::new();
                 while read < crate::probe::BATCH
                     && let Ok(Ok((len, from, hops))) = guard.try_io(|fd| receive(fd.get_ref(), &mut buf))
                 {
                     read += 1;
                     if let Some(a) = from.and_then(|from| advertisement(&buf[..len.min(HEADER_LEN)], &from, hops, received_ms)) {
                         // A revocation at once, unless the pair's latest
-                        // advertisement of the window already revoked: the
-                        // kernel deletes the route as it processes the
+                        // advertisement of the window already revoked or
+                        // its interface's first went already: the kernel
+                        // deletes the route as it processes the
                         // advertisement (Fable PK12A-F17). The same channel
                         // keeps the order of the window's later report.
-                        if coalesce(&mut pending, &mut overflowed, a) {
-                            let _ = tx.send(a);
+                        if window.add(a) {
+                            now.push(a);
                         }
                         due.get_or_insert_with(|| Instant::now() + WINDOW);
                     }
+                }
+                drop(guard);
+                if outbox.queue(&tx, now).is_err() {
+                    return;
                 }
                 if read == crate::probe::BATCH {
                     tokio::task::yield_now().await;
@@ -168,21 +181,104 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::UnboundedSender<Advertisement>) {
             }
             () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
                 due = None;
-                for a in std::mem::take(&mut pending).into_values() {
-                    let _ = tx.send(a);
-                }
-                for (ifindex, received_ms) in std::mem::take(&mut overflowed) {
-                    let _ = tx.send(Advertisement {
-                        ifindex,
-                        router: Ipv6Addr::UNSPECIFIED,
-                        lifetime_s: 0,
-                        received_ms,
-                        revoked: true,
-                        overflow: true,
-                    });
+                if outbox.queue(&tx, window.take()).is_err() {
+                    return;
                 }
             }
+            permit = tx.reserve(), if !outbox.is_empty() => {
+                let Ok(permit) = permit else {
+                    return;
+                };
+                permit.send(outbox.take());
+            }
         }
+    }
+}
+
+/// The reports the channel could not take yet, merged into one: the
+/// listener keeps reading while the State is behind (Codex 19h-R1), so
+/// that a revocation reaches the State rather than the socket's overflow.
+/// Each pair's latest advertisement, and an interface's overflow, as a
+/// window holds them; so bounded like a window, and an overflow merged
+/// with later advertisements of its interface still ends the gateways
+/// learnt there (the next advertisement learns its own again).
+#[derive(Default)]
+struct Outbox(Window);
+
+/// The State's side of the channel is gone.
+struct Closed;
+
+impl Outbox {
+    fn is_empty(&self) -> bool {
+        self.0.pending.is_empty() && self.0.overflowed.is_empty()
+    }
+
+    /// Sends `report`, or merges it into the reports waiting, after which
+    /// it goes: the channel keeps their order.
+    fn queue(&mut self, tx: &mpsc::Sender<Vec<Advertisement>>, report: Vec<Advertisement>) -> Result<(), Closed> {
+        if report.is_empty() {
+            return Ok(());
+        }
+        let report = if self.is_empty() {
+            match tx.try_send(report) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::error::TrySendError::Closed(_)) => return Err(Closed),
+                Err(mpsc::error::TrySendError::Full(report)) => report,
+            }
+        } else {
+            report
+        };
+        for a in report {
+            if a.overflow {
+                self.0.overflowed.insert(a.ifindex, a.received_ms);
+            } else {
+                coalesce(&mut self.0.pending, &mut self.0.overflowed, a);
+            }
+        }
+        Ok(())
+    }
+
+    fn take(&mut self) -> Vec<Advertisement> {
+        self.0.take()
+    }
+}
+
+/// One window's advertisements.
+#[derive(Default)]
+struct Window {
+    pending: BTreeMap<(u32, Ipv6Addr), Advertisement>,
+    /// Interfaces whose dropped advertisements had a zero lifetime: bounded
+    /// by the host's interfaces (the receiving interface is the scope).
+    overflowed: BTreeMap<u32, u64>,
+    /// Interfaces whose revocation went at once in this window.
+    immediate: BTreeSet<u32>,
+}
+
+impl Window {
+    /// Adds `a`; whether it is a revocation to report at once: the first
+    /// of its interface in the window.
+    fn add(&mut self, a: Advertisement) -> bool {
+        coalesce(&mut self.pending, &mut self.overflowed, a) && self.immediate.insert(a.ifindex)
+    }
+
+    /// The window's report: each pair's latest advertisement, then an
+    /// overflow for each interface that dropped a revocation.
+    fn take(&mut self) -> Vec<Advertisement> {
+        self.immediate.clear();
+        let mut report: Vec<Advertisement> = std::mem::take(&mut self.pending).into_values().collect();
+        report.extend(
+            std::mem::take(&mut self.overflowed)
+                .into_iter()
+                .map(|(ifindex, received_ms)| Advertisement {
+                    ifindex,
+                    router: Ipv6Addr::UNSPECIFIED,
+                    lifetime_s: 0,
+                    received_ms,
+                    revoked: true,
+                    overflow: true,
+                }),
+        );
+        report
     }
 }
 
@@ -355,6 +451,77 @@ mod tests {
             pending.get(&(8, ll())),
             Some(&other),
             "a flooded interface crowds out no other"
+        );
+    }
+
+    #[test]
+    fn a_window_reports_one_revocation_per_interface_at_once() {
+        let a = |ifindex, last, lifetime_s| Advertisement {
+            ifindex,
+            router: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, last),
+            lifetime_s,
+            received_ms: 1,
+            revoked: lifetime_s == 0,
+            overflow: false,
+        };
+        let mut w = Window::default();
+        assert!(w.add(a(7, 1, 0)), "the interface's first revocation at once");
+        assert!(!w.add(a(7, 2, 0)), "another router's waits for the window");
+        assert!(!w.add(a(7, 1, 1800)));
+        assert!(!w.add(a(7, 1, 0)), "nor a router revoking again");
+        assert!(w.add(a(8, 1, 0)), "another interface's first at once");
+        let report = w.take();
+        assert_eq!(
+            report
+                .iter()
+                .map(|r| (r.ifindex, r.router, r.revoked))
+                .collect::<Vec<_>>(),
+            vec![
+                (7, a(7, 1, 0).router, true),
+                (7, a(7, 2, 0).router, true),
+                (8, a(8, 1, 0).router, true)
+            ],
+            "the window's report carries every pair's latest"
+        );
+        assert!(w.take().is_empty());
+        assert!(w.add(a(7, 2, 0)), "a new window reports at once again");
+    }
+
+    #[test]
+    fn reports_the_channel_cannot_take_wait_merged_and_keep_their_revocations() {
+        let a = |last, lifetime_s| Advertisement {
+            ifindex: 7,
+            router: Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, last),
+            lifetime_s,
+            received_ms: 1,
+            revoked: lifetime_s == 0,
+            overflow: false,
+        };
+        let overflow = Advertisement {
+            router: Ipv6Addr::UNSPECIFIED,
+            overflow: true,
+            ..a(0, 0)
+        };
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut o = Outbox::default();
+        assert!(o.queue(&tx, vec![a(1, 1800)]).is_ok());
+        assert!(o.is_empty(), "sent while the channel has room");
+        assert!(o.queue(&tx, vec![a(2, 0)]).is_ok());
+        assert!(o.queue(&tx, vec![a(3, 1800), overflow]).is_ok());
+        assert!(o.queue(&tx, vec![a(3, 600)]).is_ok());
+        assert!(o.queue(&tx, Vec::new()).is_ok());
+        assert_eq!(rx.try_recv().ok(), Some(vec![a(1, 1800)]));
+        assert!(rx.try_recv().is_err(), "the rest waits in the listener");
+        assert_eq!(
+            o.take(),
+            vec![a(2, 0), a(3, 600), overflow],
+            "the revocation and the overflow kept, each pair's latest"
+        );
+        assert!(o.is_empty());
+        drop(rx);
+        assert!(
+            o.queue(&tx, vec![a(1, 0)]).is_err(),
+            "a closed channel ends the listener"
         );
     }
 }

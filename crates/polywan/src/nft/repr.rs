@@ -298,6 +298,12 @@ pub enum Match {
     /// Neighbour discovery, router solicitations and multicast listener
     /// reports (FR-KS-3, FR-POL-6).
     RouterIcmpv6,
+    /// The router's neighbour discovery and router solicitations alone.
+    Icmpv6Discovery,
+    /// The router's multicast listener reports alone.
+    Icmpv6Reports,
+    /// `ip6 hoplimit N`.
+    HopLimit(u8),
     Skuid(u32),
     CtLabel(Label),
     /// `ct zone 0`.
@@ -650,6 +656,11 @@ impl Match {
             Match::RouterIcmpv6 => "icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, \
                                    mld-listener-report, mld2-listener-report }"
                 .into(),
+            Match::Icmpv6Discovery => {
+                "icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit }".into()
+            }
+            Match::Icmpv6Reports => "icmpv6 type { mld-listener-report, mld2-listener-report }".into(),
+            Match::HopLimit(h) => format!("ip6 hoplimit {h}"),
             Match::Skuid(u) => format!("meta skuid {u}"),
             Match::CtLabel(l) => format!("ct label {}", l.bit()),
             Match::CtZone(z) => format!("ct zone {z}"),

@@ -27,8 +27,16 @@ Each retirement destroys the flowtable and creates it again, which takes longer 
 
 How the kill switch works is in [VPNs and the kill switch](vpns-and-kill-switch.md#the-kill-switch).
 
+- The kill switch does not hold programs that have `CAP_NET_RAW` or `CAP_NET_ADMIN` on the router itself, nor whoever may run one that lets its caller choose a mark or a packet: they can pass for the VPN's own traffic or send below the firewall ([security](security.md#what-the-kill-switch-cannot-hold-back)). Nothing is reported: PolyWAN cannot tell such traffic from what it imitates.
+- The DHCP exception is by port: a program on the router that may bind UDP port 68 or 546 (root, or a service with `CAP_NET_BIND_SERVICE`) can send from it to port 67 or 547 of any address outside the VPN.
 - A program on the router that binds its socket by name to an interface that is not a line (`SO_BINDTODEVICE`, `ping -I usb0`) still sends IPv4 through it, kill switch or not: the kernel treats a bound IPv4 lookup that finds no route as a destination on that interface's link. Bound IPv6 traffic is blocked.
 - In a family no line enables, a cached IPv6 route to one destination (a path MTU exception or a redirect) under the default route of an interface that is not a line gets past the kill switch's rules for that destination. PolyWAN deletes them when the kill switch is installed and at each full reconciliation; one created meanwhile by traffic allowed to use that route (a declared overlay's transport, another program's rule before priority 32500) lasts until the next deletion, and none is deleted while PolyWAN is stopped. One the kernel cannot delete (it hangs under a default route that is not the first of its kind, a kernel limitation) is not used by ordinary traffic unless those default routes are multipath, only by programs bound to that interface, until it expires.
+
+## Cached IPv6 routes
+
+With the kill switch off, anyone who can send the router an ICMPv6 Packet Too Big on a line (any internet host can) can make the kernel cache a route for one destination under that line's default route in `main`. That destination's traffic, the router's and your devices', then leaves through that line, whatever policies, balancing and a VPN say, and connections opened meanwhile stay there. Such a route lasts up to 10 minutes, renewed by each new message. PolyWAN does not delete it with the kill switch off: it cannot be told from a real path MTU, and deleting the real ones too would slow every IPv6 connection behind a smaller MTU. Nothing is reported, for the same reason.
+
+**Remedy:** turn the kill switch on (the cached route then lands in the line's own table, where it changes nothing but the packet size), or drop in your firewall the ICMPv6 Packet Too Big and redirect messages that belong to no connection (`ct state invalid`), which stops the plain form. It stays this way with the kill switch off because NetworkManager's VPNs depend on the rule that makes it possible: NetworkManager reaches a VPN server through a line only when the main table answers for it.
 
 ## Groups
 
@@ -1018,7 +1026,9 @@ Two groups would mark one control group, and one control group can be in one gro
 
 The start-up handshake of a registered service (the `ExecStartPre=` line that PolyWAN's generator adds to it) is missing, hidden by a drop-in of the same name, ignores failures (a `-` in front of the line) or has wrong arguments for the running configuration. The service's next starts are not attached to its group before its main process, so its first connections can leave outside the group, and a terminal policy does not hold. In a reload's answer the mismatch is a failed step.
 
-**Remedy:** Do what the message says, then restart the service: usually run `systemctl daemon-reload`; remove or rename the shadowing drop-in (`/etc/systemd/system/NAME.service.d/…`); remove the `-` in front of PolyWAN's `ExecStartPre=` line; or remove the drop-in that rewrites it. `systemctl cat NAME.service` shows the drop-ins ([services and slices](local-policies.md#services-and-slices)).
+A configuration file that cannot be parsed (a missing quote or bracket) makes the generator write no handshake at the next `systemctl daemon-reload` or boot: every registered service is then reported here.
+
+**Remedy:** Do what the message says, then restart the service: usually run `systemctl daemon-reload`, after repairing the configuration if `polywan check-config` refuses it; remove or rename the shadowing drop-in (`/etc/systemd/system/NAME.service.d/…`); remove the `-` in front of PolyWAN's `ExecStartPre=` line; or remove the drop-in that rewrites it. `systemctl cat NAME.service` shows the drop-ins ([services and slices](local-policies.md#services-and-slices)).
 
 #### `groups_check_incomplete`
 
@@ -1115,6 +1125,14 @@ A program of a launch (`polywan launch`) moved to a scope of its own, as Chromiu
 A launch's moved programs are not followed. With the reason `unrecorded`, PolyWAN could not write its record in `/run/polywan` (following works until PolyWAN restarts); with `record_missing`, it found the launch at its start without its record (attachments made with `polywan attach --pid` are listed the same way, although they are never followed); with `bound`, more launches await following than PolyWAN keeps (256 per user, 1024 in all). A program of the launch that moves to a scope of its own is not attached by itself.
 
 **Remedy:** Attach a moved program by hand with `polywan attach NAME --pid PID`, or launch it again. If the record could not be written, free space in `/run`.
+
+#### `group_covered_by_unit`
+
+*Severity:* info; warning in check-config when `user.slice` is selected beside an `application` or `launcher` policy. *Reported in:* the status, check-config. *Feature:* groups.
+
+An `application` or `launcher` policy does not apply to programs that run inside a slice or service that PolyWAN has attached for a `unit` policy: a policy on a slice or service applies to everything inside it and takes precedence over application and launcher policies there. While the slice or service is attached, PolyWAN does not attach the application's control groups inside it and refuses `polywan launch` and `polywan attach NAME --pid PID` there with the reason `covered_by_unit`; the attachments it had made there before are removed once the slice's or service's own attachment exists, never earlier (their existing connections keep their path until they close). Until that attachment exists (right after a start, before the system manager has answered; while the attachment fails and is retried; for a slice that holds PolyWAN itself, which is never attached) applications and launches inside it are attached as without the `unit` policy. `polywan status` lists the covered control groups under their group; a launched program's scope is listed until PolyWAN restarts. An attachment inside it that PolyWAN cannot remove stays, listed among the attached control groups and not as covered, and its removal is retried. In check-config it is a warning for `unit = "user.slice"`, which holds every user's session, so that an application or launcher policy beside it can never apply to a user's programs (root's own launches, which run outside `user.slice`, still follow their launcher policy). This is not a conflict: the status is not degraded, and nothing is retried.
+
+**Remedy:** None needed if the slice's or service's policy is meant for everything inside it. Otherwise narrow or remove the `unit` policy: to send the users' other traffic the same way, use `user` policies placed after the application's or launcher's, which leave those programs to their own policy. When nothing covers them any more, PolyWAN attaches the applications by itself; a launched program is launched again, or attached with `polywan attach NAME --pid PID`.
 
 #### `unmatched_scope`
 

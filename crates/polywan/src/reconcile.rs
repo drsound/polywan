@@ -749,7 +749,13 @@ pub(crate) fn has_role(layout: Layout, o: &ObservedRule) -> bool {
         K::SourceLookup(id) => sel.source.is_some_and(|a| layout.source_rules(f, id, a).iter().any(is)),
         K::SourceGuard => sel.source.is_some_and(|a| is(&layout.source_guard(f, a))),
         K::SelectionLookup(s) => is(&layout.selection_rule(f, s)),
-        K::InterfaceLookup => sel.oif.as_ref().is_some_and(|n| is(&layout.interface_rule(f, n))),
+        K::InterfaceLookup => sel.oif.as_ref().is_some_and(|n| {
+            let path = match action {
+                Action::Lookup(t) => layout.path_of_table(*t),
+                _ => None,
+            };
+            is(&layout.interface_rule(f, n, path))
+        }),
         K::TransitionGuard => is(&layout.transition_guard(f)),
         K::TailTransport => sel.fwmark.is_some_and(|t| is(&Layout::tail_transport(f, t))),
         K::TailAnchor | K::TailBypass | K::TailGuard => Layout::tail_rules(f).iter().any(is),

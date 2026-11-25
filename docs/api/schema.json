@@ -511,6 +511,7 @@
         "scope_watch_limit",
         "launch_not_followed",
         "launch_not_followable",
+        "group_covered_by_unit",
         "unmatched_scope",
         "email_failing",
         "hook_user_invalid",
@@ -550,6 +551,45 @@
           "type": "object"
         }
       ]
+    },
+    "CoveredCgroup": {
+      "description": "A control group of an `application` or launcher group that a `unit`\ngroup covers (FR-GRP-1).",
+      "properties": {
+        "by": {
+          "description": "The key of the `unit` group that covers it.",
+          "type": "string"
+        },
+        "cgroup": {
+          "$ref": "#/$defs/Bounded1024"
+        }
+      },
+      "required": [
+        "cgroup",
+        "by"
+      ],
+      "type": "object"
+    },
+    "CoveredCgroupList64": {
+      "description": "A list whose length depends on the running system (FR-API-6): at most\n`N` entries, in the order given (the producer puts degraded findings\nfirst), and the number of entries left out.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/CoveredCgroup"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "omitted": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entries",
+        "omitted"
+      ],
+      "type": "object"
     },
     "DaemonSection": {
       "description": "FR-API-6's `daemon`.",
@@ -849,6 +889,7 @@
         "not_registered",
         "peer_mismatch",
         "invalid_scope",
+        "covered_by_unit",
         "system_service",
         "not_permitted",
         "no_user_manager",
@@ -2260,6 +2301,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "group_covered_by_unit": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "groups_check_incomplete": {
               "format": "uint64",
               "minimum": 0,
@@ -3032,6 +3078,10 @@
         "attached": {
           "$ref": "#/$defs/AttachedCgroupList256"
         },
+        "covered": {
+          "$ref": "#/$defs/CoveredCgroupList64",
+          "description": "For an `application` or launcher group, the control groups that a\n`unit` group covers (FR-GRP-1): not attached, the unit's policy\napplying there."
+        },
         "failed": {
           "$ref": "#/$defs/Bounded1024List64"
         },
@@ -3060,7 +3110,8 @@
         "number",
         "attached",
         "pending",
-        "failed"
+        "failed",
+        "covered"
       ],
       "type": "object"
     },
@@ -3393,6 +3444,11 @@
               "type": "integer"
             },
             "group_conflict": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "group_covered_by_unit": {
               "format": "uint64",
               "minimum": 0,
               "type": "integer"

@@ -1,12 +1,15 @@
-//! FR-KS-6: the IPv6 route exceptions the kernel caches (path MTU,
-//! redirects) under the main table's default-like routes of interfaces
-//! that are neither uplinks nor overlays. `fib6_rule_suppress` compares the
+//! FR-KS-6 and FR-ROUTE-4: the IPv6 route exceptions the kernel caches
+//! (path MTU, redirects) under the main table's default-like routes of
+//! interfaces that are neither uplinks nor overlays, and of the uplinks. `fib6_rule_suppress` compares the
 //! returned route's own prefix, and an exception is a `/128`, so it passes
 //! the unmanaged-family tail's `suppress_prefixlength 7` (and the main
 //! bypass) for its destination (measured on 6.1 and 7.1). While the kill
 //! switch is on they are deleted when its artifacts are installed and at
-//! each full reconciliation, whether or not IPv6 is managed; IPv4 needs
-//! nothing, its suppression using the matched route's prefix.
+//! each full reconciliation, the first whether or not IPv6 is managed, the
+//! uplinks' while it is (once its rules are installed); IPv4 needs
+//! nothing, its suppression using the matched route's prefix. With the
+//! kill switch off nothing is deleted: legitimate path MTUs would be lost
+//! with forged ones (owner, 2026-11-25).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv6Addr};
@@ -24,29 +27,39 @@ use crate::netlink::msg::{ObservedRoute, TABLE_MAIN, address_family, route_dump}
 use crate::netlink::{Client, ENOENT, ESRCH, Message, Mutation};
 use crate::system::System;
 
-/// The interfaces whose exceptions may be deleted: neither an uplink, an
-/// overlay nor `lo` (downlinks included), with a default-like IPv6 route
-/// in the main table. Which of their exceptions hang under a specific
-/// route instead is read from the kernel at the sweep (the State's view
-/// keeps only some of the main table's routes).
+/// The interfaces whose exceptions may be deleted, each with a default-like
+/// IPv6 route in the main table, while the kill switch is on: those that
+/// are neither an uplink, an overlay nor `lo` (downlinks included,
+/// FR-KS-6), and with IPv6 managed the uplinks' (FR-ROUTE-4, 19h B M-1: a
+/// Packet Too Big any internet host sends caches one, and the main bypass
+/// then routes its destination through that uplink; under the kill switch
+/// legitimate ones land in the path tables, so nothing of value is lost).
+/// Which of their exceptions hang under a specific route instead is read
+/// from the kernel at the sweep (the State's view keeps only some of the
+/// main table's routes).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scope {
     pub interfaces: BTreeSet<u32>,
 }
 
 impl Scope {
-    /// The scope over the view (the caller checks the kill switch).
+    /// The scope over the view.
     pub fn of(cfg: &Resolved, identification: &Identification, system: &System) -> Scope {
+        let kill_switch = cfg.routing.overlay_kill_switch;
+        let managed = cfg.manages(Family::V6);
         let interfaces = system
             .routes_in(Family::V6, TABLE_MAIN)
             .filter(|r| r.short())
             .flat_map(|r| &r.nexthops)
             .map(|h| h.ifindex)
             .filter(|i| {
-                system
-                    .links
-                    .get(i)
-                    .is_some_and(|l| crate::vpn::undeclared(cfg, identification, &l.name))
+                system.links.get(i).is_some_and(|l| {
+                    if identification.uplink_named(&l.name).is_some() {
+                        kill_switch && managed
+                    } else {
+                        kill_switch && crate::vpn::undeclared(cfg, identification, &l.name)
+                    }
+                })
             })
             .collect();
         Scope { interfaces }
@@ -275,6 +288,86 @@ mod tests {
             !selects(&covered, &exception("2001:db8:99::1", 2)),
             "an uplink's exception"
         );
+    }
+
+    #[test]
+    fn fr_route_4_the_uplinks_exceptions_are_swept_under_the_kill_switch_while_ipv6_is_managed() {
+        use crate::netlink::msg::{ObservedHop, ObservedLink};
+        let cfg = |ipv6: bool, kill_switch: bool| {
+            crate::config::resolved(&format!(
+                "[routing]\noverlay_kill_switch = {kill_switch}\n[[downlink]]\ninterface = \"lan\"\n\
+                 [[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n{}\n\
+                 [[overlay]]\ninterface = \"wg0\"\n",
+                if ipv6 { "[uplink.ipv6]\nnat = \"none\"" } else { "" }
+            ))
+        };
+        let mut s = System::default();
+        let scope = crate::system::Scope::default();
+        for (index, name) in [(2, "wana"), (4, "lan"), (8, "ppp0"), (9, "wg0")] {
+            s.links.insert(
+                index,
+                ObservedLink {
+                    index,
+                    name: name.into(),
+                    up: true,
+                    lower_up: true,
+                    point_to_point: false,
+                    kind: None,
+                    ppp: false,
+                    mtu: Some(1500),
+                    stack: Default::default(),
+                    permanent_address: None,
+                },
+            );
+        }
+        for ifindex in [2, 8, 9] {
+            s.insert_route(
+                &scope,
+                ObservedRoute {
+                    family: Family::V6,
+                    table: TABLE_MAIN,
+                    protocol: 3,
+                    metric: 1024,
+                    destination: None,
+                    kind: netlink_packet_route::route::RouteType::Unicast,
+                    source: None,
+                    source_prefix: None,
+                    tos: 0,
+                    nexthops: vec![ObservedHop {
+                        ifindex,
+                        gateway: Some("fe80::1".parse().unwrap()),
+                        weight: 1,
+                        onlink: false,
+                        dead: false,
+                        linkdown: false,
+                    }],
+                    nexthop_id: None,
+                    encap: false,
+                    preference: 0,
+                    expires_at: None,
+                },
+            );
+        }
+        let of = |c: &Resolved| {
+            let id = crate::identify::identify(c, &s.links, &BTreeMap::new());
+            Scope::of(c, &id, &s).interfaces.into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(
+            of(&cfg(true, false)),
+            Vec::<u32>::new(),
+            "nothing with the kill switch off"
+        );
+        assert_eq!(
+            of(&cfg(true, true)),
+            vec![2, 8],
+            "the uplink's and the undeclared interface's"
+        );
+        assert_eq!(
+            of(&cfg(false, true)),
+            vec![8],
+            "IPv6 not managed: the uplink's are left"
+        );
+        assert_eq!(of(&cfg(false, false)), Vec::<u32>::new());
     }
 
     #[test]

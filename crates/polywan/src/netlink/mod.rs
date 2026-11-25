@@ -173,8 +173,13 @@ pub struct Client {
 impl Client {
     /// Opens a socket with extended acknowledgements, capped acks and strict
     /// dump checking, and spawns its connection task on the current runtime.
+    /// The end of each reply is forwarded (a dump's `NLMSG_DONE`, a
+    /// mutation's acknowledgement), so that a reply cut short is never
+    /// taken for a complete one and a dump's status is read (19h B L-4).
     pub fn new() -> io::Result<Client> {
         let (mut conn, handle, unsolicited) = netlink_proto::new_connection(NETLINK_ROUTE)?;
+        conn.set_forward_done(true);
+        conn.set_forward_ack(true);
         let socket = conn.socket_mut().socket_mut();
         let port = socket.bind_auto()?.port_number();
         socket.set_ext_ack(true)?;
@@ -203,13 +208,26 @@ impl Client {
             .map_err(KernelError::transport)?;
         let mut out = Vec::new();
         let mut error = None;
+        // The reply's end: an acknowledgement, an error or a dump's end.
+        let mut ended = false;
         while let Some(m) = stream.next().await {
             match &m.payload {
                 NetlinkPayload::Error(e) => {
+                    ended = true;
                     if let Some(code) = e.code {
                         error.get_or_insert(KernelError {
                             errno: code.get().wrapping_neg(),
                             extack: parse_extack(&e.header),
+                        });
+                    }
+                }
+                NetlinkPayload::Done(d) => {
+                    ended = true;
+                    // A dump that failed part way reports it here.
+                    if d.code < 0 {
+                        error.get_or_insert(KernelError {
+                            errno: d.code.wrapping_neg(),
+                            extack: extack_at(&d.extended_ack, 0),
                         });
                     }
                 }
@@ -218,6 +236,9 @@ impl Client {
                 }
                 _ => out.push(m),
             }
+        }
+        if !ended {
+            error.get_or_insert(KernelError::transport("the reply ended before the kernel's end of it"));
         }
         match error {
             Some(e) => Err(e),

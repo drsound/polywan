@@ -24,6 +24,7 @@ Every release on the [releases page](https://github.com/drsound/polywan/releases
 | `polywan-bin-2.1.0.aur.tar.gz` | the files of the AUR package `polywan-bin`, as published in the Arch User Repository |
 | `polywan-x86_64-unknown-linux-musl`, `polywan-aarch64-unknown-linux-musl`, `polywan-armv7-unknown-linux-musleabihf` | static binaries, for any distribution; the packages contain these same files |
 | `polywan-x86_64-unknown-linux-musl.debug` and the same for each binary | its debugging symbols, for reading a core dump (see [debugging a crash or a hang](#debugging-a-crash-or-a-hang)) |
+| `polywan.service`, `polywan.sysusers.conf` | the systemd unit and the `sysusers.d` file that creates the `polywan` group, for an installation from the static binary; the packages contain these same files |
 | `SHA256SUMS` | the checksums of every file |
 | `THIRD-PARTY-LICENSES`, `rust-std-copyright.html` | the licenses of the code linked into the binaries |
 | `PROVENANCE.txt` | the source commit and the toolchain of the build |
@@ -110,17 +111,15 @@ It depends on `nftables` and `systemd`, and lists `msmtp` as optional. The `poly
 
 ## From the static binary
 
-For other distributions, or to install by hand. The binary is the same file the packages install; the man page and the shell completions come only with the packages. As root, in the directory of the downloaded binary (here x86_64):
+For other distributions, or to install by hand. The binary is the same file the packages install; the man page and the shell completions come only with the packages. Download the binary, `polywan.service`, `polywan.sysusers.conf` and `SHA256SUMS` of the same release and [verify them](#verifying-a-download). As root, in their directory (here x86_64):
 
 ```sh
 install -m 0755 polywan-x86_64-unknown-linux-musl /usr/bin/polywan
 # The generator: a link to the binary, under the name systemd runs it by.
 ln -sf ../../../bin/polywan /usr/lib/systemd/system-generators/polywan-generator
-# The unit and the polywan group, from the source of the same release.
-curl -fsSL -o /usr/lib/systemd/system/polywan.service \
-  https://raw.githubusercontent.com/drsound/polywan/v2.1.0/packaging/polywan.service
-curl -fsSL -o /usr/lib/sysusers.d/polywan.conf \
-  https://raw.githubusercontent.com/drsound/polywan/v2.1.0/packaging/sysusers.d/polywan.conf
+# The unit and the polywan group.
+install -m 0644 polywan.service /usr/lib/systemd/system/polywan.service
+install -m 0644 polywan.sysusers.conf /usr/lib/sysusers.d/polywan.conf
 systemd-sysusers polywan.conf
 systemctl daemon-reload
 ```
@@ -133,15 +132,13 @@ polywan generate-config > /etc/polywan/config.toml
 chmod 0600 /etc/polywan/config.toml
 ```
 
-**Upgrade** by installing the new release's binary under a temporary name and moving it into place, which replaces the file without writing into the running program, then its unit and sysusers file, and restarting:
+**Upgrade** with the new release's verified files, installing the binary under a temporary name and moving it into place, which replaces the file without writing into the running program, then its unit and sysusers file, and restarting:
 
 ```sh
 install -m 0755 polywan-x86_64-unknown-linux-musl /usr/bin/polywan.new
 mv /usr/bin/polywan.new /usr/bin/polywan
-curl -fsSL -o /usr/lib/systemd/system/polywan.service \
-  https://raw.githubusercontent.com/drsound/polywan/v2.1.1/packaging/polywan.service
-curl -fsSL -o /usr/lib/sysusers.d/polywan.conf \
-  https://raw.githubusercontent.com/drsound/polywan/v2.1.1/packaging/sysusers.d/polywan.conf
+install -m 0644 polywan.service /usr/lib/systemd/system/polywan.service
+install -m 0644 polywan.sysusers.conf /usr/lib/sysusers.d/polywan.conf
 ln -sf ../../../bin/polywan /usr/lib/systemd/system-generators/polywan-generator
 systemd-sysusers polywan.conf
 # Reloading systemd runs the generator again, with the new binary.
@@ -165,7 +162,7 @@ rm /usr/bin/polywan
 
 ## From crates.io
 
-With a Rust toolchain (1.89 or later), `cargo install polywan` builds the latest release for the machine it runs on. That binary uses the system's C library rather than musl, so account lookups also go through the system's name services. Install it as `/usr/bin/polywan` (`install -m 0755 ~/.cargo/bin/polywan /usr/bin/polywan`) and continue as for the static binary above, from the generator link on. The release's debug files do not match a binary you built.
+With a Rust toolchain (1.89 or later), `cargo install --locked polywan` builds the latest release for the machine it runs on. `--locked` keeps the dependency versions the release was tested and audited with; without it, Cargo picks the newest compatible versions at install time, which the release never saw. That binary uses the system's C library rather than musl, so account lookups also go through the system's name services. Install it as `/usr/bin/polywan` (`install -m 0755 ~/.cargo/bin/polywan /usr/bin/polywan`), download `polywan.service`, `polywan.sysusers.conf` and `SHA256SUMS` of the same release and [verify them](#verifying-a-download), and continue as for the static binary above, from the generator link on. The release's debug files do not match a binary you built.
 
 ## Configuring and starting
 

@@ -286,6 +286,14 @@ pub fn matches<'a>(
         .map(|(block, found)| {
             let m = match found.as_slice() {
                 [] => Match::Absent,
+                // A name the configuration would refuse is never written
+                // into the ruleset (a quote or `*` would change what
+                // nftables reads, 19h B L-3): the device is not used
+                // until it is renamed. Only `permanent_mac` can match one.
+                [l] if crate::config::check_interface_name(&l.name).is_err() => {
+                    warn_unusable_name(l);
+                    Match::Absent
+                }
                 [l] if claims[&l.index].len() == 1 => Match::Device(Device::of(l)),
                 _ => Match::Conflict,
             };
@@ -294,6 +302,23 @@ pub fn matches<'a>(
         .collect();
     conflicts.sort();
     (matched, conflicts)
+}
+
+/// Warns once per device and name that a device matched by its permanent
+/// address has a name PolyWAN cannot use.
+fn warn_unusable_name(l: &ObservedLink) {
+    static WARNED: std::sync::Mutex<BTreeSet<(u32, String)>> = std::sync::Mutex::new(BTreeSet::new());
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    // Bounded: devices created and renamed without end warn again.
+    if warned.len() >= 64 {
+        warned.clear();
+    }
+    if warned.insert((l.index, l.name.clone())) {
+        tracing::warn!(
+            "Rename network device {:?}: its permanent address matches a configured interface, but PolyWAN uses only names of 1 to 15 characters among A-Z a-z 0-9 _ - . : +, so the device is treated as absent",
+            l.name
+        );
+    }
 }
 
 /// The configured identities of the uplinks and downlinks, as blocks.

@@ -586,19 +586,43 @@ impl<'a> Gen<'a> {
     }
 
     /// The returns for traffic the router needs, before the local policies
-    /// (FR-POL-6) and among the kill switch's exceptions (FR-KS-3).
-    fn plumbing(&self, l: &mut Vec<Line>, non_unicast: bool) {
+    /// (FR-POL-6) and among the kill switch's exceptions (FR-KS-3), in the
+    /// output hook (`Stage::Output`, also the local policies' chain). Its
+    /// neighbour discovery and DHCP are the router's own only (19h B L-1):
+    /// the output hook sees nothing else; in postrouting, DHCP sent by a
+    /// socket has no input interface, while the kernel's own neighbour
+    /// discovery and listener reports carry their output device as input
+    /// interface, so these are told by the hop limit RFC 4861 and MLD
+    /// require (255, 1), which forwarding has decremented (measured on 6.1
+    /// and 7.1); the forward stage has none of them.
+    fn plumbing(&self, l: &mut Vec<Line>, non_unicast: bool, stage: Stage) {
         if non_unicast {
             l.push(Line::Rule(
                 Rule::new(vec![Match::FibDaddr(vec![AddrType::Broadcast, AddrType::Multicast])]).returns(),
             ));
             l.push(Line::Rule(Rule::new(vec![Match::Daddr(v6_multicast())]).returns()));
         }
-        l.push(Line::Rule(Rule::new(vec![Match::RouterIcmpv6]).returns()));
-        for (s, d) in [(68, 67), (546, 547)] {
-            l.push(Line::Rule(
-                Rule::new(vec![Match::UdpSport(s), Match::UdpDport(d)]).returns(),
-            ));
+        match stage {
+            Stage::Output => l.push(Line::Rule(Rule::new(vec![Match::RouterIcmpv6]).returns())),
+            Stage::Post => {
+                l.push(Line::Rule(
+                    Rule::new(vec![Match::HopLimit(255), Match::Icmpv6Discovery]).returns(),
+                ));
+                l.push(Line::Rule(
+                    Rule::new(vec![Match::HopLimit(1), Match::Icmpv6Reports]).returns(),
+                ));
+            }
+            Stage::Forward => {}
+        }
+        if stage != Stage::Forward {
+            for (s, d) in [(68, 67), (546, 547)] {
+                let mut m = Vec::new();
+                if stage == Stage::Post {
+                    m.push(Match::IifZero);
+                }
+                m.extend([Match::UdpSport(s), Match::UdpDport(d)]);
+                l.push(Line::Rule(Rule::new(m).returns()));
+            }
         }
         l.push(Line::Rule(
             Rule::new(vec![
@@ -624,7 +648,7 @@ impl<'a> Gen<'a> {
         l.push(Line::Note(
             "Traffic the router needs, whatever its policies (FR-POL-6).",
         ));
-        self.plumbing(&mut l, true);
+        self.plumbing(&mut l, true, Stage::Output);
         if !self.cfg.local_policies.is_empty() {
             l.push(Line::Note(
                 "Local policies in declaration order: the first match ends their evaluation.",
@@ -890,7 +914,7 @@ impl<'a> Gen<'a> {
                 )),
             ));
         }
-        self.plumbing(&mut l, false);
+        self.plumbing(&mut l, false, stage);
         if self.bootstrap && stage != Stage::Forward {
             l.push(Line::Note(
                 "The router's DNS while a bootstrap window is open (FR-KS-10).",

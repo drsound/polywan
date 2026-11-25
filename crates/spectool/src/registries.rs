@@ -143,6 +143,15 @@ const SEVERITY_CELLS: &[(&str, &str, Words, Words, Words)] = &[
         &[],
         &[],
     ),
+    // FR-GRP-1: the names alone establish it, so `check-config` and a
+    // reload's validation raise it without the system manager.
+    (
+        "group_covered_by_unit",
+        "info; warning in check-config when `user.slice` is selected beside an `application` or `launcher` policy",
+        &["info"],
+        &["warning"],
+        &["warning"],
+    ),
 ];
 
 /// Object cells of FR-API-8 that name no kind of FR-API-7: (code, cell,
@@ -406,6 +415,7 @@ const ANSWERS: &[(&str, &[&str])] = &[
             "not_registered",
             "peer_mismatch",
             "invalid_scope",
+            "covered_by_unit",
             "system_service",
             "not_permitted",
             "no_user_manager",

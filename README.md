@@ -80,7 +80,7 @@ The code is built and tested against a specification: [SPEC.md](SPEC.md).
 
 ## Building
 
-With a Rust toolchain (1.89 or later), `cargo install polywan` builds and installs the latest release from crates.io.
+With a Rust toolchain (1.89 or later), `cargo install --locked polywan` builds and installs the latest release from crates.io, with the dependency versions the release was tested with.
 
 From the source:
 

@@ -647,13 +647,27 @@ impl Layout {
         ]
     }
 
-    /// The rule of lookups constrained to an uplink's interface (B + 466).
-    pub fn interface_rule(self, family: Family, interface: &str) -> Rule {
+    /// The rule of lookups constrained to an uplink's interface (B + 466):
+    /// the main table's answer, or with `path` the uplink's path table,
+    /// which IPv6 under the kill switch uses (FR-ROUTE-4): a Packet Too
+    /// Big's exception, cached under the route that answers the kernel's
+    /// lookup bound to the receiving interface, then lands where no
+    /// suppressing lookup reads it (19h B M-1).
+    pub fn interface_rule(self, family: Family, interface: &str, path: Option<UplinkId>) -> Rule {
         let selector = Selector {
             oif: Some(interface.to_owned()),
             ..Selector::default()
         };
-        self.rule(family, 466, selector, Action::Lookup(254))
+        let table = path.map_or(254, |id| self.path_table(id));
+        self.rule(family, 466, selector, Action::Lookup(table))
+    }
+
+    /// The uplink whose path table `table` is.
+    pub fn path_of_table(self, table: u32) -> Option<UplinkId> {
+        if !self.is_path_table(table) {
+            return None;
+        }
+        UplinkId::new(u8::try_from(table - self.table_base).ok()?)
     }
 
     /// The rule of a selection (B + 400 + s), both classes.
@@ -927,7 +941,11 @@ pub fn plan(config: &Resolved, input: &Input) -> Desired {
         rules.extend(layout.static_rules(family));
         for u in &config.uplinks {
             if let Some(name) = input.interfaces.get(&u.id) {
-                rules.insert(layout.interface_rule(family, name));
+                // IPv6 under the kill switch: the path table (FR-ROUTE-4);
+                // otherwise the main table, which network managers' VPNs
+                // depend on (§4.1.1).
+                let path = (family == Family::V6 && config.routing.overlay_kill_switch).then_some(u.id);
+                rules.insert(layout.interface_rule(family, name, path));
             }
             if u.path(family).is_none() {
                 continue;

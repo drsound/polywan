@@ -483,9 +483,6 @@ table inet polywan {
 		meta mark & 0x00ff0000 @transport_00ff0000 return
 		oifname "wana" ct label 65 return comment "uplink a (id 1): connections authorised for it (FR-KS-4)"
 		oifname "wanb" ct label 66 return comment "uplink b (id 2): connections authorised for it (FR-KS-4)"
-		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } return
-		udp sport 68 udp dport 67 return
-		udp sport 546 udp dport 547 return
 		ct state related meta l4proto { icmp, ipv6-icmp } return
 		# The local network, never DNS (FR-KS-12).
 		oifname "wana" ip daddr @local_1_v4 meta l4proto { tcp, udp } th dport != { 53, 853 } return comment "uplink a (id 1), ipv4: local network"
@@ -566,9 +563,10 @@ table inet polywan {
 		meta mark & 0x00ff0000 @transport_00ff0000 return
 		oifname "wana" ct label 65 return comment "uplink a (id 1): connections authorised for it (FR-KS-4)"
 		oifname "wanb" ct label 66 return comment "uplink b (id 2): connections authorised for it (FR-KS-4)"
-		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } return
-		udp sport 68 udp dport 67 return
-		udp sport 546 udp dport 547 return
+		ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } return
+		ip6 hoplimit 1 icmpv6 type { mld-listener-report, mld2-listener-report } return
+		meta iif 0 udp sport 68 udp dport 67 return
+		meta iif 0 udp sport 546 udp dport 547 return
 		ct state related meta l4proto { icmp, ipv6-icmp } return
 		# The local network, never DNS (FR-KS-12).
 		oifname "wana" ip daddr @local_1_v4 meta l4proto { tcp, udp } th dport != { 53, 853 } counter name ks_local_1_ipv4 return comment "uplink a (id 1), ipv4: local network"

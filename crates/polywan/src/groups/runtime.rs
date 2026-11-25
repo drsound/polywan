@@ -26,6 +26,19 @@
 //!   stays, `group_conflict`), and attaches through the opened directory:
 //!   attach, pin, record. A failure is reported once per control group and
 //!   cause and retried with exponential backoff from 1 s to 60 s (FR-REC-5).
+//! - **Precedence of `unit` groups** (FR-GRP-1). A usable `unit` group
+//!   wins over the attachments of `application` and launcher groups on the
+//!   control group its own attachment is on, or below it: while that
+//!   attachment exists none is made there (a launch is refused with
+//!   `covered_by_unit`, an application is shown as covered), and those
+//!   that exist are removed once the unit's pin exists, never before, so
+//!   that new sockets are marked throughout (the ancestor's program runs
+//!   last). Only the unit's own attachment covers: before it exists (the
+//!   system manager not answering, the attachment failing or waiting for
+//!   its retry, a pin not judged yet) applications are attached, launches
+//!   accepted and their pins adopted as without the unit, and a control
+//!   group that holds PolyWAN is never attached, so it covers nothing. Two
+//!   `unit` groups, and two dynamic ones, conflict as above.
 //! - **Availability.** Nothing is attached, inspected or loaded unless the
 //!   test's result is `available`; a missing feature removes the group pins
 //!   by unlinking only (no `bpf()` call, F1); a transient result keeps them
@@ -243,6 +256,7 @@ impl Setup {
                     attached: Vec::new(),
                     pending: g.unit().map(str::to_owned).into_iter().collect(),
                     failed: Vec::new(),
+                    covered: Vec::new(),
                 })
                 .collect(),
             ..Snapshot::default()
@@ -455,6 +469,28 @@ pub struct Conflict {
     pub with_cgroup: String,
 }
 
+/// A control group of an `application` or launcher group that a `unit`
+/// group covers (FR-GRP-1, the precedence of `unit` groups): not attached,
+/// or its attachment removed, the unit's policy applying there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoveredView {
+    pub cgroup: String,
+    /// The `unit` group that covers it.
+    pub by: GroupKey,
+}
+
+/// A launch, `--pid` or followed scope left to the `unit` group that
+/// covers it (its attachment removed, or its pin not adopted): shown under
+/// its group while the scope lives and the cover lasts. It is not attached
+/// again (FR-GRP-1: no attachment is made on a launch's behalf).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CoveredLaunch {
+    group: Number,
+    /// The scope's control group ID when it was attached.
+    cgroup_id: u64,
+    by: GroupKey,
+}
+
 /// A control group attached for a group, as published.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachedView {
@@ -476,6 +512,9 @@ pub struct GroupView {
     /// Control groups resolved but not attached yet, or units not resolved.
     pub pending: Vec<String>,
     pub failed: Vec<String>,
+    /// An `application` or launcher group's control groups that a `unit`
+    /// group covers (FR-GRP-1).
+    pub covered: Vec<CoveredView>,
 }
 
 /// A registered service's attachment (FR-API-6).
@@ -1080,6 +1119,13 @@ struct Task<K: Kernel> {
     record_written: Option<Record>,
     record_error: Option<String>,
     conflicts: Vec<Conflict>,
+    /// The launch, `--pid` and followed scopes left to a `unit` group that
+    /// covers them (FR-GRP-1), by path; a covered application is its want.
+    covered: BTreeMap<String, CoveredLaunch>,
+    /// The dynamic attachments whose removal for a `unit` group's cover
+    /// failed and is retried (FR-GRP-1): removed only while a unit's
+    /// attachment still covers them; when the cover has ended they stay.
+    yielding: BTreeSet<(Number, u64)>,
     /// PolyWAN's own control group, once read (decision 40 (c)).
     own: Option<String>,
     holds_own: Vec<HoldsOwn>,
@@ -1166,6 +1212,8 @@ impl<K: Kernel> Task<K> {
             record_written: None,
             record_error: None,
             conflicts: Vec::new(),
+            covered: BTreeMap::new(),
+            yielding: BTreeSet::new(),
             own: None,
             holds_own: Vec::new(),
             failures: BTreeMap::new(),
@@ -1461,6 +1509,153 @@ impl<K: Kernel> Task<K> {
         units.units.get(g.unit()?)?.as_ref().ok()
     }
 
+    /// What the usable `unit` groups cover now (FR-GRP-1's precedence):
+    /// the control groups their own attachments are on, each with its
+    /// group. Only an attachment this task holds counts, a link attached
+    /// and verified by a pass: never a unit's resolved or expected control
+    /// group, a pin still waiting to be judged, or an attachment that
+    /// failed, since until the unit's own program runs there it must take
+    /// nothing away. Never a control group that holds PolyWAN, nor any
+    /// while PolyWAN's own cannot be read (decision 40 (c): never
+    /// attached).
+    pub(super) fn unit_covers(&self) -> Vec<(GroupKey, String)> {
+        self.attachments
+            .values()
+            .filter(|a| !a.dynamic() && self.group(a.group).is_some_and(|g| self.setup.usable(g)))
+            .filter(|a| !holds_own(self.own.as_deref(), &a.cgroup))
+            .map(|a| (a.key.clone(), a.cgroup.clone()))
+            .collect()
+    }
+
+    /// The usable `unit` group whose attachment covers the control group
+    /// at `path` (on it, or on one above it), with the attachment's control
+    /// group ([`Self::unit_covers`]). Only this removes an `application` or
+    /// launcher group's attachment or pin, refuses a launch with
+    /// `covered_by_unit`, or shows a control group as covered.
+    pub(super) fn covering(&self, path: &str) -> Option<(GroupKey, String)> {
+        self.unit_covers()
+            .into_iter()
+            .find(|(_, p)| cgroup::at_or_below(path, p))
+    }
+
+    /// Whether the attachment `a` yields to a `unit` group's attachment on
+    /// the control group at `unit` (FR-GRP-1's precedence): an
+    /// `application` or launcher group's, on that control group or below
+    /// it. It is no obstacle to the unit's attachment, and is removed once
+    /// that one exists. Any other nesting attachment is a conflict (another
+    /// `unit` group's, or a dynamic one around the unit's control group,
+    /// whose program would run last there).
+    fn yields(a: &Attachment, unit: &str) -> bool {
+        a.dynamic() && cgroup::at_or_below(&a.cgroup, unit)
+    }
+
+    /// The covered scopes whose cover ended (the `unit` group removed,
+    /// unusable, detached or attached elsewhere) or whose group did are
+    /// forgotten; they are not attached again (FR-GRP-1).
+    pub(super) fn prune_covered(&mut self) {
+        if self.covered.is_empty() {
+            return;
+        }
+        let covers = self.unit_covers();
+        let mut covered = std::mem::take(&mut self.covered);
+        covered.retain(|path, c| {
+            let by = covers.iter().find(|(_, p)| cgroup::at_or_below(path, p));
+            let group = self.group(c.group).is_some_and(|g| g.dynamic() && self.setup.usable(g));
+            match by {
+                Some((by, _)) if group => {
+                    c.by = by.clone();
+                    true
+                }
+                _ => false,
+            }
+        });
+        self.covered = covered;
+    }
+
+    /// Removes the dynamic attachment `key`, which the `unit` group `by`
+    /// covers, and only then records its control group as covered: an
+    /// application's unit stays wanted (attached again in place when the
+    /// cover ends), a launch's scope is shown for this run and never
+    /// attached again. `false` when its pin could not be removed: it stays
+    /// attached, both programs running and the unit's last, and its removal
+    /// is tried again like a launch's (`remove_launch`), for as long as a
+    /// unit's attachment covers it (`yielding`).
+    pub(super) async fn remove_covered(&mut self, key: (Number, u64), by: &GroupKey) -> bool {
+        let Some(a) = self.attachments.get(&key).cloned() else {
+            return false;
+        };
+        self.remove_launch(key).await;
+        if self.attachments.contains_key(&key) {
+            self.yielding.insert(key);
+            return false;
+        }
+        match &a.key {
+            GroupKey::Application(_) => self.cover_want(&a.cgroup, a.group, by),
+            _ => {
+                // No launch is left to follow.
+                self.follow.launches.remove(&key);
+                self.follow.unadmitted.remove(&key);
+                self.covered.insert(
+                    a.cgroup.clone(),
+                    CoveredLaunch {
+                        group: a.group,
+                        cgroup_id: a.cgroup_id,
+                        by: by.clone(),
+                    },
+                );
+            }
+        }
+        true
+    }
+
+    /// FR-GRP-1's precedence, once a usable `unit` group's attachment
+    /// exists (made by a pass or a handshake, or adopted): the attachments
+    /// of `application` and launcher groups on its control group or below
+    /// it are removed. Until then both programs run, the descendant's first
+    /// and the ancestor's last, so new sockets already carry the unit's
+    /// value; before the unit's attachment exists nothing is removed.
+    async fn unit_precedence(&mut self) {
+        let covers = self.unit_covers();
+        if covers.is_empty() {
+            return;
+        }
+        // One whose removal failed is tried again by the launch part.
+        let below: Vec<((Number, u64), GroupKey, GroupKey)> = self
+            .attachments
+            .iter()
+            .filter(|(k, a)| a.dynamic() && !self.watch.removing.contains(k))
+            .filter_map(|(k, a)| {
+                let (by, _) = covers.iter().find(|(_, p)| cgroup::at_or_below(&a.cgroup, p))?;
+                Some((*k, a.key.clone(), by.clone()))
+            })
+            .collect();
+        let mut removed: BTreeMap<GroupKey, (usize, BTreeSet<String>)> = BTreeMap::new();
+        for (key, group, by) in below {
+            if self.remove_covered(key, &by).await {
+                let (n, groups) = removed.entry(by).or_default();
+                *n += 1;
+                groups.insert(match &group {
+                    GroupKey::Application(id) => format!("application {id}"),
+                    k => format!("launcher {}", k.launcher().unwrap_or_default()),
+                });
+            }
+        }
+        if !self.covered.is_empty() || !self.watch.removing.is_empty() {
+            self.arm_sweep();
+        }
+        for (by, (n, groups)) in removed {
+            let unit = match &by {
+                GroupKey::Unit(u) => u.as_str(),
+                _ => continue,
+            };
+            tracing::info!(
+                "{unit} is attached: removed {n} attachment{} inside it ({}); its policy applies there",
+                if n == 1 { "" } else { "s" },
+                groups.into_iter().collect::<Vec<_>>().join(", ")
+            );
+        }
+    }
+
     /// The start's inventory (once, before any adoption or removal).
     async fn start(&mut self) {
         let (inv, record) = self
@@ -1577,6 +1772,7 @@ impl<K: Kernel> Task<K> {
             self.tree_pass().await;
             self.conflicts.clear();
             self.holds_own.clear();
+            self.covered.clear();
             self.write_record().await;
             return;
         }
@@ -1709,10 +1905,14 @@ impl<K: Kernel> Task<K> {
                     },
                 ),
             };
+            // Another group's nesting attachment stays, except an
+            // `application` or launcher group's on this control group or
+            // below it, which yields to this one once it is adopted
+            // (FR-GRP-1's precedence).
             let taken = self
                 .attachments
                 .values()
-                .any(|a| a.group != group && cgroup::nested(&a.cgroup, &opened.path));
+                .any(|a| a.group != group && cgroup::nested(&a.cgroup, &opened.path) && !Self::yields(a, &opened.path));
             match verdict {
                 Verdict::Adopt if !taken && !self.attachments.contains_key(&(group, cgroup_id)) => {
                     let g = self.group(group).cloned().expect("expected() found it");
@@ -1865,10 +2065,15 @@ impl<K: Kernel> Task<K> {
                 );
                 continue;
             }
+            // Another group's nesting attachment stays, a conflict; an
+            // `application` or launcher group's on this control group or
+            // below it is no obstacle: this group is attached first, then
+            // that one removed (FR-GRP-1's precedence,
+            // [`Self::unit_precedence`]).
             if let Some(other) = self
                 .attachments
                 .values()
-                .find(|a| a.group != g.number && cgroup::nested(&a.cgroup, &path))
+                .find(|a| a.group != g.number && cgroup::nested(&a.cgroup, &path) && !Self::yields(a, &path))
             {
                 self.conflicts.push(Conflict {
                     group: g.key.clone(),
@@ -1898,6 +2103,8 @@ impl<K: Kernel> Task<K> {
                     .is_some_and(|u| u.active_state != "inactive" && u.active_state != "failed");
             let _ = self.attach_at(g, &path, in_place).await;
         }
+        self.unit_precedence().await;
+        self.settle_covers();
         // Failures of control groups no longer wanted end.
         let groups = &self.setup.groups;
         let wanted: BTreeSet<(Number, String)> = groups
@@ -2102,10 +2309,13 @@ impl<K: Kernel> Task<K> {
                 );
             }
         }
+        // An `application` or launcher group's attachment on the service's
+        // control group or below it yields to the service's (FR-GRP-1's
+        // precedence), removed once this one is made.
         if let Some(other) = self
             .attachments
             .values()
-            .find(|a| a.group != g.number && cgroup::nested(&a.cgroup, &r.cgroup))
+            .find(|a| a.group != g.number && cgroup::nested(&a.cgroup, &r.cgroup) && !Self::yields(a, &r.cgroup))
         {
             let other = self.group(other.group).cloned();
             return match other {
@@ -2167,6 +2377,7 @@ impl<K: Kernel> Task<K> {
                 return Outcome::Refused(crate::doc::ErrorCode::AttachmentFailed, detail);
             }
         }
+        self.unit_precedence().await;
         self.write_record().await;
         let (peer, cg) = (r.peer, r.cgroup.clone());
         let still = self
@@ -2461,6 +2672,24 @@ impl<K: Kernel> Task<K> {
                     _ => {}
                 }
             }
+            // FR-GRP-1's precedence: an application's wanted units and a
+            // launcher group's scopes that a `unit` group covers.
+            let mut covered: Vec<CoveredView> = Vec::new();
+            if g.dynamic() {
+                let wants = self.apps.wants.iter().filter(|(_, w)| w.group == g.number);
+                covered.extend(wants.filter_map(|(p, w)| {
+                    Some(CoveredView {
+                        cgroup: p.clone(),
+                        by: w.covered.clone()?,
+                    })
+                }));
+                let launches = self.covered.iter().filter(|(_, c)| c.group == g.number);
+                covered.extend(launches.map(|(p, c)| CoveredView {
+                    cgroup: p.clone(),
+                    by: c.by.clone(),
+                }));
+                covered.sort_by(|a, b| a.cgroup.cmp(&b.cgroup));
+            }
             let unknown_pin = self
                 .waiting
                 .values()
@@ -2518,6 +2747,7 @@ impl<K: Kernel> Task<K> {
                 attached,
                 pending,
                 failed,
+                covered,
             });
         }
         Snapshot {

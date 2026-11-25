@@ -842,7 +842,7 @@ async fn a_token_waits_for_a_pending_retirement() {
     // forwarding the burst while the retirement and the token arrive.
     let (state, mut inbox) = mpsc::channel(1);
     let (retire, retired) = mpsc::unbounded_channel();
-    let (_advertise, advertisements) = mpsc::unbounded_channel();
+    let (_advertise, advertisements) = mpsc::channel(1);
     let o = Observer {
         routes: Subscription::new(&groups::ALL, 16 << 20).unwrap(),
         nftables: nftables::Subscription::new(1 << 20).unwrap(),
@@ -909,7 +909,7 @@ async fn nftables_events_are_not_starved_by_routing_notifications() {
     // queued on the socket while the transaction arrives behind it.
     let (state, mut inbox) = mpsc::channel(1);
     let (_retire, retired) = mpsc::unbounded_channel();
-    let (_advertise, advertisements) = mpsc::unbounded_channel();
+    let (_advertise, advertisements) = mpsc::channel(1);
     let o = Observer {
         routes: Subscription::new(&groups::ALL, 16 << 20).unwrap(),
         nftables: nftables::Subscription::new(1 << 20).unwrap(),
@@ -1170,4 +1170,35 @@ async fn traffic_control_classifiers_by_mark_are_read() {
     t("qdisc change dev tcd0 root cake nat flows");
     assert_eq!(qdiscs(read(index).await.unwrap()), 0);
     ip("link del tcd0");
+}
+
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn a_table_the_kernel_does_not_hold_reads_as_empty() {
+    private_netns();
+    let c = Client::new().unwrap();
+    // Never used in either family: the kernel ends the dump with ENOENT.
+    let t = 4242;
+    for f in Family::ALL {
+        let e = c.dump(msg::route_dump(f, Some(t)).into()).await.unwrap_err();
+        assert_eq!(
+            e.errno,
+            polywan::netlink::ENOENT,
+            "{f:?}: the dump's end carries the kernel's error"
+        );
+    }
+    let tables: Vec<_> = Family::ALL
+        .into_iter()
+        .map(|f| polywan::observer::Reread {
+            table: (f, t),
+            known: Vec::new(),
+        })
+        .collect();
+    let read = polywan::observer::reread(&c, &polywan::system::Scope::default(), &tables)
+        .await
+        .unwrap();
+    assert!(
+        read.iter().all(|(_, m)| m.is_empty()),
+        "a re-read finds it empty: {read:?}"
+    );
 }

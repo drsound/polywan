@@ -82,7 +82,7 @@ impl State {
         match self {
             State::Effective => String::new(),
             State::Missing => format!(
-                "Run systemctl daemon-reload, then restart {unit}; if that does not help, look for a drop-in that resets ExecStartPre= (systemctl cat {unit}), and check that PolyWAN's generator is installed (/usr/lib/systemd/system-generators/polywan-generator, from the package). Without its handshake, {unit}'s next starts are not attached before its main process, so its first connections can leave outside its group."
+                "Run systemctl daemon-reload, then restart {unit}; if that does not help, run polywan check-config (the generator writes no handshake from a configuration file it cannot parse), look for a drop-in that resets ExecStartPre= (systemctl cat {unit}), and check that PolyWAN's generator is installed (/usr/lib/systemd/system-generators/polywan-generator, from the package). Without its handshake, {unit}'s next starts are not attached before its main process, so its first connections can leave outside its group."
             ),
             State::Shadowed => format!(
                 "Remove or rename /etc/systemd/system/{unit}.d/{DROP_IN} (or the drop-in of that name elsewhere), then run systemctl daemon-reload: a drop-in of the same name hides the one PolyWAN generates, so {unit} starts without PolyWAN's handshake."
@@ -146,6 +146,106 @@ pub fn expected(cfg: &Config) -> (BTreeMap<String, Expected>, Vec<String>) {
         );
     }
     (out, skipped)
+}
+
+/// The handshakes read from a file that is TOML but not a valid
+/// configuration (FR-GRP-2, 19h A2), so that a rejected edit followed by a
+/// manager reload or a boot keeps a terminal service's start block. Every
+/// `[[policy]]` table whose `unit` names a service registers it,
+/// whatever else the file holds; `--fail-closed` when one of its tables is
+/// terminal by its own keys and validation's defaults, as
+/// [`Config::terminal`] decides, or when that cannot be read.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Salvaged {
+    pub expected: BTreeMap<String, Expected>,
+    /// The registered services skipped as the generator's known conflicts.
+    pub skipped: Vec<String>,
+    /// The services whose policy's class could not be read.
+    pub unreadable: Vec<String>,
+    /// `api.socket` is set but cannot be read (the default is used).
+    pub socket_unreadable: bool,
+}
+
+pub fn salvaged(root: &toml::Table) -> Salvaged {
+    use toml::Value;
+    let mut out = Salvaged::default();
+    let socket = match root.get("api") {
+        None => None,
+        Some(Value::Table(a)) => match a.get("socket") {
+            None => None,
+            Some(Value::String(s)) if crate::config::check_socket_path(Path::new(s)).is_ok() => {
+                (Path::new(s) != Path::new(DEFAULT_API_SOCKET)).then(|| PathBuf::from(s))
+            }
+            Some(_) => {
+                out.socket_unreadable = true;
+                None
+            }
+        },
+        // An `api` that is not a table: its socket cannot be read.
+        Some(_) => {
+            out.socket_unreadable = true;
+            None
+        }
+    };
+    let tables = |key: &str| -> Vec<&toml::Table> {
+        root.get(key)
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_table).collect())
+            .unwrap_or_default()
+    };
+    let strategies = tables("strategy");
+    for p in tables("policy") {
+        let Some(Value::String(name)) = p.get("unit") else {
+            continue;
+        };
+        if !name.ends_with(".service") || crate::config::check_unit(name).is_err() {
+            continue;
+        }
+        if super::generator::known_conflict(name) {
+            if !out.skipped.contains(name) {
+                out.skipped.push(name.clone());
+            }
+            continue;
+        }
+        let class = terminal_by_keys(p, &strategies);
+        let e = out.expected.entry(name.clone()).or_insert_with(|| Expected {
+            name: name.clone(),
+            socket: socket.clone(),
+            fail_closed: false,
+        });
+        e.fail_closed |= class.unwrap_or(true);
+        if class.is_none() && !out.unreadable.contains(name) {
+            out.unreadable.push(name.clone());
+        }
+    }
+    out
+}
+
+/// Whether a policy table is terminal (§2, FR-CFG-14) by its own keys,
+/// with validation's defaults (`fallback = "balance"`, `last_resort =
+/// "default"`); `None` when that cannot be read: both or neither of
+/// `uplink` and `strategy`, a word that is not one, a strategy missing or
+/// defined more than once.
+fn terminal_by_keys(p: &toml::Table, strategies: &[&toml::Table]) -> Option<bool> {
+    use toml::Value;
+    let word = |v: Option<&Value>, falls: &str, terminal: &[&str]| match v {
+        None => Some(false),
+        Some(Value::String(w)) if w == falls => Some(false),
+        Some(Value::String(w)) if terminal.contains(&w.as_str()) => Some(true),
+        Some(_) => None,
+    };
+    match (p.get("uplink"), p.get("strategy")) {
+        (Some(Value::String(_)), None) => word(p.get("fallback"), "balance", &["block"]),
+        (None, Some(Value::String(name))) => {
+            let named: Vec<_> = strategies
+                .iter()
+                .filter(|s| s.get("name").and_then(Value::as_str) == Some(name))
+                .collect();
+            let [s] = named.as_slice() else { return None };
+            word(s.get("last_resort"), "default", &["block", "ready"])
+        }
+        _ => None,
+    }
 }
 
 /// The argument vector the generator writes after the binary (FR-GRP-2).

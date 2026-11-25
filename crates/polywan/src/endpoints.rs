@@ -152,7 +152,12 @@ fn read_file(path: &Path, out: &mut Read) -> Option<String> {
 /// `nm_dir` (blocking: file I/O).
 pub fn read(interfaces: &[String], wg_dir: &Path, nm_dir: &Path) -> Read {
     let mut out = Read::default();
-    for i in interfaces {
+    // Only names an overlay may have: a path never leaves the directories
+    // (`bug-report` passes them from a file it has not validated, 19h A4).
+    for i in interfaces
+        .iter()
+        .filter(|i| crate::config::check_interface_name(i).is_ok())
+    {
         let path = wg_dir.join(format!("{i}.conf"));
         if let Some(text) = read_file(&path, &mut out) {
             let peers = wg_quick(&text);

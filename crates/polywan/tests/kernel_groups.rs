@@ -171,6 +171,96 @@ fn mark_helper() {
     std::io::stdin().read_line(&mut line).unwrap();
     let s = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
     println!("MARK={:#x}", s.mark().unwrap());
+    // [`Held`]: the same socket's mark again, when asked.
+    if std::env::var(HELPER).as_deref() == Ok("held") {
+        std::io::stdin().read_line(&mut line).unwrap();
+        println!("AGAIN={:#x}", s.mark().unwrap());
+    }
+}
+
+/// A process in a control group that keeps the socket it created there:
+/// [`mark_helper`] asked for the socket's mark a second time.
+struct Held {
+    child: std::process::Child,
+    out: BufReader<std::process::ChildStdout>,
+}
+
+impl Held {
+    /// The process, and its socket's mark at its creation in `cg`.
+    fn in_cgroup(cg: &Cg) -> (Held, u32) {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "mark_helper", "--ignored", "--nocapture", "--test-threads=1"])
+            .env(HELPER, "held")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::fs::write(Cg::abs(&cg.rel).join("cgroup.procs"), child.id().to_string()).unwrap();
+        child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        let mut held = Held { child, out };
+        let mark = held.read("MARK=0x");
+        (held, mark)
+    }
+
+    fn read(&mut self, what: &str) -> u32 {
+        let mut line = String::new();
+        while self.out.read_line(&mut line).unwrap() > 0 {
+            if let Some((_, m)) = line.split_once(what) {
+                return u32::from_str_radix(m.trim(), 16).unwrap();
+            }
+            line.clear();
+        }
+        panic!("the helper ended without {what}");
+    }
+
+    /// The socket's mark now; the process ends.
+    fn mark_now(mut self) -> u32 {
+        self.child.stdin.take().unwrap().write_all(b"again\n").unwrap();
+        let mark = self.read("AGAIN=0x");
+        let mut rest = String::new();
+        while self.out.read_line(&mut rest).unwrap() > 0 {}
+        assert!(self.child.wait().unwrap().success());
+        mark
+    }
+}
+
+/// FR-GRP-1, the precedence of `unit` groups (AS-105): with a link on a
+/// control group and one on its ancestor both attached, a socket created
+/// in the descendant carries the ancestor's value, whichever was attached
+/// first (the descendant's program runs first, the ancestor's last, S7a).
+/// This is what lets PolyWAN attach a slice before it removes the
+/// attachments inside it, with no socket left unmarked between; after the
+/// removal the value is the same, and a socket created before the slice's
+/// attachment keeps the mark it has (FR-POL-4).
+#[test]
+#[ignore = "needs root, cgroup v2 and bpffs"]
+fn as105_with_both_links_attached_new_sockets_carry_the_ancestors_value() {
+    if skip_without_links() {
+        return;
+    }
+    private_netns();
+    let slice = Cg::new("slice");
+    let scope = slice.below("scope");
+    // The application's scope first, as when the slice resolves late.
+    let mut app = program::load_group(FwMask::DEFAULT, group(5)).unwrap();
+    let app_link = app.attach(&scope.open().dir).unwrap();
+    let (before, mark) = Held::in_cgroup(&scope);
+    assert_eq!(mark, 0xa500_0000);
+    let mut unit = program::load_group(FwMask::DEFAULT, group(6)).unwrap();
+    let unit_link = unit.attach(&slice.open().dir).unwrap();
+    assert_eq!(mark_in(&scope), 0xa600_0000, "both attached: the slice's value");
+    assert_eq!(mark_in(&slice), 0xa600_0000);
+    drop(app_link);
+    assert_eq!(mark_in(&scope), 0xa600_0000, "the application's link removed: the same");
+    assert_eq!(before.mark_now(), 0xa500_0000, "an older socket keeps its mark");
+    // The other order: the slice first, a link below it afterwards.
+    let again = app.attach(&scope.open().dir).unwrap();
+    assert_eq!(mark_in(&scope), 0xa600_0000, "the order of attachment does not matter");
+    drop(again);
+    drop(unit_link);
+    assert_eq!(mark_in(&scope), 0);
+    scope.remove();
 }
 
 #[test]

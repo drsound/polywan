@@ -11,6 +11,19 @@ PolyWAN is meant for routers and servers whose local accounts are administrators
 - **The metrics listener** is off by default and has no access control when you turn it on: bind it to a loopback or management address.
 - **The configuration and the state directory** must belong to root and not be writable by others; PolyWAN refuses them otherwise, so another account cannot steer it through its files.
 
+## What the kill switch cannot hold back
+
+The kill switch is a filter in the firewall: it decides by the interface a packet leaves through and by the marks it carries. Two things are beside or below that filter, and both take the same privilege, the capability `CAP_NET_RAW` or `CAP_NET_ADMIN` on the router itself (in its own network namespace).
+
+- **Marks.** A program with either capability can put any mark on its packets (with `CAP_NET_RAW` alone since Linux 5.17). PolyWAN recognises the VPN's own encrypted traffic, its health checks and the groups of local policies by their marks, so such a program can pass for any of them and leave through a line.
+- **Packet sockets.** A program with `CAP_NET_RAW` can hand frames straight to an interface (`AF_PACKET`, as capture tools and DHCP clients do), below the firewall.
+
+So the kill switch's promise is about programs that have neither capability and cannot use a socket made with one: ordinary accounts and services, and everything behind the router. Root, the services that keep one of the two (network managers, VPN and routing daemons, DHCP clients, capture tools), a container that shares the host's network and holds one, and anyone allowed to run a program that carries one and lets its caller choose the mark or the packet (a `ping` installed with the capability, with its option that sets a mark) are trusted not to send outside the VPN. A container or a virtual machine with a network of its own is inside the promise whatever it holds there: its traffic is forwarded, and filtered.
+
+PolyWAN cannot restrict these exceptions to root's programs: the kernel's WireGuard can send a tunnelled packet in the name of the program that sent the inner one (it does for UDP), so such a test would block other users' traffic through the VPN.
+
+To see what holds the capabilities: `getcap -r / 2>/dev/null` lists the programs installed with them, and `systemctl show -p User,CapabilityBoundingSet,AmbientCapabilities UNIT` shows a service's (a service that runs as root without a bounding set has them all).
+
 ## What runs, as whom
 
 | Component | Started by | Runs as | Confined by |
@@ -25,7 +38,7 @@ PolyWAN is meant for routers and servers whose local accounts are administrators
 | Other commands (`status`, `drain`, `check-config`...) | you | your account | the sockets' permissions; offline commands that change the system need root |
 | The packages' installation scripts | the package manager | root | none |
 
-The generator reads the configuration offline: it opens no network connection, does not talk to the daemon and does not read the state directory. When the file is missing, untrusted or invalid, it writes no drop-in and says why in the kernel log.
+The generator reads the configuration offline: it opens no network connection, does not talk to the daemon and does not read the state directory. When the file is missing, untrusted, larger than 1 MiB or cannot be parsed, it writes no drop-in; when it can be parsed but is not a valid configuration, it writes the handshakes of the services it names (see [services and slices](local-policies.md#services-and-slices)); either way it says why in the kernel log.
 
 ## The unit's sandbox
 
@@ -77,7 +90,7 @@ What the score still counts against the unit, and why it stays:
 
 - **Artifacts it owns**: its rules in its priority range, its routing tables and route protocol, its nftables table `inet polywan`, the flowtable of [flow offload](flow-offload.md#flow-offload) and the BPF programs of groups. Other software's rules, routes, tables and chains are never modified or deleted: conflicts with them are reported as findings.
 - **Shared settings**: the network sysctls listed in [system settings](how-it-works.md#system-settings), which affect the whole machine. Their previous values are recorded and restored at cleanup, except forwarding, which PolyWAN turns on in a configuration with downlinks and never turns off. `routing.manage_sysctls = false` leaves them all to you.
-- **Connection state**: conntrack entries that PolyWAN deletes so that UDP flows choose a working line again ([UDP recovery](flow-offload.md#udp-recovery), `polywan reset-udp-flows`) or whose uplink label it clears (`polywan forget uplink`), connections the kill switch resets, and cached IPv6 route exceptions that would let traffic bypass the kill switch.
+- **Connection state**: conntrack entries that PolyWAN deletes so that UDP flows choose a working line again ([UDP recovery](flow-offload.md#udp-recovery), `polywan reset-udp-flows`) or whose uplink label it clears (`polywan forget uplink`), connections the kill switch resets, and cached IPv6 route exceptions that would let a destination bypass PolyWAN's routing or the kill switch.
 
 **NetworkManager and systemd-resolved**, over the system message bus: read only. PolyWAN reads devices, their IPv6 addresses, name servers and active connections (a PPPoE line's parent device), to identify lines and their resolvers. It never changes a connection or a setting.
 
@@ -91,7 +104,7 @@ What the score still counts against the unit, and why it stays:
 
 ## Inputs from outside, and their bounds
 
-- **The network.** Health check replies count only when they come from the target, carry the probe's identifier and sequence number and its 16 random bytes, and (IPv4) a valid checksum; anything else is ignored. Someone who sees the probes on the path can still answer them, which is true of every health check: PolyWAN cannot tell a forged reply from a real one. Router Advertisements received on the lines make PolyWAN read the kernel's routes again, and their router lifetime refreshes, shortens or ends what PolyWAN remembers of a line's last gateway when that gateway was learnt from the same router ([gateway retention](how-it-works.md#discovery)); the routes themselves count only once the kernel or the network manager has installed them. DHCP and PPP reach PolyWAN only as the addresses and routes their clients install.
+- **The network.** Health check replies count only when they come from the target, carry the probe's identifier and sequence number and its 16 random bytes, and (IPv4) a valid checksum; anything else is ignored. Someone who sees the probes on the path can still answer them, which is true of every health check: PolyWAN cannot tell a forged reply from a real one. Router Advertisements received on the lines make PolyWAN read the kernel's routes again, and their router lifetime refreshes, shortens or ends what PolyWAN remembers of a line's last gateway when that gateway was learnt from the same router ([gateway retention](how-it-works.md#discovery)); the routes themselves count only once the kernel or the network manager has installed them. DHCP and PPP reach PolyWAN only as the addresses and routes their clients install. ICMPv6 Packet Too Big messages, which any internet host can send, make the kernel cache routes; with the kill switch on they change nothing but the packet size, with it off they can steer one destination through a line for up to 10 minutes per message ([cached IPv6 routes](limits.md#cached-ipv6-routes)).
 - **Local users**, through the API sockets: control and status are separate sockets with their own permissions; connections, time, headers and bodies are bounded per request, with the exceptions and the queueing of commands listed in [limits and overload](api.md#limits-and-overload); status requests never wait for the routing.
 - **The configuration**, read only from a file that root owns and others cannot write, through directories with the same property; it is validated whole before anything changes, and a reload that fails validation changes nothing.
 - **The state directory** (`/var/lib/polywan`, mode 0700) and runtime directory (`/run/polywan`): files are read only if they are regular files of root that others cannot write, never through a symbolic link and never beyond a size bound per kind. A data file of another format is discarded, never interpreted; a manifest that cannot be used stops the start and is kept untouched, for the [clean start](installation.md#upgrades-and-downgrades).

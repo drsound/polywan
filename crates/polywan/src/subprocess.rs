@@ -146,7 +146,8 @@ pub async fn run(spec: &Spec) -> Outcome {
     // Armed until the child exits by itself: a deadline or a cancellation
     // kills the whole group. Descendants of a child that exited normally
     // are left alone (a mail system may deliver in the background).
-    let mut group = Group(child.id().map(|pid| pid as i32));
+    let pid = child.id();
+    let mut group = Group(pid.map(|pid| pid as i32));
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -155,7 +156,10 @@ pub async fn run(spec: &Spec) -> Outcome {
         tokio::join!(drain(stdout, &mut out), drain(stderr, &mut err));
     });
     // The input, then the child's exit, while the output is read (a
-    // verbose child never blocks on a full pipe).
+    // verbose child never blocks on a full pipe). The exited child is not
+    // reaped yet: until it is, its PID, so its process group's number,
+    // cannot be taken by another process, and killing the group reaches
+    // only the run's own processes (19h C2).
     let exited = async {
         let written = match stdin {
             Some(mut i) => {
@@ -166,7 +170,13 @@ pub async fn run(spec: &Spec) -> Outcome {
             }
             None => Ok(()),
         };
-        (written, child.wait().await)
+        // Reaped here only when the unreaped wait cannot be had (no PID,
+        // or waitid failed).
+        let reaped = match pid {
+            Some(pid) if exited_unreaped(pid).await => None,
+            _ => Some(child.wait().await),
+        };
+        (written, reaped)
     };
     let work = async {
         let mut exited = std::pin::pin!(exited);
@@ -181,7 +191,11 @@ pub async fn run(spec: &Spec) -> Outcome {
     let deadline = tokio::time::Instant::now() + spec.timeout;
     let result = tokio::time::timeout_at(deadline, work).await;
     let end = match result {
-        Ok(((written, status), drained)) => {
+        Ok(((written, reaped), drained)) => {
+            if reaped.is_some() {
+                // Reaped already: the group is not killed by its number.
+                group.disarm();
+            }
             let after_exit = if spec.supervise_descendants {
                 deadline.saturating_duration_since(tokio::time::Instant::now())
             } else {
@@ -193,13 +207,21 @@ pub async fn run(spec: &Spec) -> Outcome {
             let held = !drained && tokio::time::timeout(after_exit, &mut drains).await.is_err();
             if held && spec.supervise_descendants {
                 // Descendants still hold the output at the deadline: the
-                // group is killed when dropped.
+                // group is killed while the child is not reaped yet.
+                drop(group);
+                if reaped.is_none() {
+                    let _ = child.wait().await;
+                }
                 End::TimedOut
             } else {
                 group.disarm();
                 // How the child ended comes first; a failed input write
                 // matters only for a child that exited with 0 (a dead
                 // child's pipe breaks).
+                let status = match reaped {
+                    Some(s) => s,
+                    None => child.wait().await,
+                };
                 exit_end(
                     status,
                     written.or_else(|e| if spec.input_may_go_unread { Ok(()) } else { Err(e) }),
@@ -221,6 +243,28 @@ pub async fn run(spec: &Spec) -> Outcome {
         stdout: out,
         stderr: err,
     }
+}
+
+/// Waits for the child `pid` to exit without reaping it (`waitid` with
+/// `WNOWAIT`, on a blocking thread); whether it did. A cancelled run
+/// leaves the thread until the child dies, which the group's kill or the
+/// child's kill on drop causes.
+async fn exited_unreaped(pid: u32) -> bool {
+    use nix::sys::wait::{Id, WaitPidFlag, waitid};
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    let pid = nix::unistd::Pid::from_raw(pid);
+    tokio::task::spawn_blocking(move || {
+        loop {
+            match waitid(Id::Pid(pid), WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT) {
+                Err(nix::errno::Errno::EINTR) => continue,
+                r => return r.is_ok(),
+            }
+        }
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// How a child that exited ended.
@@ -411,6 +455,29 @@ mod tests {
         // Without a worker, the hook ends with its exit.
         spec.args[1] = "cat >/dev/null; echo done".into();
         assert_eq!(run(&spec).await.end, End::Exited(0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_hook_stays_unreaped_while_its_group_can_be_killed() {
+        // 19h C2: a worker that left the group holds the output. Until the
+        // run ends the hook is a zombie, not reaped: its PID, so the
+        // group's number, cannot be taken by another process.
+        let dir = std::env::temp_dir().join(format!("polywan-unreaped-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidfile = dir.join("pid");
+        let mut spec = sh(
+            &format!("echo $$ >{}; setsid sleep 2 & exit 0", pidfile.display()),
+            1000,
+        );
+        spec.supervise_descendants = true;
+        let running = tokio::spawn(async move { run(&spec).await });
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let pid = std::fs::read_to_string(&pidfile).unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap();
+        let state = stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next());
+        assert_eq!(state, Some('Z'), "{stat}");
+        assert_eq!(running.await.unwrap().end, End::TimedOut);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

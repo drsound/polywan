@@ -229,11 +229,14 @@ Under the packaged unit, hooks and the mail program run inside the service's san
 
 What the sandbox forbids hooks, and what to do:
 
-- Writing outside PolyWAN's own directories, the rest of the file system being read-only: create a directory the hook user (`nobody` unless `notify.hook_user` names another) can write, then allow it with a drop-in (`systemctl edit polywan`, then `systemctl restart polywan`):
+- Writing outside PolyWAN's own directories, the rest of the file system being read-only: give hooks an account of their own rather than `nobody`, which other software shares (a directory `nobody` can write is writable by all of them), create a directory that account can write, and allow it with a drop-in (`systemctl edit polywan`, then `systemctl restart polywan`):
 
   ```sh
-  install -d -o nobody -g "$(id -gn nobody)" /var/lib/myhook
+  useradd --system --user-group --no-create-home --shell /usr/sbin/nologin polywan-hook
+  install -d -o polywan-hook -g polywan-hook -m 0700 /var/lib/myhook
   ```
+
+  Set `notify.hook_user = "polywan-hook"` in the configuration (then `polywan reload`).
 
   ```ini
   [Service]
@@ -268,7 +271,7 @@ What the sandbox forbids hooks, and what to do:
   ExecStart=/usr/local/sbin/myhook-privileged
   ```
 
-  Then `systemctl daemon-reload && systemctl enable --now myhook.path`, and let the hook write `/var/lib/myhook/request`.
+  Then `systemctl daemon-reload && systemctl enable --now myhook.path`, and let the hook write `/var/lib/myhook/request`. The privileged program runs as root on a request that the hook account can write: treat the file's contents as untrusted input (better, use it only as a trigger and read nothing from it).
 
 Each drop-in loosens the sandbox for PolyWAN too: add only what the hook needs. For the mail program, see [email](email.md): msmtp submitting to a server works inside the sandbox unchanged, while local mail servers' `sendmail` commands need what the sandbox forbids.
 
@@ -312,6 +315,7 @@ A service that a local policy names with `unit` runs PolyWAN's start-up handshak
 - `your session has no message bus`: install `dbus-user-session` (Debian and Ubuntu), log out and in again. Typical of servers reached over SSH.
 - `you have no user manager` (`no_user_manager`), or `the process is not in a scope of your user manager` (`invalid_scope`): log in through a session that starts `systemd --user` (an SSH or desktop login does), and launch from it.
 - `no answer on /run/polywan/api.sock`: PolyWAN is not running, or you are not a member of `api.group` (`polywan` by default): `sudo usermod -aG polywan USER`, then log in again.
+- `covered_by_unit`: your session runs inside a slice or service that has a policy of its own (`unit = "user.slice"`, for example), which applies to everything in it and takes precedence over the launcher group. Run the program without `polywan launch`: it follows that policy. Only the administrator can change this, by narrowing or removing the `unit` policy ([`group_covered_by_unit`](limits.md#group_covered_by_unit)).
 - `unknown_launcher`: no policy names the group: check `launcher =` in the configuration and reload.
 - `groups_unavailable`: groups are unavailable and a policy of the group is terminal; `polywan status` says what is missing.
 - `attachment_failed`: the kernel refused the attachment, or a bound on attachments was reached (256 launches per user, 3584 launches and applications together, 4096 control groups in all); the message says which, and the daemon's log has the kernel's error. Launch again once fixed: PolyWAN does not retry a launch by itself.
@@ -324,6 +328,7 @@ A program that started but ended when you logged out was stopped with your user 
 
 - An `application` policy matches nothing: the id is not the one the program's control group carries. Run the program, then `polywan applications`, and copy its id (see [applications](local-policies.md#applications)). A program started from a terminal runs in the terminal's control group and is no application: start it with `polywan launch`. A program listed as "not an application id" cannot be named by a policy either.
 - Some connections of an application or a launched program are not marked: those it opened before PolyWAN attached its control group (an application already running when the policy was added, or before PolyWAN started), or right after it moved to a scope of its own. Restart the program.
+- [`group_covered_by_unit`](limits.md#group_covered_by_unit): the program runs inside a slice or service that PolyWAN has attached for a `unit` policy (`unit = "user.slice"` covers every user's session), and that policy takes precedence over `application` and `launcher` policies there. `polywan status` lists the control groups under `covered`. Narrow or remove the `unit` policy if the application should follow its own.
 - [`launch_not_followed`](limits.md#launch_not_followed) with reason `group_conflict` after `polywan launch` of a program that an `application` policy also names: the application policy attached the program's scope first, and it stays. Remove one of the two policies for that program.
 - `launch_not_followed`: a launched program moved to a scope of its own (as Chromium, Electron programs, Snap and Flatpak applications do), PolyWAN proved it comes from the launch, but could not attach the scope; the message says why (another group has it, PolyWAN's bound of attachments, the kernel's error) and gives the command that attaches it by hand, `polywan attach NAME --pid PID`. PolyWAN keeps trying while the scope lives.
 - [`unmatched_scope`](limits.md#unmatched_scope): a scope of this kind appeared within a minute of a launch of the same user, but PolyWAN cannot prove it comes from a launch, typically because the program was started by a wrapper that exited before it moved. If it is a program you launched, attach it with the command the message gives; otherwise it is an unrelated application of the same user started in that minute, and the message goes after 10 minutes. Applications started later, while a launched program stays open, are not reported, nor are the scopes of programs launched before PolyWAN restarted. To avoid it, have the wrapper `exec` the program, or launch the program itself.

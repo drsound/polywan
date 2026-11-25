@@ -95,6 +95,15 @@ jobs:
           done
           cat provenance-*.txt >PROVENANCE.txt
           rm provenance-*.txt
+          # The unit and the sysusers file, for the static binary's
+          # installation: attested with the rest, never fetched from the
+          # source tree (19h C6). The .deb holds the same files.
+          cp ../packaging/polywan.service polywan.service
+          cp ../packaging/sysusers.d/polywan.conf polywan.sysusers.conf
+          for deb in polywan_*.deb; do
+            dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/lib/systemd/system/polywan.service | cmp - polywan.service
+            dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/lib/sysusers.d/polywan.conf | cmp - polywan.sysusers.conf
+          done
           # GitHub would rename a pre-release's 2.0.0~rc.1 in an asset name
           # (the .deb's and the .rpm's versions; each package reads its
           # version from its own header).
@@ -103,7 +112,8 @@ jobs:
           done
           # polywan-*: the binaries, the debug files, the .rpm files and the AUR
           # bundle.
-          sha256sum polywan-* polywan_*.deb THIRD-PARTY-LICENSES rust-std-copyright.html PROVENANCE.txt >SHA256SUMS
+          sha256sum polywan-* polywan_*.deb polywan.service polywan.sysusers.conf THIRD-PARTY-LICENSES \
+            rust-std-copyright.html PROVENANCE.txt >SHA256SUMS
           cat SHA256SUMS
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:

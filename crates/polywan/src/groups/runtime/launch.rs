@@ -23,6 +23,15 @@
 //!   its link's control group ("coverage unknown"); over the bound or on a
 //!   read error the pin is kept and inspected again, never removed (C6).
 //!
+//! - **Precedence of `unit` groups** (FR-GRP-1). A request for a control
+//!   group that a usable `unit` group's attachment covers is refused with
+//!   `covered_by_unit` before anything is attached, the remedy being to
+//!   run the program without the launcher; an attachment the unit comes to
+//!   cover is removed once the unit's is made, and its scope then shown
+//!   under its group while it lives, for this run of the daemon, and not
+//!   attached again. Before the unit's own attachment exists nothing of
+//!   this applies: requests are accepted and pins adopted as without it.
+//!
 //! None of it waits for the system manager (C11).
 
 use super::super::launch::{Caller, pid_target};
@@ -119,6 +128,30 @@ enum WatchFail {
     Other(String),
 }
 
+/// The refusal of a launch or of `attach NAME --pid` on the control group
+/// at `path`, which the `unit` group `by` covers through its attachment on
+/// `cgroup` (FR-GRP-1, FR-GRP-3): the remedy first.
+fn covered_text(launcher: &str, by: &GroupKey, cgroup: &str, path: &str, pid: bool) -> String {
+    let unit = match by {
+        GroupKey::Unit(u) => u.as_str(),
+        _ => "",
+    };
+    let remedy = if pid {
+        "leave the process as it is"
+    } else {
+        "run it without polywan launch"
+    };
+    // A launch is its user's own request.
+    let reach = if !pid && place_uid(path).is_some() {
+        "everything in your session".to_owned()
+    } else {
+        format!("everything in {cgroup}")
+    };
+    format!(
+        "{remedy}. Why: the policy for {unit} applies to {reach} and takes precedence over the launcher group \"{launcher}\"; only the administrator can change that, by removing or narrowing the policy for {unit}"
+    )
+}
+
 impl<K: Kernel> Task<K> {
     /// Whether a waiting pin is a launcher or `application` group's
     /// (adopted by its record's path, 16 D4).
@@ -139,6 +172,10 @@ impl<K: Kernel> Task<K> {
 
     /// The launch part of a pass (C11).
     pub(super) async fn launch_pass(&mut self) {
+        // PolyWAN's own control group first: a `unit` group that holds it
+        // covers nothing (FR-GRP-1's precedence).
+        self.own().await;
+        self.prune_covered();
         // Pins found at the start first: never an application attached
         // twice (S7a).
         self.judge_launch_pins().await;
@@ -146,7 +183,34 @@ impl<K: Kernel> Task<K> {
         self.attach_apps().await;
         self.follow_pass().await;
         for key in std::mem::take(&mut self.watch.removing) {
-            self.remove_launch(key).await;
+            let Some(cgroup) = self.attachments.get(&key).map(|a| a.cgroup.clone()) else {
+                continue;
+            };
+            // Whether its removal was asked only for a `unit` group's
+            // cover, and is not owed for another reason as well.
+            let yielding = self.yielding.remove(&key);
+            match self.covering(&cgroup) {
+                // One that a `unit` group covers is recorded as covered
+                // once its pin is gone, not before.
+                Some((by, _)) => {
+                    if self.remove_covered(key, &by).await {
+                        tracing::info!(
+                            "the attachment of {cgroup} is removed: {by} covers it, and its policy applies there"
+                        );
+                    } else if !yielding {
+                        // Owed whatever covers it (an ended scope, a
+                        // request that failed).
+                        self.yielding.remove(&key);
+                    }
+                }
+                // The cover ended meanwhile (the unit's policy removed, its
+                // attachment gone): nothing covers it, so it stays attached
+                // and its removal is not tried again.
+                None if yielding => {
+                    tracing::info!("the attachment of {cgroup} stays: nothing covers it any more");
+                }
+                None => self.remove_launch(key).await,
+            }
         }
         let ended = std::mem::take(&mut self.watch.ended);
         if !ended.is_empty() {
@@ -158,19 +222,38 @@ impl<K: Kernel> Task<K> {
             .await;
         }
         self.ensure_watches().await;
-        let keys = if std::mem::take(&mut self.launch_all) {
+        let full = std::mem::take(&mut self.launch_all);
+        let keys = if full {
             self.launch_dirty.clear();
             self.launch_keys()
         } else {
             std::mem::take(&mut self.launch_dirty)
         };
         self.verify_launch(keys).await;
+        if full {
+            self.verify_covered().await;
+        }
         let unwatched = !self.watch.running || !self.watch.unwatched.is_empty() || !self.watch.unknown.is_empty();
-        let pending =
-            (unwatched && self.attachments.values().any(Attachment::dynamic)) || !self.watch.removing.is_empty();
+        // What a `unit` group covers is not attached, so not watched: a
+        // launch's scope is looked at by the check, and so are the covered
+        // applications while their slices' events cannot be relied on.
+        let blind = unwatched || !self.watch.refused.is_empty();
+        let pending = (unwatched && self.attachments.values().any(Attachment::dynamic))
+            || !self.watch.removing.is_empty()
+            || !self.covered.is_empty()
+            || (blind && self.apps.wants.values().any(|w| w.covered.is_some()));
         if !pending {
             self.sweep = None;
         } else if self.sweep.is_none() {
+            self.sweep = Some(Instant::now() + SWEEP);
+        }
+    }
+
+    /// The check of every launch attachment is due within [`SWEEP`]: work
+    /// found after the launch part of a pass (a removal to try again, a
+    /// covered scope to look at).
+    pub(super) fn arm_sweep(&mut self) {
+        if self.sweep.is_none() {
             self.sweep = Some(Instant::now() + SWEEP);
         }
     }
@@ -180,6 +263,7 @@ impl<K: Kernel> Task<K> {
         self.watch.unwatched.remove(&key);
         self.watch.unknown.remove(&key);
         self.watch.removing.remove(&key);
+        self.yielding.remove(&key);
         self.launch_dirty.remove(&key);
         let Some(wd) = self.watch.of.remove(&key) else {
             return;
@@ -341,6 +425,32 @@ impl<K: Kernel> Task<K> {
                     self.reattach_launch(key).await;
                 }
             }
+        }
+    }
+
+    /// The covered launch scopes that ended or were replaced are forgotten
+    /// (FR-GRP-1's precedence: shown while they live); an unreadable one is
+    /// kept.
+    async fn verify_covered(&mut self) {
+        if self.covered.is_empty() {
+            return;
+        }
+        let scopes: Vec<(String, u64)> = self.covered.iter().map(|(p, c)| (p.clone(), c.cgroup_id)).collect();
+        let ended = self
+            .k(move |k| {
+                scopes
+                    .into_iter()
+                    .filter(|(p, id)| match k.open(p) {
+                        Ok(o) => !cgroup::designates(o.inode, *id),
+                        Err(OpenError::Io(_)) => false,
+                        Err(_) => true,
+                    })
+                    .map(|(p, _)| p)
+                    .collect::<Vec<_>>()
+            })
+            .await;
+        for p in ended {
+            self.covered.remove(&p);
         }
     }
 
@@ -578,10 +688,21 @@ impl<K: Kernel> Task<K> {
                 return;
             }
         };
-        let taken = self
-            .attachments
-            .values()
-            .any(|a| a.group != group && cgroup::nested(&a.cgroup, &path));
+        // FR-GRP-1's precedence: a `unit` group's attachment covers it (a
+        // pin judged late: at a start no unit is attached yet). The pin is
+        // adopted like any other, then removed as a covered attachment is,
+        // so that its control group is shown as covered only once the
+        // unlink succeeded, and as attached, its removal retried, until
+        // then.
+        let covered = self.covering(&path);
+        let covers = self.unit_covers();
+        let taken = self.attachments.values().any(|a| {
+            a.group != group
+                && cgroup::nested(&a.cgroup, &path)
+                && !covers
+                    .iter()
+                    .any(|(k, p)| *k == a.key && *p == a.cgroup && cgroup::at_or_below(&path, p))
+        });
         match verdict {
             Verdict::Adopt if !taken && !self.attachments.contains_key(&(group, id)) => {
                 // A launch's data only on a launcher group's attachment
@@ -591,6 +712,7 @@ impl<K: Kernel> Task<K> {
                     .as_ref()
                     .and_then(|r| r.origin.clone())
                     .filter(|o| g.launcher().is_some() && origin_fits(o, &path));
+                let cgroup = path.clone();
                 self.attachments.insert(
                     (group, id),
                     Attachment {
@@ -606,8 +728,15 @@ impl<K: Kernel> Task<K> {
                     },
                 );
                 self.waiting.remove(&pin);
-                // A user's recorded launch awaits following again (D6).
-                self.follow_adopt((group, id)).await;
+                // What kept it waiting is over.
+                self.failures.remove(&(group, cgroup));
+                match covered {
+                    Some((by, _)) => {
+                        self.remove_covered((group, id), &by).await;
+                    }
+                    // A user's recorded launch awaits following again (D6).
+                    None => self.follow_adopt((group, id)).await,
+                }
             }
             Verdict::Adopt if self.attachments.get(&(group, id)).is_some_and(|a| a.pin == pin) => {
                 self.waiting.remove(&pin);
@@ -650,17 +779,33 @@ impl<K: Kernel> Task<K> {
                 );
             }
         }
+        // PolyWAN's own control group before anything is judged: one that
+        // holds it is never attached and covers nothing (decision 40 (c)).
+        self.own().await;
         // Pins found at the start are judged first, never doubled.
         if self.waiting.keys().any(|p| self.launch_pin(p)) {
             self.judge_launch_pins().await;
         }
         let mut opened = r.opened;
         let path = opened.path.clone();
-        // A pin found at the start on this control group or one around it
-        // (another group's slice whose unit is not resolved yet) is judged
-        // before anything is attached below it: never an inverted
-        // precedence that would cost that group its pin (Fable R1).
-        match self.waiting_around_held(&path, Some(opened.inode)).await {
+        // A `unit` group's attachment covers the control group (FR-GRP-1's
+        // precedence): its policy applies there, so the request is refused
+        // before anything is attached. A unit that is not attached (not
+        // resolved yet, failing, waiting for its retry) covers nothing: the
+        // request goes on under its launcher group.
+        if let Some((by, cgroup)) = self.covering(&path) {
+            return refused(
+                ErrorCode::CoveredByUnit,
+                covered_text(&r.name, &by, &cgroup, &path, r.pid),
+            );
+        }
+        // A pin of this group found at the start on this control group or
+        // one around it is judged before anything is attached there: never
+        // a second attachment of the group (S7a). Another group's waiting
+        // pin is no obstacle: a `unit` group's is no precedence until it is
+        // adopted and verified, which costs it nothing (its pin is adopted
+        // whatever yields to it, then that is removed).
+        match self.waiting_around_held(g.number, &path, Some(opened.inode)).await {
             Ok(false) => {}
             Ok(true) => {
                 return refused(
@@ -685,12 +830,21 @@ impl<K: Kernel> Task<K> {
         }
         // Another group's attachment: a launch's is verified first, it may
         // have ended (F3).
-        if let Some((with, cg)) = self.nesting_other(g.number, &path).await {
-            let how = if cg == path { "is" } else { "nests with" };
-            return refused(
-                ErrorCode::InvalidScope,
-                format!("start the program in a scope of its own: {path} {how} {cg}, which belongs to {with}"),
-            );
+        match self.nesting_other(g.number, &path).await {
+            None => {}
+            Some(apps::Nesting::Covered { by, cgroup }) => {
+                return refused(
+                    ErrorCode::CoveredByUnit,
+                    covered_text(&r.name, &by, &cgroup, &path, r.pid),
+                );
+            }
+            Some(apps::Nesting::Conflict { with, with_cgroup: cg }) => {
+                let how = if cg == path { "is" } else { "nests with" };
+                return refused(
+                    ErrorCode::InvalidScope,
+                    format!("start the program in a scope of its own: {path} {how} {cg}, which belongs to {with}"),
+                );
+            }
         }
         let existing = self
             .attachments

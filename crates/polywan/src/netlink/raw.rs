@@ -56,7 +56,8 @@ impl<'a> Iterator for Parts<'a> {
         }
         let word = |at: usize| u32::from_ne_bytes(d[off + at..off + at + 4].try_into().expect("four bytes"));
         let len = word(0) as usize;
-        if len < NLMSG_HEADER || off + len > d.len() {
+        // Not `off + len`: on 32 bits a length near 4 GiB would wrap.
+        if len < NLMSG_HEADER || len > d.len() - off {
             self.ended = true;
             return Some(Err(Malformed("message length")));
         }
@@ -131,6 +132,10 @@ mod tests {
         let mut d = done(1);
         d.extend(done(2));
         d[20..24].copy_from_slice(&64u32.to_ne_bytes());
+        let got: Vec<_> = parts(&d, true).map(|p| p.map(|p| p.seq)).collect();
+        assert_eq!(got, [Ok(1), Err(Malformed("message length"))]);
+        // The largest length, which `off + len` would wrap on 32 bits.
+        d[20..24].copy_from_slice(&u32::MAX.to_ne_bytes());
         let got: Vec<_> = parts(&d, true).map(|p| p.map(|p| p.seq)).collect();
         assert_eq!(got, [Ok(1), Err(Malformed("message length"))]);
         assert_eq!(status(&[0u8; 3]), None);

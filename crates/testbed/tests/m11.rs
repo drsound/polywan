@@ -2740,6 +2740,360 @@ fn as91_an_application_and_a_launcher_never_share_a_scope() -> Result<()> {
     Ok(())
 }
 
+/// AS-105 (the namespace cases): a slice's policy takes precedence over an
+/// `application` and a launcher policy inside it, once the slice is
+/// attached. The slice is the test user's own (`user-UID.slice`): on the
+/// test host `user.slice` itself holds root's session, where the suite and
+/// the daemon under test run, so the desktop case (vm) carries that one.
+/// A scope under the application's id kept alive by the user, across a
+/// start without pins, a reload that removes the slice's policy and one
+/// that adds it again, a start that finds the application's pin while the
+/// slice cannot be attached (the daemon run inside it: it holds PolyWAN),
+/// a start that finds the pins with the slice attachable, and a restart in
+/// the settled state; a launch and `attach --pid` before and after. Where
+/// the slice can be attached it is, in every order, never in conflict; the
+/// scopes' new sockets then carry its value; launches are refused with
+/// `covered_by_unit` before the program runs; `group_covered_by_unit` is
+/// shown, never `group_conflict` or a failed attachment; after the removal
+/// the application is attached in place and the launcher's attachment is
+/// not made again. While the slice cannot be attached, the application's
+/// pin is adopted and kept, nothing is covered, and `attach --pid` is
+/// accepted.
+#[test]
+#[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
+fn as105_a_slice_takes_precedence_over_applications_and_launches() -> Result<()> {
+    use ::polywan::doc::Code;
+    if skip_without_group_links() {
+        return Ok(());
+    }
+    let t = build();
+    let user = test_user()?;
+    let uid = user.0;
+    let _manager = UserManager::start(uid)?;
+    let slice = format!("user-{uid}.slice");
+    let slice_cg = format!("/user.slice/{slice}");
+    let slice_key = format!("unit:{slice}");
+    let (app_key, web_key) = ("application:org.test.Cov", "launcher:web");
+    let policies = |with_slice: bool| {
+        let mut p = vec![
+            app_policy("app", "org.test.Cov", "b"),
+            launcher_policy("web", "web", "b", "block"),
+        ];
+        if with_slice {
+            p.push(unit_policy("all", &slice, "c"));
+        }
+        config(&p)
+    };
+    // What any user can do: a scope under the application's id, alive
+    // before PolyWAN starts; and another scope, for the launcher.
+    let (s1, scope) = user_scope(user, "app-org.test.Cov-1.scope", &["sleep", "infinity"])?;
+    let (s2, other) = user_scope(
+        user,
+        &format!("pwt-{}-cov.scope", std::process::id()),
+        &["sleep", "infinity"],
+    )?;
+    let covered = |s: &serde_json::Value, key: &str| -> Vec<(String, String)> {
+        s["groups"]["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|g| g["key"] == key)
+            .flat_map(|g| g["covered"]["entries"].as_array().cloned().unwrap_or_default())
+            .filter_map(|c| Some((c["cgroup"].as_str()?.to_owned(), c["by"].as_str()?.to_owned())))
+            .collect()
+    };
+    // The slice attached and the application's scope covered: no conflict,
+    // no failed attachment, one program on the slice and none on the scope,
+    // whose new sockets carry the slice's value.
+    let slice_wins = |f: &Polywan, when: &str| -> Result<()> {
+        wait_attached(&t, f, &slice_key, &slice_cg)?;
+        f.wait_status(
+            &t,
+            &format!("{when}: the application covered"),
+            Duration::from_secs(10),
+            |s| {
+                covered(s, app_key).contains(&(scope.clone(), slice_key.clone()))
+                    && attached(s, app_key).is_empty()
+                    && has_finding(s, Code::GroupCoveredByUnit.as_str())
+            },
+        )
+        .with_context(|| {
+            format!(
+                "status: {}\n{}",
+                f.status().map(|s| s["groups"].to_string()).unwrap_or_default(),
+                log_tail(f)
+            )
+        })?;
+        let s = f.status()?;
+        ::polywan::doc::testing::expect_code(&s, Code::GroupCoveredByUnit);
+        let finding = s["findings"]["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|x| x["code"] == Code::GroupCoveredByUnit.as_str() && x["object"]["name"] == app_key)
+            .cloned()
+            .unwrap_or_default();
+        anyhow::ensure!(
+            finding["severity"] == "info" && finding["object"]["kind"] == "group",
+            "{when}: {finding} in {}",
+            s["findings"]["entries"]
+        );
+        for code in [Code::GroupConflict, Code::GroupAttachmentFailed] {
+            anyhow::ensure!(
+                !has_finding(&s, code.as_str()),
+                "{when}: {} shown: {}",
+                code.as_str(),
+                s["findings"]["entries"]
+            );
+        }
+        let failed: Vec<String> = f
+            .events()?
+            .into_iter()
+            .filter(|(_, kind, _)| kind == ::polywan::doc::EventType::GroupAttachmentFailed.as_str())
+            .map(|(_, _, line)| line)
+            .collect();
+        anyhow::ensure!(failed.is_empty(), "{when}: {failed:?}");
+        assert_one_program(&slice_cg, when)?;
+        anyhow::ensure!(
+            sock_create_programs(&scope)?.is_empty(),
+            "{when}: a program on the covered scope"
+        );
+        assert_through(&t, &scope, Uplink::C, when)
+    };
+    // A launch and an attachment inside the slice: refused before the
+    // program runs, with the remedy.
+    let bus = Path::new("/run/user").join(uid.to_string()).join("bus");
+    let marker = t.exec_dir()?.join("as105-ran");
+    let refused = |f: &Polywan, when: &str| -> Result<()> {
+        let out = attach_pid(&t, f, Some(user), "web", &s2.0.id().to_string())?;
+        anyhow::ensure!(
+            out.status.code() == Some(1) && stderr(&out).contains("covered_by_unit") && stderr(&out).contains(&slice),
+            "{when}: attach --pid: {} {}",
+            out.status,
+            stderr(&out)
+        );
+        if bus.exists() {
+            let program = ["/usr/bin/touch".to_owned(), marker.display().to_string()];
+            let out = launch(&t, f, Some(user), &[], "web", &program)?;
+            anyhow::ensure!(
+                out.status.code() == Some(1)
+                    && stderr(&out).contains("covered_by_unit")
+                    && stderr(&out).contains("without polywan launch")
+                    && !marker.exists(),
+                "{when}: launch: {} {} (the program ran: {})",
+                out.status,
+                stderr(&out),
+                marker.exists()
+            );
+        }
+        Ok(())
+    };
+    let in_place = |s: &serde_json::Value, key: &str, cgroup: &str| {
+        s["groups"]["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|g| g["key"] == key)
+            .flat_map(|g| g["attached"]["entries"].as_array().cloned().unwrap_or_default())
+            .any(|a| a["cgroup"] == cgroup && a["in_place"] == true)
+    };
+    // The slice's policy removed: the application attached, in place.
+    let app_attached = |f: &Polywan, when: &str| -> Result<()> {
+        f.wait_status(
+            &t,
+            &format!("{when}: the application attached in place"),
+            Duration::from_secs(10),
+            |s| in_place(s, app_key, &scope) && covered(s, app_key).is_empty() && attached(s, &slice_key).is_empty(),
+        )
+        .with_context(|| {
+            format!(
+                "status: {}\n{}",
+                f.status().map(|s| s["groups"].to_string()).unwrap_or_default(),
+                log_tail(f)
+            )
+        })?;
+        anyhow::ensure!(
+            !has_finding(&f.status()?, Code::GroupCoveredByUnit.as_str()),
+            "{when}: the finding stays"
+        );
+        anyhow::ensure!(
+            sock_create_programs(&slice_cg)?.is_empty(),
+            "{when}: the slice's program stays"
+        );
+        assert_through(&t, &scope, Uplink::B, when)
+    };
+    let api = |f: &Polywan, with_slice: bool| format!("{}{}", policies(with_slice), f.api_table("p15u", None));
+
+    // A start without pins, the scope alive (review A1's sequence).
+    let f = &mut start_launchers(&t, &policies(true), "p15u")?;
+    slice_wins(f, "a start without pins")?;
+    refused(f, "a start without pins")?;
+
+    // check-config, offline: `user.slice` beside these policies is
+    // accepted, with a warning for each of them (the names establish it).
+    let everyone = t.dir().join("as105-user-slice.toml");
+    fs::write(
+        &everyone,
+        config(&[
+            app_policy("app", "org.test.Cov", "b"),
+            launcher_policy("web", "web", "b", "block"),
+            unit_policy("everyone", "user.slice", "c"),
+        ]),
+    )?;
+    let out = succeeded(f.cli(&[
+        "check-config",
+        "--offline",
+        "--json",
+        "--config",
+        &everyone.display().to_string(),
+    ])?)?;
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    ::polywan::doc::testing::expect_code(&answer, Code::GroupCoveredByUnit);
+    for key in [app_key, web_key] {
+        anyhow::ensure!(
+            answer["findings"].as_array().into_iter().flatten().any(|x| {
+                x["code"] == Code::GroupCoveredByUnit.as_str()
+                    && x["severity"] == "warning"
+                    && x["object"]["name"] == key
+            }),
+            "no warning for {key}: {answer:#}"
+        );
+    }
+
+    // The slice's policy removed: the application in place, and a
+    // launcher's attachment made.
+    f.reload_with(&api(f, false))?;
+    app_attached(f, "the slice's policy removed")?;
+    let out = attach_pid(&t, f, Some(user), "web", &s2.0.id().to_string())?;
+    anyhow::ensure!(out.status.success(), "attach --pid: {} {}", out.status, stderr(&out));
+    wait_attached(&t, f, web_key, &other)?;
+    assert_through(&t, &other, Uplink::B, "attached by --pid before the slice's policy")?;
+
+    // A reload that adds the slice's policy: the slice attached first, the
+    // attachments inside it removed, in the reload's first pass.
+    f.reload_with(&api(f, true))?;
+    slice_wins(f, "a reload that adds the slice's policy")?;
+    let s = f.status()?;
+    anyhow::ensure!(
+        attached(&s, web_key).is_empty() && covered(&s, web_key).contains(&(other.clone(), slice_key.clone())),
+        "the launcher's scope is covered: {}",
+        s["groups"]
+    );
+    assert_through(&t, &other, Uplink::C, "the launcher's scope under the slice's policy")?;
+    anyhow::ensure!(
+        sock_create_programs(&other)?.is_empty(),
+        "a program on the covered scope"
+    );
+    anyhow::ensure!(
+        f.log()
+            .contains(&format!("{slice} is attached: removed 2 attachments inside it")),
+        "{}",
+        log_tail(f)
+    );
+    refused(f, "a reload that adds the slice's policy")?;
+
+    // Removed again: the application attached in place, the launcher's
+    // attachment not made again.
+    f.reload_with(&api(f, false))?;
+    app_attached(f, "the slice's policy removed again")?;
+    let s = f.status()?;
+    anyhow::ensure!(
+        attached(&s, web_key).is_empty() && covered(&s, web_key).is_empty(),
+        "the launcher's attachment is not made again: {}",
+        s["groups"]
+    );
+
+    // A start that finds the application's pin while the slice cannot be
+    // attached: this daemon runs in a scope of the user's slice, which
+    // therefore holds PolyWAN itself (its startup check cut short, as when
+    // the system manager does not answer in time). Only the slice's own
+    // attachment covers: the pin is adopted and kept, the application stays
+    // in its group, nothing is covered, and a launcher's attachment is
+    // accepted.
+    f.stop()?;
+    assert_eq!(group_pins(&t).len(), 1, "the application's pin: {:?}", pins(&t));
+    // A second handle on the run's daemon, kept to the end: dropping it
+    // would remove the run's directory.
+    let h = &mut t.prepare_polywan(&api(f, true))?;
+    h.use_groups(&t)?;
+    h.set_env("POLYWAN_LOG", "debug");
+    h.set_env("POLYWAN_TEST_GROUPS_CHECK_MS", "0");
+    h.run_in_slice(&t, &slice)?;
+    h.start(&t)?;
+    h.wait_installed(&t)?;
+    let when = "a start with the application's pin, the slice holding PolyWAN";
+    wait_attached(&t, h, app_key, &scope)?;
+    h.wait_status(
+        &t,
+        &format!("{when}: the slice left unattached"),
+        Duration::from_secs(10),
+        |s| has_finding(s, Code::ConfigInvalid.as_str()),
+    )
+    .with_context(|| log_tail(h))?;
+    let s = h.status()?;
+    anyhow::ensure!(
+        attached(&s, &slice_key).is_empty()
+            && covered(&s, app_key).is_empty()
+            && !has_finding(&s, Code::GroupCoveredByUnit.as_str()),
+        "{when}: {}\n{}",
+        s["groups"],
+        s["findings"]["entries"]
+    );
+    anyhow::ensure!(
+        sock_create_programs(&slice_cg)?.is_empty(),
+        "{when}: a program on the slice"
+    );
+    assert_eq!(group_pins(&t).len(), 1, "{when}: the pin is kept: {:?}", pins(&t));
+    assert_one_program(&scope, when)?;
+    assert_through(&t, &scope, Uplink::B, when)?;
+    let out = attach_pid(&t, h, Some(user), "web", &s2.0.id().to_string())?;
+    anyhow::ensure!(
+        out.status.success(),
+        "{when}: attach --pid: {} {}",
+        out.status,
+        stderr(&out)
+    );
+    wait_attached(&t, h, web_key, &other)?;
+    assert_through(&t, &other, Uplink::B, when)?;
+    h.stop()?;
+    assert_eq!(group_pins(&t).len(), 2, "both pins: {:?}", pins(&t));
+
+    // A start that finds both pins, the slice attachable: they are adopted,
+    // then removed after the slice's attachment.
+    f.write_config(&api(f, true))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    slice_wins(f, "a start with the pins")?;
+    f.wait_status(&t, "the launcher's scope covered", Duration::from_secs(10), |s| {
+        attached(s, web_key).is_empty() && covered(s, web_key).contains(&(other.clone(), slice_key.clone()))
+    })
+    .with_context(|| log_tail(f))?;
+    assert_eq!(group_pins(&t).len(), 1, "the slice's pin alone: {:?}", pins(&t));
+    assert_through(
+        &t,
+        &other,
+        Uplink::C,
+        "the launcher's scope after the start with the pins",
+    )?;
+
+    // A restart in the settled state (the slice's pin, the scope covered):
+    // the pin is no precedence until it is adopted, so the scope may be
+    // attached meanwhile; once the pin is adopted the scope is covered
+    // again, and nothing is reported as a failed attachment. A launch
+    // scope is listed for the run that removed its attachment only.
+    f.stop()?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    slice_wins(f, "a restart in the settled state")?;
+    assert_eq!(group_pins(&t).len(), 1, "the slice's pin alone: {:?}", pins(&t));
+    anyhow::ensure!(
+        covered(&f.status()?, web_key).is_empty(),
+        "launch scopes are listed for the run that removed them"
+    );
+    drop((s1, s2));
+    Ok(())
+}
+
 /// AS-91's report window for unmatched scopes (`POLYWAN_TEST_UNMATCHED_WITHIN_MS`).
 const UNMATCHED_WITHIN: Duration = Duration::from_secs(10);
 

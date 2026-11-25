@@ -419,9 +419,6 @@ table inet polywan {
 		meta mark & 0x00ff0000 @transport_00ff0000 return
 		oifname "wlan0" ct label 65 return comment "uplink wifi (id 1): connections authorised for it (FR-KS-4)"
 		oifname "usb0" ct label 66 return comment "uplink phone (id 2): connections authorised for it (FR-KS-4)"
-		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } return
-		udp sport 68 udp dport 67 return
-		udp sport 546 udp dport 547 return
 		ct state related meta l4proto { icmp, ipv6-icmp } return
 		tcp flags & rst == rst reject with tcp reset comment "TCP resets: blocked, never recorded nor counted (FR-KS-9)"
 		# FR-KS-9: the rejected packets' destinations, each update in a rule of its own before the rejects.
@@ -483,9 +480,10 @@ table inet polywan {
 		meta mark & 0x00ff0000 @transport_00ff0000 return
 		oifname "wlan0" ct label 65 return comment "uplink wifi (id 1): connections authorised for it (FR-KS-4)"
 		oifname "usb0" ct label 66 return comment "uplink phone (id 2): connections authorised for it (FR-KS-4)"
-		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } return
-		udp sport 68 udp dport 67 return
-		udp sport 546 udp dport 547 return
+		ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } return
+		ip6 hoplimit 1 icmpv6 type { mld-listener-report, mld2-listener-report } return
+		meta iif 0 udp sport 68 udp dport 67 return
+		meta iif 0 udp sport 546 udp dport 547 return
 		ct state related meta l4proto { icmp, ipv6-icmp } return
 		# The router's DNS while a bootstrap window is open (FR-KS-10).
 		meta nfproto @bootstrap meta iif 0 meta l4proto { tcp, udp } th dport { 53, 853 } return

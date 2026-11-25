@@ -4172,6 +4172,222 @@ EOF"#
     Ok(())
 }
 
+/// AS-103 (FR-ROUTE-4), the kill switch on, both families: provider A
+/// sends the router one ICMPv6 Packet Too Big per destination, quoting a
+/// foreign source, the unspecified source and the router's own address on
+/// wana. The kernel caches each exception under A's path table (the rule
+/// at B + 466 looks it up for IPv6), never in `main`, so the destination
+/// keeps its routing: no lookup of it answers with the exception. The
+/// control, the kill switch off (B + 466 back to `main`, the documented
+/// limit): the exception is cached in `main` and steers its destination
+/// through that line, and PolyWAN leaves it (deleting it would delete
+/// legitimate path MTUs too); enabling the kill switch again by reload
+/// deletes it once the old rule is gone.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as103_a_packet_too_big_on_an_uplink_steers_nothing_under_the_kill_switch() -> Result<()> {
+    let t = build_with(testbed::topology::Options {
+        ipv6_leak_sink: false,
+        ..Default::default()
+    });
+    let r = t.router();
+    let on = ks_core_config(&[Family::V4, Family::V6]).replace(
+        "overlay_kill_switch_allow_local_network = true",
+        "reconcile_interval = \"10s\"",
+    );
+    let f = ks_core_start(&t, &on, &[Family::V4, Family::V6])?;
+    // A's path table, from its rule at B + 466.
+    let path = r
+        .ip("-6 rule show pref 1466")?
+        .lines()
+        .find(|l| l.contains("oif wana"))
+        .and_then(|l| {
+            let mut w = l.split_whitespace();
+            w.find(|x| *x == "lookup")?;
+            w.next().map(str::to_owned)
+        })
+        .context("the IPv6 rule at 1466 for wana")?;
+    anyhow::ensure!(
+        path != "main",
+        "under the kill switch, 1466 looks up the path table: {path}"
+    );
+    t.wait_for("A's IPv6 path table", Duration::from_secs(30), || {
+        Ok(r.ip(&format!("-6 route show table {path}"))?.contains("default"))
+    })?;
+    let own = |dev: &str| -> Result<String> {
+        let a = r.sh(&format!(
+            "ip -6 -o addr show dev {dev} scope global | awk '{{print $4}}' | cut -d/ -f1 | head -1"
+        ))?;
+        anyhow::ensure!(!a.trim().is_empty(), "{dev}'s global IPv6 address");
+        Ok(a.trim().to_owned())
+    };
+    let send = |from: Node, to: &str, src: &str, dst: &str| {
+        t.ns(from).sh(&format!(
+            r#"python3 - <<'EOF'
+import socket, struct
+src, dst, to = "{src}", "{dst}", "{to}"
+a = lambda x: socket.inet_pton(socket.AF_INET6, x)
+inner = struct.pack("!IHBB", 6 << 28, 8, 58, 64) + a(src) + a(dst) + struct.pack("!BBHHH", 128, 0, 0, 1, 1)
+s = socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6)
+s.sendto(struct.pack("!BBHI", 2, 0, 0, 1280) + inner, (to, 0))
+EOF"#
+        ))
+    };
+    let cached = |table: &str, dst: &str| -> Result<bool> {
+        Ok(r.ip(&format!("-6 route show cache table {table}"))?.contains(dst))
+    };
+    let own_a = own("wana")?;
+    for (i, src) in ["2001:db8:99::5", "::", own_a.as_str()].into_iter().enumerate() {
+        let dst = format!("2001:db8:77::{}", i + 1);
+        send(Node::IspA, &own_a, src, &dst)?;
+        t.wait_for(
+            &format!("{dst}'s exception under {path}"),
+            Duration::from_secs(3),
+            || cached(&path, &dst),
+        )
+        .with_context(|| r.sh("ip -6 route show cache table all").unwrap_or_default())?;
+        assert!(!cached("main", &dst)?, "quoting {src}: no exception in main");
+        let got = r.sh(&format!("ip -6 route get {dst} 2>&1 || true"))?;
+        assert!(
+            !got.contains("expires"),
+            "quoting {src}: {dst}'s lookup keeps its routing: {got}"
+        );
+    }
+    // The control: the kill switch off. The exception steers only under
+    // the main table's choice of default route (one under another default
+    // is not used by unbound lookups, FR-KS-6): the line of the first one.
+    f.reload_with(&on.replace("overlay_kill_switch = true", "overlay_kill_switch = false"))?;
+    t.wait_for("1466 back to main", Duration::from_secs(10), || {
+        Ok(r.ip("-6 rule show pref 1466")?.contains("lookup main"))
+    })?;
+    let first = r.ip("-6 route show default")?;
+    let (node, dev) = if first.lines().next().unwrap_or_default().contains("dev wanb") {
+        (Node::IspB, "wanb")
+    } else {
+        (Node::IspA, "wana")
+    };
+    let dst = "2001:db8:77::9";
+    send(node, &own(dev)?, "2001:db8:99::5", dst)?;
+    t.wait_for("the exception cached in main", Duration::from_secs(3), || {
+        cached("main", dst)
+    })
+    .with_context(|| r.sh("ip -6 route show cache table all").unwrap_or_default())?;
+    let got = r.sh(&format!("ip -6 route get {dst} 2>&1 || true"))?;
+    assert!(
+        got.contains("expires") && got.contains(&format!("dev {dev}")),
+        "the documented limit: {dst} steered through {dev}: {got}"
+    );
+    // Left in place with the kill switch off: deleting it would delete
+    // legitimate path MTUs too (owner, 2026-11-25). One full
+    // reconciliation later it still steers.
+    std::thread::sleep(Duration::from_secs(12));
+    assert!(cached("main", dst)?, "with the kill switch off nothing is deleted");
+    // Enabling the kill switch by reload deletes it once the old rule at
+    // 1466 is gone, before the next full reconciliation.
+    f.reload_with(&on)?;
+    t.wait_for(
+        "it deleted after the kill switch's return",
+        Duration::from_secs(8),
+        || Ok(!cached("main", dst)?),
+    )
+    .with_context(|| f.log())?;
+    assert!(
+        !r.ip("-6 rule show pref 1466")?.contains("lookup main"),
+        "{}",
+        r.ip("-6 rule show pref 1466")?
+    );
+    drop(f);
+    Ok(())
+}
+
+/// AS-104 (FR-KS-3), the kill switch on with no overlay usable, both
+/// families: a downlink device sends UDP from port 68 to port 67 and from
+/// 546 to 547 of an internet server, and a neighbour solicitation with hop
+/// limit 255 to it: the forward stage rejects each (its counters grow),
+/// none reaches the server's provider. The router's own DHCP renewal by
+/// unicast and DHCPv6 request to provider A pass, and its neighbour
+/// discovery resolves A's gateway again after the entry is flushed.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as104_dhcp_and_neighbour_discovery_pass_for_the_router_only() -> Result<()> {
+    let t = build();
+    let r = t.router();
+    let f = ks_core_start(
+        &t,
+        &ks_core_config(&[Family::V4, Family::V6]),
+        &[Family::V4, Family::V6],
+    )?;
+    let forwarded = || -> Result<u64> {
+        let mut n = 0;
+        for fam in ["ipv4", "ipv6"] {
+            for id in [1, 2] {
+                n += r.counter("inet", "polywan", &format!("ks_forward_{id}_{fam}"))?;
+            }
+        }
+        Ok(n)
+    };
+    // What reaches provider A and the internet, counted where it arrives.
+    for n in [Node::IspA, Node::Inet] {
+        t.ns(n).sh(
+            "nft -f - <<'EOF'\ntable inet as104 {\n chain in { type filter hook prerouting priority -300;\n  udp dport { 67, 547 } counter\n  icmpv6 type nd-neighbor-solicit ip6 daddr != { fe80::/10, ff00::/8 } counter\n }\n}\nEOF",
+        )?;
+    }
+    let seen = |n: Node| -> Result<u64> {
+        let out = t.ns(n).sh("nft list chain inet as104 in")?;
+        Ok(out
+            .split("packets ")
+            .skip(1)
+            .filter_map(|s| s.split_whitespace().next()?.parse::<u64>().ok())
+            .sum())
+    };
+    let server4 = testbed::plan::server(Family::V4, 1).to_string();
+    let server6 = testbed::plan::server(Family::V6, 1).to_string();
+    let before = forwarded()?;
+    t.ns(Node::Client).sh(&format!(
+        r#"python3 - <<'EOF'
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("0.0.0.0", 68)); s.sendto(b"x" * 300, ("{server4}", 67))
+s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.bind(("::", 546)); s.sendto(b"x" * 50, ("{server6}", 547))
+s = socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6)
+s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_UNICAST_HOPS, 255)
+s.sendto(bytes([135, 0, 0, 0, 0, 0, 0, 0]) + socket.inet_pton(socket.AF_INET6, "{server6}"), ("{server6}", 0))
+EOF"#
+    ))?;
+    t.wait_for("the forward stage's rejections", Duration::from_secs(3), || {
+        Ok(forwarded()? >= before + 3)
+    })
+    .with_context(|| format!("{} -> {}", before, forwarded().unwrap_or_default()))?;
+    assert_eq!(seen(Node::Inet)?, 0, "nothing of the device's reached the internet");
+    assert_eq!(seen(Node::IspA)?, 0, "nor provider A");
+    // The router's own: a unicast renewal and a DHCPv6 request to provider A.
+    let peer4 = t
+        .ns(Node::IspA)
+        .sh("ip -4 -o addr show dev wan scope global | awk '{print $4}' | cut -d/ -f1 | head -1")?;
+    let peer6 = t
+        .ns(Node::IspA)
+        .sh("ip -6 -o addr show dev wan scope global | awk '{print $4}' | cut -d/ -f1 | head -1")?;
+    let (peer4, peer6) = (peer4.trim().to_owned(), peer6.trim().to_owned());
+    r.sh(&format!(
+        r#"python3 - <<'EOF'
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", 68)); s.sendto(b"x" * 300, ("{peer4}", 67))
+s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("::", 546)); s.sendto(b"x" * 50, ("{peer6}", 547))
+EOF"#
+    ))?;
+    t.wait_for("the router's DHCP at provider A", Duration::from_secs(3), || {
+        Ok(seen(Node::IspA)? >= 2)
+    })?;
+    // The router's own neighbour discovery: A's gateway resolved again
+    // (the probes need it) after the entry is flushed.
+    r.ip("-6 neigh flush dev wana")?;
+    t.wait_for("A's gateway resolved again", Duration::from_secs(15), || {
+        let n = r.ip("-6 neigh show dev wana")?;
+        Ok(n.lines().any(|l| l.contains("lladdr")))
+    })?;
+    drop(f);
+    Ok(())
+}
+
 /// The metric of `dev`'s IPv6 default route in the router's main table.
 fn v6_default_metric(t: &Topology, dev: &str) -> Result<Option<u32>> {
     let out = t.router().ip(&format!("-6 route show default dev {dev}"))?;

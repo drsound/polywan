@@ -421,6 +421,16 @@ fn groups(o: &mut String, s: &Value) {
                 let _ = write!(l, ", {n} {what}");
             }
         }
+        // FR-GRP-1's precedence: what a slice's or service's policy covers.
+        let covered = entries(&group["covered"]);
+        if let Some(first) = covered.first() {
+            let _ = write!(
+                l,
+                ", {} covered by {}, not attached",
+                total(&group["covered"]),
+                text(&first["by"])
+            );
+        }
         let _ = writeln!(o, "{l}");
     }
     for svc in services {
@@ -692,5 +702,30 @@ mod tests {
             assert!(d.contains(needle), "{needle:?} missing in\n{d}");
         }
         assert!(d.find("incidents").unwrap() < d.find("info: wifi").unwrap(), "{d}");
+    }
+    /// AS-105, FR-GRP-1's precedence: a group's control groups that a
+    /// `unit` group covers are counted on its line, with the group that
+    /// covers them.
+    #[test]
+    fn as105_covered_control_groups_are_shown_on_their_groups_line() {
+        let mut d = document();
+        d["groups"]["groups"] = json!([
+            {"key": "unit:user.slice", "number": 1, "unit": "user.slice",
+             "attached": {"entries": [{"cgroup": "/user.slice"}], "omitted": 0},
+             "pending": {"entries": [], "omitted": 0}, "failed": {"entries": [], "omitted": 0},
+             "covered": {"entries": [], "omitted": 0}},
+            {"key": "application:org.chromium.Chromium", "number": 2,
+             "attached": {"entries": [], "omitted": 0},
+             "pending": {"entries": [], "omitted": 0}, "failed": {"entries": [], "omitted": 0},
+             "covered": {"entries": [{"cgroup": "/user.slice/x.scope", "by": "unit:user.slice"}], "omitted": 1}}
+        ]);
+        let t = render(&d, true, now());
+        assert!(t.contains("  group unit:user.slice: 1 attached\n"), "{t}");
+        assert!(
+            t.contains(
+                "  group application:org.chromium.Chromium: 0 attached, 2 covered by unit:user.slice, not attached\n"
+            ),
+            "{t}"
+        );
     }
 }

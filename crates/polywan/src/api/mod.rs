@@ -261,6 +261,7 @@ pub fn status_of(code: ErrorCode) -> StatusCode {
         | E::NotRegistered
         | E::PeerMismatch
         | E::InvalidScope
+        | E::CoveredByUnit
         | E::SystemService
         | E::NotPermitted
         | E::NoUserManager

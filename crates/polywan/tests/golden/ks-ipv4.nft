@@ -423,9 +423,6 @@ table inet polywan {
 		meta mark & 0xff00ffff @transport_ff00ffff return
 		oifname "wana" ct label 65 return comment "uplink a (id 1): connections authorised for it (FR-KS-4)"
 		oifname "wanb" ct label 66 return comment "uplink b (id 2): connections authorised for it (FR-KS-4)"
-		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } return
-		udp sport 68 udp dport 67 return
-		udp sport 546 udp dport 547 return
 		ct state related meta l4proto { icmp, ipv6-icmp } return
 		# New forwarded connections rejected here never reach postrouting (FR-FW-7).
 		iifname "lan" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_ks_0_ipv4
@@ -485,9 +482,10 @@ table inet polywan {
 		meta mark & 0xff00ffff @transport_ff00ffff return
 		oifname "wana" ct label 65 return comment "uplink a (id 1): connections authorised for it (FR-KS-4)"
 		oifname "wanb" ct label 66 return comment "uplink b (id 2): connections authorised for it (FR-KS-4)"
-		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } return
-		udp sport 68 udp dport 67 return
-		udp sport 546 udp dport 547 return
+		ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } return
+		ip6 hoplimit 1 icmpv6 type { mld-listener-report, mld2-listener-report } return
+		meta iif 0 udp sport 68 udp dport 67 return
+		meta iif 0 udp sport 546 udp dport 547 return
 		ct state related meta l4proto { icmp, ipv6-icmp } return
 		oifname "wana" meta nfproto ipv4 counter name ks_post_1_ipv4 drop comment "uplink a (id 1), ipv4: blocked by the kill switch"
 		oifname "wana" meta nfproto ipv6 counter name ks_post_1_ipv6 drop comment "uplink a (id 1), ipv6: blocked by the kill switch"
