@@ -6,6 +6,10 @@
 # may use). Release candidates are not published (they are not
 # for production use). Only the public repository publishes. Each job can
 # be re-run: a version already published is reported and left as it is.
+# The AUR job publishes only while the repository variable AUR_PUBLISH is
+# "true" (set once the AUR account holding the key exists; until then it
+# ends with a notice, and re-running it after setting the variable
+# publishes that release).
 # Actions are pinned by commit, as in release.yml.
 name: Publish
 
@@ -85,11 +89,24 @@ jobs:
       contents: read
       attestations: read
     steps:
+      - name: AUR publication enabled
+        id: enabled
+        env:
+          AUR_PUBLISH: ${{ vars.AUR_PUBLISH }}
+        run: |
+          if [ "$AUR_PUBLISH" != true ]; then
+            echo "::notice::AUR publication is off: set the repository variable AUR_PUBLISH to true once the AUR account that maintains polywan-bin holds the key of AUR_SSH_PRIVATE_KEY, then re-run this job"
+            echo "on=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "on=true" >>"$GITHUB_OUTPUT"
+          fi
       - name: Install vercmp
+        if: steps.enabled.outputs.on == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pacman-package-manager
       - name: The release's AUR bundle, as attested by its release build
+        if: steps.enabled.outputs.on == 'true'
         # The bundle and SHA256SUMS of this release, the attestation made by
         # release.yml from this tag's commit, and exactly the three files
         # of the bundle naming this release, all checked before the key is
@@ -113,6 +130,7 @@ jobs:
           grep -qxF "_version=$version" bundle/PKGBUILD
           grep -qxF "_release=https://github.com/$GITHUB_REPOSITORY/releases/download/v\$_version" bundle/PKGBUILD
       - name: Publish in the AUR
+        if: steps.enabled.outputs.on == 'true'
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: |
