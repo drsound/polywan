@@ -26,5 +26,5 @@ Filters = [
     # them.
     'invalid-license (MIT|Apache-2.0)$',
     # Technical terms missing from the spelling dictionary.
-    "spelling-error \\('(uplinks?|multipath|nftables|config|toml)',",
+    "spelling-error \\('(uplinks?|multipath|failover|nftables|config|toml)',",
 ]
