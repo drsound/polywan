@@ -564,9 +564,9 @@ mod tests {
     #[test]
     fn as55_reserved_numbers_name_their_forget_commands() {
         let c = Arc::new(parse(TWO).unwrap());
-        let recorded: Vec<Binding> = (1..=62)
+        let recorded: Vec<Binding> = (1..=61)
             .map(|n| bound(BindingKind::Uplink, &format!("old{n}"), n))
-            .chain([bound(BindingKind::Uplink, "a", 63)])
+            .chain([bound(BindingKind::Uplink, "a", 62)])
             .collect();
         let e = resolve(c, &recorded).unwrap_err();
         assert_eq!(e.len(), 1);

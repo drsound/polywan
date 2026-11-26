@@ -540,6 +540,16 @@ async fn tcp_connect(spec: &Spec, name: &Name, target: SocketAddr, deadline: Ins
         Err(e) => return Tcp::Lost(Loss::with("socket", e)),
     };
     let _ = s.set_linger(Some(Duration::ZERO));
+    // An ICMP error ends the attempt with ECONNREFUSED as a RST does; with
+    // the error queue on, only the ICMP error leaves an entry there
+    // (Mythos L2, FR-PROBE-3).
+    let queue = match target {
+        SocketAddr::V4(_) => nix::sys::socket::setsockopt(&s, nix::sys::socket::sockopt::Ipv4RecvErr, &true),
+        SocketAddr::V6(_) => nix::sys::socket::setsockopt(&s, nix::sys::socket::sockopt::Ipv6RecvErr, &true),
+    };
+    if let Err(e) = queue {
+        return Tcp::Lost(Loss::with("error queue", e.into()));
+    }
     match s.connect(&SockAddr::from(target)) {
         Ok(()) => return Tcp::Accepted(start.elapsed()),
         Err(e) if e.raw_os_error() == Some(EINPROGRESS) => {}
@@ -562,11 +572,28 @@ async fn tcp_connect(spec: &Spec, name: &Name, target: SocketAddr, deadline: Ins
     guard.clear_ready();
     match fd.get_ref().take_error() {
         Ok(None) if fd.get_ref().peer_addr().is_ok() => Tcp::Accepted(rtt),
+        Ok(Some(e)) if e.kind() == io::ErrorKind::ConnectionRefused && icmp_error_queued(fd.get_ref()) => {
+            Tcp::Lost(Loss::with("ICMP error", e))
+        }
         Ok(Some(e)) if e.kind() == io::ErrorKind::ConnectionRefused => Tcp::Refused(rtt),
         Ok(Some(e)) => Tcp::Lost(Loss::with("connection error", e)),
         Ok(None) => Tcp::Lost(Loss::new("writable without a peer")),
         Err(e) => Tcp::Lost(Loss::with("socket error unreadable", e)),
     }
+}
+
+/// Whether the socket's error queue holds an entry: an ICMP error (from the
+/// target or any router on the path) refused the attempt, not the target's
+/// RST, which queues nothing. An unreadable queue counts as an entry (a
+/// loss).
+fn icmp_error_queued(s: &Socket) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut b = [0u8; 1];
+    let flags = nix::sys::socket::MsgFlags::MSG_ERRQUEUE | nix::sys::socket::MsgFlags::MSG_DONTWAIT;
+    !matches!(
+        nix::sys::socket::recv(s.as_raw_fd(), &mut b, flags),
+        Err(nix::errno::Errno::EAGAIN)
+    )
 }
 
 /// TCP attempt: a SYN-ACK or a RST on the attempt's own socket is a reply;
@@ -656,14 +683,22 @@ impl Icmp {
             let Ok(mut guard) = self.fd.readable().await else {
                 return;
             };
+            // Every receipt counts towards the batch, a failed one too, and
+            // only an emptied socket skips the yield (Mythos I10).
             let mut read = 0;
-            while read < BATCH
-                && let Ok(Ok((len, from))) = guard.try_io(|fd| fd.get_ref().recv_from(&mut buf))
-            {
+            let mut emptied = false;
+            while read < BATCH {
+                match guard.try_io(|fd| fd.get_ref().recv_from(&mut buf)) {
+                    Ok(Ok((len, from))) => self.deliver(&buf[..len], from.ip()),
+                    Ok(Err(_)) => {}
+                    Err(_) => {
+                        emptied = true;
+                        break;
+                    }
+                }
                 read += 1;
-                self.deliver(&buf[..len], from.ip());
             }
-            if read == BATCH {
+            if !emptied {
                 tokio::task::yield_now().await;
             }
         }

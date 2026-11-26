@@ -614,6 +614,15 @@ const EXTERNAL_GRACE: Duration = Duration::from_secs(5);
 
 /// A label clear in the conntrack lane, then the id's release in the
 /// persistence lane (FR-MARK-4, design note 10 D6).
+/// A portal-login window's sweep in the conntrack lane (FR-KS-4).
+struct Sweeping {
+    seq: u64,
+    id: UplinkId,
+    /// The line's window generation when the sweep started.
+    epoch: u64,
+    cancel: crate::flows::Cancel,
+}
+
 struct Clearing {
     seq: u64,
     key: String,
@@ -1128,6 +1137,13 @@ struct Daemon {
     offload_reported: events::Substances,
     command: Option<Active>,
     clearing: Option<Clearing>,
+    /// The lines whose ended portal-login window's connections are still
+    /// to be swept, and the sweep in the lane (FR-KS-4).
+    sweeps: crate::portal::Sweeps,
+    sweeping: Option<Sweeping>,
+    /// The local addresses' holders (FR-DISC-2): only the pass's discovery
+    /// updates them, every discovery reads them.
+    holders: discover::Holders,
     /// Keys whose clear did not complete: retried at the next full
     /// reconciliation or by a repeated `forget uplink` (FR-MARK-4).
     clear_failed: BTreeSet<String>,
@@ -1892,6 +1908,8 @@ pub async fn run(opts: Options) -> Result<()> {
     let manifest_existed = manifest.is_some();
     if opts.reset_state && !opts.dry_run {
         state_dir.reset().context("--reset-state")?;
+        // FR-DISC-2: the local addresses' holders start afresh too.
+        state::file::remove(&state::runtime_dir(&opts.lock).join(discover::HOLDERS_RECORD)).context("--reset-state")?;
     }
     // FR-MARK-4: recorded keys get their numbers back.
     let recorded = manifest.as_ref().map(|m| m.bindings.clone()).unwrap_or_default();
@@ -2193,6 +2211,9 @@ pub async fn run(opts: Options) -> Result<()> {
         offload_reported: BTreeMap::new(),
         command: None,
         clearing: None,
+        sweeps: crate::portal::Sweeps::default(),
+        holders: discover::Holders::default(),
+        sweeping: None,
         clear_failed: BTreeSet::new(),
         receipts: VecDeque::new(),
         resetting: None,
@@ -2338,6 +2359,9 @@ pub async fn run(opts: Options) -> Result<()> {
         cfg,
     };
     if opts.dry_run {
+        // FR-DISC-2: the incumbents as the start would read them, never
+        // written.
+        d.holders = discover::Holders::read(state::runtime_dir(&opts.lock), &d.boot_id);
         return d.dry_run();
     }
     // The Observer and the Reconciler (§12.2, design note 7 D2), supervised
@@ -2373,6 +2397,10 @@ pub async fn run(opts: Options) -> Result<()> {
     if !opts.dry_run {
         let rt = &mut d.offload;
         rt.ppp_clock = crate::offload::pppd::Clock::load_at_start(state::runtime_dir(&opts.lock), &d.boot_id);
+        // FR-KS-4: the sweeps a crashed run left.
+        d.sweeps = crate::portal::Sweeps::load(state::runtime_dir(&opts.lock), &d.boot_id);
+        // FR-DISC-2: the incumbents of this boot's earlier runs.
+        d.holders = discover::Holders::load(state::runtime_dir(&opts.lock), &d.boot_id);
         rt.may_hold = offload_left;
         rt.removal_failed = offload_left;
         rt.left_at_start = offload_left;
@@ -2926,7 +2954,8 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
     f.extend(checks::identification(cfg, &identification));
     // FR-DISC-3's cold-start diagnostic, without the running daemon's
     // retained gateways (its status reports those).
-    let discovered = discover::discover(cfg, &identification, &system, cfg.routing.route_protocol);
+    let holders = discover::Holders::read(runtime_dir, &state::boot_id().unwrap_or_default());
+    let discovered = discover::discover(cfg, &identification, &system, cfg.routing.route_protocol, &holders);
     f.extend(checks::gateway_findings(cfg, &identification, &system, &discovered));
     let ppp = ppp_once(cfg, &identification, &system, runtime_dir).await;
     let below = checks::below_configured(cfg, &identification, &ppp.inputs(&system.links, &system.bridge_vlans));
@@ -3566,7 +3595,13 @@ impl Daemon {
     /// memory applied to discovery's result, with the starts and ends of
     /// retention.
     fn discover(&mut self) -> (BTreeMap<PathKey, Discovered>, BTreeMap<PathKey, discover::retain::Edge>) {
-        let mut out = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
+        let mut out = discover::discover(
+            &self.cfg,
+            &self.identification,
+            &self.system,
+            self.protocol,
+            &self.holders,
+        );
         let now = std::time::Instant::now();
         let boottime_ms = now_ms();
         let mut edges = BTreeMap::new();
@@ -3587,6 +3622,7 @@ impl Daemon {
             }
         }
         self.gateways.retain(|k, _| out.contains_key(k));
+        self.holders.update(&self.cfg, &out);
         (out, edges)
     }
 
@@ -3614,7 +3650,13 @@ impl Daemon {
         };
         // The last gateways first, matched by the observed identity
         // (ifindex, source and prefix).
-        let raw = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
+        let raw = discover::discover(
+            &self.cfg,
+            &self.identification,
+            &self.system,
+            self.protocol,
+            &self.holders,
+        );
         for p in gateways.iter().flat_map(|c| &c.paths) {
             let (Some(uplink), Some(family), Some(lg)) = (
                 UplinkId::new(p.uplink),
@@ -4381,6 +4423,13 @@ impl Daemon {
                 .iter()
                 .filter(|o| !self.overlays_routing.contains(&o.interface))
                 .map(|o| o.interface.clone())
+                .collect(),
+            conflicted: self
+                .identification
+                .conflicted(&self.cfg)
+                .0
+                .into_iter()
+                .filter_map(|(device, id)| Some((device, self.cfg.uplink(id)?.name.clone())))
                 .collect(),
         }
     }
@@ -6126,6 +6175,7 @@ impl Daemon {
         // (PK10-R2).
         if self.manifest.pending_clears.is_empty()
             || self.clearing.is_some()
+            || self.sweeping.is_some()
             || self.resetting.is_some()
             || self.recovering.is_some()
             || self.reload.is_some()
@@ -6169,6 +6219,83 @@ impl Daemon {
             }
             Err(Lost::Full) => {}
             Err(Lost::Closed) => self.lost(),
+        }
+    }
+
+    /// Starts the next portal-login sweep (FR-KS-4): one job at a time in
+    /// the lane, never during a reload, for a line without an open window
+    /// once the applied table is the desired one and the kernel's readback
+    /// shows the line's gate absent (removed by the window's end, or
+    /// expired), so that no new connection gets the window's W meanwhile.
+    fn dispatch_sweep(&mut self) {
+        if self.sweeping.is_some()
+            || self.clearing.is_some()
+            || self.resetting.is_some()
+            || self.recovering.is_some()
+            || self.reload.is_some()
+            || self.applied_generation != self.desired_generation
+        {
+            return;
+        }
+        let Some(id) = self.sweeps.next(self.portal.uplink()) else {
+            return;
+        };
+        // The table applied, as acknowledged, holds no element for the
+        // line, whatever its deadline: after a suspend the deadline on
+        // CLOCK_BOOTTIME can pass while the kernel's element lives on, until
+        // the end's transaction removes it (Codex).
+        let routing = self.applied_routing();
+        let gate_absent = self
+            .nft_applied
+            .as_ref()
+            .is_some_and(|(t, _)| t.set(&nft::portal_set(id)).is_none_or(|s| s.elements.is_empty()));
+        if !gate_absent || !self.table_known(&routing) {
+            return;
+        }
+        self.cancel_transport();
+        let seq = self.next_seq();
+        let cancel = crate::flows::Cancel::default();
+        let mask = self.cfg.routing.fwmark_mask;
+        let job = worker::CtJob::Sweep {
+            seq,
+            value: mask.encode(FieldValue::path(id)),
+            mask: mask.mask(),
+            cancel: cancel.clone(),
+        };
+        match self.lanes.conntrack(job) {
+            Ok(()) => {
+                debug!(id = %id, "sweeping the ended portal-login window's connections");
+                let epoch = self.sweeps.epoch(id);
+                self.sweeping = Some(Sweeping { seq, id, epoch, cancel });
+            }
+            Err(Lost::Full) => {}
+            Err(Lost::Closed) => self.lost(),
+        }
+    }
+
+    fn swept(&mut self, seq: u64, result: crate::flows::Swept) {
+        let Some(s) = self.sweeping.take_if(|s| s.seq == seq) else {
+            return;
+        };
+        match result.incomplete {
+            None => {
+                info!(
+                    id = %s.id,
+                    deleted = result.deleted,
+                    "portal-login window ended: its connections other than TCP deleted"
+                );
+                self.sweeps.done(s.id, s.epoch);
+            }
+            // A window opened on the line meanwhile: swept after it.
+            Some(_) if self.portal.uplink() == Some(s.id) => {}
+            Some(why) => {
+                warn!(
+                    id = %s.id,
+                    deleted = result.deleted,
+                    "the sweep of the ended portal-login window's connections did not complete, retried at the next full reconciliation: {why}"
+                );
+                self.sweeps.fail(s.id);
+            }
         }
     }
 
@@ -6613,7 +6740,7 @@ impl Daemon {
         // PK10-D6: never on a snapshot that may change at once or a table
         // not known to be installed; one conntrack job at a time.
         let quiet = !routing.settling && self.table_known(&routing);
-        let held = !quiet || self.resetting.is_some() || self.clearing.is_some();
+        let held = !quiet || self.resetting.is_some() || self.clearing.is_some() || self.sweeping.is_some();
         if held && self.recovering.is_none() {
             return;
         }
@@ -7028,6 +7155,23 @@ impl Daemon {
         received: Instant,
     ) {
         use crate::portal::Refusal;
+        // FR-KS-4: the line's sweep is recorded before the table step that
+        // installs the gate, and one in progress stops.
+        if let Ok(id) = crate::portal::admit(&self.cfg, &self.drained, name)
+            && crate::portal::authorises(&self.cfg)
+            && self.portal.window().is_none_or(|w| w.id == id)
+        {
+            if let Err(e) = self.sweeps.add(id) {
+                let _ = reply.send(Answer::error(
+                    ErrorCode::Internal,
+                    format!("the portal-login window was not opened: its record could not be written: {e}"),
+                ));
+                return;
+            }
+            if let Some(s) = self.sweeping.as_ref().filter(|s| s.id == id) {
+                s.cancel.cancel();
+            }
+        }
         let refused = match crate::portal::admit(&self.cfg, &self.drained, name)
             // FR-PORTAL-1: the end counts from the request's time, not from
             // its turn in the queue (Codex PK12C-C10).
@@ -9761,7 +9905,13 @@ impl Daemon {
     /// Retention is applied to the paths `wanted` selects (discovery itself
     /// stays global: FR-DISC-2 compares paths).
     fn discover_on_copies(&self, wanted: impl Fn(&PathKey) -> bool) -> BTreeMap<PathKey, Discovered> {
-        let mut raw = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
+        let mut raw = discover::discover(
+            &self.cfg,
+            &self.identification,
+            &self.system,
+            self.protocol,
+            &self.holders,
+        );
         let now = std::time::Instant::now();
         let boottime_ms = now_ms();
         let [v4, v6] =
@@ -12414,8 +12564,10 @@ impl Daemon {
             self.nft_missing = true;
         }
         self.route_failed.clear();
-        // FR-MARK-4: pending clears are retried.
+        // FR-MARK-4: pending clears are retried, and failed sweeps
+        // (FR-KS-4).
         self.clear_failed.clear();
+        self.sweeps.retry();
         self.full_pass = true;
         self.dirty = true;
     }
@@ -13024,6 +13176,14 @@ impl Daemon {
         if let Some(e) = self.portal.reload(&self.cfg, &self.drained) {
             self.pending_events.push(e);
         }
+        // FR-KS-4: a reload that turns the kill switch on installs the open
+        // window's gate: its sweep is recorded first, or the window ends.
+        if let Some(id) = self.portal.uplink().filter(|_| crate::portal::authorises(&self.cfg))
+            && let Err(e) = self.sweeps.add(id)
+        {
+            warn!("the portal-login window ends: its record could not be written: {e}");
+            self.pending_events.extend(self.portal.end(PortalEndReason::Config));
+        }
         // The new configuration's identification before anything reads it
         // (FR-DISC-1; Fable PK12A-F4): what a reload removed leaves the
         // barrier.
@@ -13258,6 +13418,10 @@ impl Daemon {
                 self.schedule_recovery(false);
             }
             Done::Recovered { seq, result } => self.recovered(seq, result),
+            Done::Swept { seq, result } => {
+                self.swept(seq, result);
+                self.schedule_recovery(false);
+            }
             Done::IptablesRaw { seq, saved } => self.iptables_read(seq, saved),
             Done::Transport { seq, result } => self.transport_read(seq, result),
             Done::Released { seq, result, manifest } => {
@@ -13340,6 +13504,7 @@ impl Daemon {
             self.check_reload_applied();
             self.check_external_lapse();
             self.dispatch_clear();
+            self.dispatch_sweep();
             self.dispatch_wireguard();
             self.dispatch_tailscale();
             if let Some(e) = self.fatal.take() {
@@ -13649,7 +13814,13 @@ impl Daemon {
 
     fn dry_run(&mut self) -> Result<()> {
         // Cold-start view: every ready path is up (FR-HEALTH-1).
-        let discovered = discover::discover(&self.cfg, &self.identification, &self.system, self.protocol);
+        let discovered = discover::discover(
+            &self.cfg,
+            &self.identification,
+            &self.system,
+            self.protocol,
+            &self.holders,
+        );
         for (key, d) in discovered {
             let ready = d.ready.is_ok();
             let reason = d.ready.as_ref().err().copied().unwrap_or(Reason::Startup);

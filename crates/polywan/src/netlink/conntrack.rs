@@ -103,10 +103,12 @@ pub const BATCH: usize = 256;
 /// kernel charges its whole buffer (256 overflowed 208 KiB on 7.1).
 const ACK_COST: usize = 2048;
 
-/// PolyWAN's conntrack label bits (FR-UDP-2, FR-KS-4): F, R, then the
-/// member bit of uplink `id` at 64 + id.
+/// PolyWAN's conntrack label bits (FR-UDP-2, FR-KS-4): F, R, the member
+/// bit of uplink `id` at 64 + id (ids 1 to 62), and W, a portal-login
+/// window's authorisation.
 pub const BIT_F: u8 = 63;
 pub const BIT_R: u8 = 64;
+pub const BIT_W: u8 = 127;
 
 /// An entry's 128 label bits as the kernel stores them: bit n in byte
 /// n / 8 at bit n % 8 (its `unsigned long` array on a little-endian
@@ -127,9 +129,9 @@ impl Labels {
         n < 128 && self.0[usize::from(n / 8)] & (1 << (n % 8)) != 0
     }
 
-    /// The member bits as uplink ids (FR-UDP-2's M).
+    /// The member bits as uplink ids (FR-UDP-2's M), never W.
     pub fn members(&self) -> impl Iterator<Item = u8> + '_ {
-        (1..=63).filter(|id| self.has(64 + id))
+        (1..=crate::model::UplinkId::ALLOCATED).filter(|id| self.has(64 + id))
     }
 
     /// Whether any of PolyWAN's bits (63 to 127, INV-7) is set.

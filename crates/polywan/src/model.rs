@@ -56,13 +56,18 @@ impl fmt::Display for Family {
     }
 }
 
-/// Stable uplink identifier, 1 to 63 (FR-MARK-2).
+/// Stable path id of an uplink or overlay as marks carry it, 1 to 63
+/// (FR-MARK-2): every value is restored and guarded, but only 1 to
+/// [`UplinkId::ALLOCATED`] are ever allocated, since the label bit 64 + 63
+/// is W, the portal-login window's (FR-KS-4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UplinkId(u8);
 
 impl UplinkId {
     pub const MIN: u8 = 1;
     pub const MAX: u8 = 63;
+    /// The highest id PolyWAN allocates (FR-CFG-17).
+    pub const ALLOCATED: u8 = 62;
 
     pub fn new(id: u8) -> Option<UplinkId> {
         (Self::MIN..=Self::MAX).contains(&id).then_some(UplinkId(id))
@@ -147,11 +152,11 @@ pub enum NumberKind {
 }
 
 impl NumberKind {
-    /// The highest number of the kind (FR-MARK-2): 63 path ids, 31
+    /// The highest number of the kind (FR-MARK-2): 62 path ids, 31
     /// selections, 31 groups; numbering starts at 1.
     pub fn max(self) -> u8 {
         match self {
-            NumberKind::Path => UplinkId::MAX,
+            NumberKind::Path => UplinkId::ALLOCATED,
             NumberKind::Selection | NumberKind::Group => 31,
         }
     }

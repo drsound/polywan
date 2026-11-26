@@ -12,8 +12,9 @@ pub mod file;
 pub mod manifest;
 
 pub use data::{
-    CHECKPOINT_MAX_AGE_MS, Checkpoint, ClockRecord, Data, DrainState, LastGateway, OverlayRecord, PathCheckpoint,
-    Prefix, Reachability, RememberedOverlay, RunRecord, RunState, ServiceResult, StateDirRecord, WindowRecord,
+    CHECKPOINT_MAX_AGE_MS, Checkpoint, ClockRecord, Data, DrainState, Holder, HoldersRecord, LastGateway,
+    OverlayRecord, PathCheckpoint, PortalRecord, Prefix, Reachability, RememberedOverlay, RunRecord, RunState,
+    ServiceResult, StateDirRecord, WindowRecord,
 };
 pub use file::{Kind, Problem, StateError, write_atomic};
 pub use manifest::{Forgotten, Manifest, ManifestConflict, Mode, NatHistory, PendingClear, RecordedStructure};

@@ -45,6 +45,9 @@ pub enum Mismatch {
     Stages,
     /// The transport sets differ from the derivation (FR-KS-8).
     Transports,
+    /// The set of devices in an identity conflict differs from the
+    /// identification (FR-KS-1).
+    Conflicted,
 }
 
 impl Mismatch {
@@ -65,6 +68,7 @@ impl Mismatch {
             ),
             Mismatch::Stages => "the loaded table has no kill switch, which the configuration turns on; until then traffic can leave the lines outside the VPN.".into(),
             Mismatch::Transports => "the loaded table's sets of VPN transports differ from what PolyWAN derives now; until then a VPN can fail to connect, or traffic with an old transport mark can leave outside it.".into(),
+            Mismatch::Conflicted => "the loaded table's set of devices in an identity conflict with a line differs from what PolyWAN sees now; until then traffic can leave such a device outside the VPN, or a device no longer in a conflict stays blocked.".into(),
         }
     }
 
@@ -87,6 +91,7 @@ impl Mismatch {
             },
             Mismatch::Stages => "kill switch stages missing".into(),
             Mismatch::Transports => "transport sets differ".into(),
+            Mismatch::Conflicted => "the set of devices in an identity conflict differs".into(),
         }
     }
 }
@@ -231,6 +236,9 @@ impl Canon {
         }))
     }
 }
+
+/// The prefix of the identity conflicts' chains (FR-KS-1).
+const CONFLICT_CHAIN: &str = "ks_conflict_";
 
 fn path_id(v: u8) -> Option<u8> {
     (1..=63).contains(&v).then_some(v)
@@ -422,6 +430,9 @@ fn expand(c: &mut Canon, sets: &Sets) {
 struct Chains {
     base: Vec<(String, u8, i64, String)>,
     rules: BTreeMap<String, Vec<Canon>>,
+    /// The devices of the identity conflicts' set (FR-KS-1), `None` when
+    /// the table has no such set or its elements cannot be read.
+    conflicted: Option<BTreeSet<String>>,
 }
 
 impl Chains {
@@ -483,6 +494,7 @@ impl Chains {
                 })
                 .collect(),
             rules: t.chains.iter().map(|c| (c.name.to_owned(), rules(c))).collect(),
+            conflicted: sets.names.get(nft::CONFLICTED).cloned(),
         }
     }
 
@@ -534,7 +546,12 @@ impl Chains {
                     .push(canon);
             }
         }
-        Chains { base, rules }
+        let conflicted = sets.names.get(nft::CONFLICTED).cloned();
+        Chains {
+            base,
+            rules,
+            conflicted,
+        }
     }
 
     /// The rules in evaluation order: the base chains by hook and
@@ -575,10 +592,62 @@ impl Chains {
             .iter()
             .filter(|(_, h, p, kind)| *h == hook_order(hook.word()) && *p == 0 && kind == "filter")
             .any(|(name, ..)| {
+                // The identity conflicts' chains apart: their verdicts guard
+                // only the devices of their set (FR-KS-1).
+                let mut seen: BTreeSet<String> = self
+                    .rules
+                    .keys()
+                    .filter(|n| n.starts_with(CONFLICT_CHAIN))
+                    .cloned()
+                    .collect();
                 let mut out = Vec::new();
-                self.visit(name, &mut BTreeSet::new(), &mut out);
+                self.visit(name, &mut seen, &mut out);
                 out.iter()
                     .any(|r| !r.tcp_rst && r.verdict.as_deref().is_some_and(|v| v.starts_with(verdict)))
+            })
+    }
+
+    /// Whether a filter base chain on `hook` at priority 0 jumps to an
+    /// identity conflicts' chain that reaches a verdict starting with
+    /// `verdict` (FR-KS-1).
+    fn conflict_stage(&self, hook: Hook, verdict: &str) -> bool {
+        let target = format!(
+            "{CONFLICT_CHAIN}{}",
+            match hook {
+                Hook::Forward => "forward",
+                Hook::Output => "output",
+                _ => "post",
+            }
+        );
+        // The jump selects exactly the set's devices: `oifname @conflicted`
+        // and nothing else (Codex: a jump with another selector leaves the
+        // set unused).
+        let selects = |r: &Canon| {
+            let bare = Canon {
+                oif: r.oif.clone(),
+                verdict: r.verdict.clone(),
+                comment: r.comment.clone(),
+                ..Canon::default()
+            };
+            *r == bare
+                && r.verdict.as_deref() == Some(format!("jump {target}").as_str())
+                && r.oif.as_ref().is_some_and(|o| {
+                    o.len() == 1 && o.iter().all(|n| n == "@conflicted" || n.starts_with("@conflicted="))
+                })
+        };
+        self.base
+            .iter()
+            .filter(|(_, h, p, kind)| *h == hook_order(hook.word()) && *p == 0 && kind == "filter")
+            .any(|(name, ..)| {
+                let mut out = Vec::new();
+                self.visit(name, &mut BTreeSet::new(), &mut out);
+                out.iter().any(|r| selects(r))
+                    && self
+                        .rules
+                        .get(&target)
+                        .into_iter()
+                        .flatten()
+                        .any(|r| !r.tcp_rst && r.verdict.as_deref().is_some_and(|v| v.starts_with(verdict)))
             })
     }
 }
@@ -941,12 +1010,18 @@ pub fn compare(
     if cfg.routing.overlay_kill_switch
         && !(have.stage(Hook::Forward, "reject")
             && have.stage(Hook::Output, "reject")
-            && have.stage(Hook::Postrouting, "drop"))
+            && have.stage(Hook::Postrouting, "drop")
+            && have.conflict_stage(Hook::Forward, "reject")
+            && have.conflict_stage(Hook::Output, "reject")
+            && have.conflict_stage(Hook::Postrouting, "drop"))
     {
         out.insert(Mismatch::Stages);
     }
     if !cfg.overlays.is_empty() && transports_differ {
         out.insert(Mismatch::Transports);
+    }
+    if cfg.routing.overlay_kill_switch && want.conflicted != have.conflicted {
+        out.insert(Mismatch::Conflicted);
     }
     out.into_iter().collect()
 }
@@ -1016,6 +1091,7 @@ mod tests {
         let chains = |rules: Vec<Canon>| Chains {
             base: vec![("ks_output".into(), hook_order("output"), 0, "filter".into())],
             rules: BTreeMap::from([("ks_output".to_owned(), rules)]),
+            conflicted: None,
         };
         let logged = rule(
             r#"[{"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":"wana"}},{"log":{"prefix":"ks "}},{"reject":{"type":"tcp reset"}}]"#,

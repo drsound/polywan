@@ -417,6 +417,8 @@ pub struct Runtime {
     /// finding yet, one read at a time; whether one completed.
     pub pppd: BTreeMap<PppDevice, ppp::Finding>,
     pub pppoe_sessions: BTreeSet<String>,
+    /// Whether the last read of `/proc/net/pppoe` failed (logged once).
+    pub sessions_unread: bool,
     pub ppp_clock: pppd::Clock,
     pub read_due: bool,
     pub read_flight: Option<ReadFlight>,
@@ -447,7 +449,10 @@ pub const READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10
 #[derive(Clone, Debug)]
 pub struct Read {
     pub pppd: BTreeMap<PppDevice, ppp::Finding>,
-    pub sessions: BTreeSet<String>,
+    /// None when `/proc/net/pppoe` could not be read or was larger than
+    /// read: the last sessions are kept (Mythos L11: any local user can
+    /// add sessions until the bound is passed).
+    pub sessions: Option<BTreeSet<String>>,
     pub clock: pppd::Clock,
     pub udp_timeouts: Option<(u64, u64)>,
     /// Whether `/proc/net/pfkey` exists (night decision 28).
@@ -468,9 +473,9 @@ pub fn read(
 ) -> Read {
     clock.observe();
     let sessions = if configured.is_empty() {
-        BTreeSet::new()
+        Some(BTreeSet::new())
     } else {
-        ppp::read_session_devices().unwrap_or_default()
+        ppp::read_session_devices()
     };
     let paths = pppd::Paths::system();
     let is_ether = |n: &str| ether.contains(n);
@@ -596,7 +601,7 @@ impl Runtime {
     pub fn read_failed(&mut self, asked: BTreeSet<PppDevice>) {
         let read = Read {
             pppd: asked.into_iter().map(|d| (d, ppp::Finding::Unknown)).collect(),
-            sessions: self.pppoe_sessions.clone(),
+            sessions: Some(self.pppoe_sessions.clone()),
             clock: self.ppp_clock.clone(),
             udp_timeouts: self.udp_timeouts,
             pfkey: self.pfkey,
@@ -607,7 +612,16 @@ impl Runtime {
     /// A read's results.
     pub fn take_read(&mut self, read: Read) {
         self.pppd = read.pppd;
-        self.pppoe_sessions = read.sessions;
+        match read.sessions {
+            Some(s) => {
+                self.pppoe_sessions = s;
+                self.sessions_unread = false;
+            }
+            None if !std::mem::replace(&mut self.sessions_unread, true) => tracing::warn!(
+                "/proc/net/pppoe cannot be read, or lists more PPPoE sessions than PolyWAN reads (about 1 500, other accounts' included): the PPPoE lines keep the sessions last read"
+            ),
+            None => {}
+        }
         self.ppp_clock = read.clock;
         self.read_once = true;
     }

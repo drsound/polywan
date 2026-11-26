@@ -3,17 +3,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 
 use netlink_packet_route::route::RouteProtocol;
 
 use crate::config::{AutoOr, PathSettings, Resolved, ResolvedUplink};
 use crate::health::Reason;
 use crate::identify::{Block, Identification};
-use crate::model::{Family, PathKey};
+use crate::model::{Family, PathKey, UplinkId};
 use crate::netlink::NexthopMessage;
 use crate::netlink::msg::{ObservedAddress, ObservedRoute, TABLE_MAIN, host_len};
 use crate::plan::ReadyPath;
-use crate::state::{Prefix, Reachability};
+use crate::state::{Holder, HoldersRecord, Kind, Prefix, Reachability};
 use crate::system::System;
 
 /// The discovered state of one path.
@@ -92,13 +93,128 @@ pub struct ChosenRoute {
     pub expires_at: Option<std::time::Instant>,
 }
 
+/// The holder of each local address (FR-DISC-2): the uplink whose ready
+/// path had it first, kept while that path still has it, whatever its
+/// readiness, and dropped when the address leaves it. An address in the
+/// local sets of several paths stays with its holder; the other paths are
+/// not ready (`address_conflict`). Kept in the runtime directory's holders
+/// record for this boot, by uplink name, so that a restart keeps the
+/// incumbent; `--reset-state` removes it, `cleanup` keeps it (its names
+/// are checked against the configuration).
+#[derive(Debug, Default)]
+pub struct Holders {
+    by_address: BTreeMap<IpAddr, String>,
+    /// The record lags the map (a write failed): written again at the
+    /// next update.
+    unsaved: bool,
+    /// The record's path and the boot's identifier, when it is written.
+    record: Option<(PathBuf, String)>,
+}
+
+/// The holders record's name in the runtime directory.
+pub const HOLDERS_RECORD: &str = "holders";
+
+impl Holders {
+    /// The holders this boot's earlier runs recorded in `runtime_dir`,
+    /// recorded there from now on; a record of another boot, or one that
+    /// cannot be read, is ignored (the first declared uplink then wins a
+    /// conflict).
+    pub fn load(runtime_dir: &Path, boot_id: &str) -> Holders {
+        Holders {
+            record: Some((runtime_dir.join(HOLDERS_RECORD), boot_id.to_owned())),
+            ..Holders::read(runtime_dir, boot_id)
+        }
+    }
+
+    /// The holders recorded, never written (online `check-config`).
+    pub fn read(runtime_dir: &Path, boot_id: &str) -> Holders {
+        let path = runtime_dir.join(HOLDERS_RECORD);
+        let by_address = match crate::state::file::read_current::<HoldersRecord>(&path, Kind::Holders) {
+            Ok(Some(r)) if r.boot_id == boot_id => r.holders.into_iter().map(|h| (h.address, h.uplink)).collect(),
+            Ok(_) => BTreeMap::new(),
+            Err(e) => {
+                tracing::debug!("{e}");
+                BTreeMap::new()
+            }
+        };
+        Holders {
+            by_address,
+            unsaved: false,
+            record: None,
+        }
+    }
+
+    /// The configured uplink holding `address`.
+    fn holder(&self, config: &Resolved, address: IpAddr) -> Option<UplinkId> {
+        let name = self.by_address.get(&address)?;
+        config.uplinks.iter().find(|u| &u.name == name).map(|u| u.id)
+    }
+
+    /// Updates the holders from a pass's discovery (FR-DISC-2): a holder
+    /// whose path still has its address keeps it; a ready path acquires
+    /// its addresses that no one holds.
+    pub fn update(&mut self, config: &Resolved, discovered: &BTreeMap<PathKey, Discovered>) {
+        let path_has = |id: UplinkId, a: &IpAddr| {
+            discovered
+                .get(&PathKey {
+                    uplink: id,
+                    family: Family::of(*a),
+                })
+                .is_some_and(|d| d.local_addresses.contains(a))
+        };
+        let mut next: BTreeMap<IpAddr, String> = self
+            .by_address
+            .iter()
+            .filter(|(a, _)| self.holder(config, **a).is_some_and(|id| path_has(id, a)))
+            .map(|(a, n)| (*a, n.clone()))
+            .collect();
+        for u in &config.uplinks {
+            for family in u.families() {
+                let Some(d) = discovered.get(&PathKey { uplink: u.id, family }) else {
+                    continue;
+                };
+                if d.ready.is_ok() {
+                    for a in &d.local_addresses {
+                        next.entry(*a).or_insert_with(|| u.name.clone());
+                    }
+                }
+            }
+        }
+        if next != self.by_address || self.unsaved {
+            self.by_address = next;
+            self.save();
+        }
+    }
+
+    fn save(&mut self) {
+        let Some((path, boot_id)) = &self.record else {
+            return;
+        };
+        let r = HoldersRecord {
+            boot_id: boot_id.clone(),
+            holders: self
+                .by_address
+                .iter()
+                .map(|(a, n)| Holder {
+                    address: *a,
+                    uplink: n.clone(),
+                })
+                .collect(),
+        };
+        self.unsaved = crate::state::file::write(path, Kind::Holders, &r)
+            .inspect_err(|e| tracing::warn!("{e}; written again at the next discovery"))
+            .is_err();
+    }
+}
+
 /// Discovers every configured path, on the devices `identification`
-/// matches (FR-DISC-1).
+/// matches (FR-DISC-1), with the addresses' holders (FR-DISC-2).
 pub fn discover(
     config: &Resolved,
     identification: &Identification,
     system: &System,
     own_protocol: u8,
+    holders: &Holders,
 ) -> BTreeMap<PathKey, Discovered> {
     let mut out = BTreeMap::new();
     for u in &config.uplinks {
@@ -108,17 +224,23 @@ pub fn discover(
             out.insert(PathKey { uplink: u.id, family }, d);
         }
     }
-    // FR-DISC-2: an address in the local sets of two paths of the same
-    // family makes both paths not ready.
-    let keys: Vec<PathKey> = out.keys().copied().collect();
-    let mut conflicted = BTreeSet::new();
-    for (i, a) in keys.iter().enumerate() {
-        for b in &keys[i + 1..] {
-            if a.family == b.family && !out[a].local_addresses.is_disjoint(&out[b].local_addresses) {
-                conflicted.insert(*a);
-                conflicted.insert(*b);
-            }
+    // FR-DISC-2: an address in the local sets of several paths stays with
+    // its holder when it is one of them, otherwise with the uplink declared
+    // first; every other path is not ready.
+    let mut sharing: BTreeMap<IpAddr, Vec<PathKey>> = BTreeMap::new();
+    for (k, d) in &out {
+        for a in &d.local_addresses {
+            sharing.entry(*a).or_default().push(*k);
         }
+    }
+    let rank = |id: UplinkId| config.uplinks.iter().position(|u| u.id == id);
+    let mut conflicted = BTreeSet::new();
+    for (a, keys) in sharing.into_iter().filter(|(_, k)| k.len() > 1) {
+        let keeper = holders
+            .holder(config, a)
+            .filter(|h| keys.iter().any(|k| k.uplink == *h))
+            .or_else(|| keys.iter().map(|k| k.uplink).min_by_key(|id| rank(*id)));
+        conflicted.extend(keys.into_iter().filter(|k| Some(k.uplink) != keeper));
     }
     for k in conflicted {
         if let Some(d) = out.get_mut(&k) {

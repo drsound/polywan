@@ -1767,6 +1767,7 @@ fn fr_ks_6_the_tail_follows_the_family_handoffs() {
     // Kill-switch artifacts, and cleanup.
     let kinds = kill_switch_kinds(Layout::of(&dual));
     for k in [
+        RuleKind::FinalGuard,
         RuleKind::TailAnchor,
         RuleKind::TailBypass,
         RuleKind::TailGuard,

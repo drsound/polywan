@@ -90,7 +90,8 @@ Any handshake other than `effective` makes the status `degraded` with `handshake
 
 - commands of the service that run before PolyWAN's handshake (earlier `ExecStartPre=` lines) and sockets that systemd creates for it (socket activation);
 - processes of an earlier run that the service's `KillMode=` left in its control group: the sockets they created before the attachment stay unmarked, although the status shows the service as `attached` once its handshake reuses that attachment;
-- the user's own services (`systemctl --user`): `unit` selects system services and slices only.
+- the user's own services (`systemctl --user`): `unit` selects system services and slices only;
+- work the service has done outside its control group: a `crontab` or `at` job, a login over `ssh localhost`, a program a D-Bus activation starts, a lingering user manager of its account. A `unit` policy follows the control group, it does not confine an account: to keep a service account's traffic in a selection, add a `user` policy for the account beside it.
 
 **A slice that holds PolyWAN.** `check-config`, startup and `reload` refuse a `unit` that names a slice containing `polywan.service` (`system.slice`, for example), because PolyWAN's own connections (health checks, DNS, email) would then follow that group's policies. They ask the system manager, which may not answer in time on a busy system or early at boot; whatever they could see, PolyWAN never attaches a control group that holds its own process: such a group stays unattached, its processes follow none of its policies, and the status is `degraded` with `config_invalid`, naming the group, until you correct the configuration. Name a narrower slice, or the services themselves.
 

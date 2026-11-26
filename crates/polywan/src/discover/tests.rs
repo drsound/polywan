@@ -144,6 +144,7 @@ fn run(cfg: &Resolved, s: &System) -> BTreeMap<PathKey, Discovered> {
         &crate::identify::identify(cfg, &s.links, &Default::default()),
         s,
         249,
+        &Default::default(),
     )
 }
 
@@ -418,13 +419,52 @@ fn static_source_on_another_interface_and_conflicts() {
     assert_eq!(d[&key(1)].ready.unwrap().source, v4([198, 51, 100, 1]));
     assert!(d[&key(1)].local_addresses.contains(&v4([198, 51, 100, 1])));
 
-    // The same address on both uplinks: both paths not ready.
+    // The same address on both uplinks, no holder: the uplink declared
+    // first keeps it, the other path is not ready.
     let mut s = system();
     let dup = addr(9, [192, 0, 2, 2], AddressFlags::Permanent);
     s.addresses.insert((9, dup.address), dup);
-    let d = run(&config::resolved(CONFIG), &s);
-    assert_eq!(d[&key(1)].ready, Err(Reason::AddressConflict));
+    let cfg = config::resolved(CONFIG);
+    let d = run(&cfg, &s);
+    assert!(d[&key(1)].ready.is_ok(), "{:?}", d[&key(1)].ready);
     assert_eq!(d[&key(2)].ready, Err(Reason::AddressConflict));
+    // c holding it: c keeps it, a is not ready.
+    let ident = crate::identify::identify(&cfg, &s.links, &Default::default());
+    let mut holders = Holders::default();
+    holders.by_address.insert(v4([192, 0, 2, 2]), "c".into());
+    let d = discover(&cfg, &ident, &s, 249, &holders);
+    assert_eq!(d[&key(1)].ready, Err(Reason::AddressConflict));
+    assert_ne!(d[&key(2)].ready, Err(Reason::AddressConflict));
+}
+
+/// FR-DISC-2's holders: acquired by a ready path, kept while the path has
+/// the address whatever its readiness, dropped when the address leaves
+/// it, and only for configured uplinks.
+#[test]
+fn holders_follow_the_paths() {
+    let cfg = config::resolved(CONFIG);
+    let mut d = run(&cfg, &system());
+    let a = v4([192, 0, 2, 2]);
+    let mut h = Holders::default();
+    h.update(&cfg, &d);
+    assert_eq!(
+        h.holder(&cfg, a),
+        Some(UplinkId::new(1).unwrap()),
+        "acquired when ready"
+    );
+    d.get_mut(&key(1)).unwrap().ready = Err(Reason::CarrierLost);
+    h.update(&cfg, &d);
+    assert_eq!(
+        h.holder(&cfg, a),
+        Some(UplinkId::new(1).unwrap()),
+        "kept while not ready"
+    );
+    d.get_mut(&key(1)).unwrap().local_addresses.remove(&a);
+    h.update(&cfg, &d);
+    assert_eq!(h.holder(&cfg, a), None, "dropped with the address");
+    h.by_address.insert(a, "gone".into());
+    h.update(&cfg, &d);
+    assert_eq!(h.by_address.get(&a), None, "an uplink no longer configured");
 }
 
 const CONFIG_V6: &str = r#"[[downlink]]

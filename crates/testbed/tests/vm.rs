@@ -6910,6 +6910,32 @@ fn as89_registered_services_under_the_packaged_unit() {
             let journal = unit_journal(m, "pwt-a.service")?;
             ensure!(!kept_from_starting(&journal), "pwt-a: {journal}");
 
+            // Mythos L1: an unprivileged account's unicast copy of the bus's
+            // "systemd left" signal, sent to the daemon's connection, is not
+            // taken for the bus's own (the manager stays reachable).
+            let lost = "the system manager is not reachable";
+            let count = |m: &Machine| -> Result<usize> {
+                Ok(m.sh(&format!(
+                    "journalctl -u polywan --no-pager -o cat | grep -c '{lost}' || true"
+                ))?
+                .trim()
+                .parse()
+                .unwrap_or(0))
+            };
+            let before = count(m)?;
+            let forged = m.sh(
+                "for n in $(busctl --system --no-legend list | awk '$3 == \"polywan\" && $1 ~ /^:/ {print $1}'); do \
+                 setpriv --reuid=65534 --regid=65534 --clear-groups \
+                 busctl --system emit --destination=\"$n\" /org/freedesktop/DBus org.freedesktop.DBus NameOwnerChanged \
+                 sss org.freedesktop.systemd1 :1.1 '' && echo sent; done",
+            )?;
+            ensure!(forged.contains("sent"), "the forged signal was not sent: {forged}");
+            m.sleep(Duration::from_secs(3));
+            ensure!(
+                count(m)? == before,
+                "a forged NameOwnerChanged cut the system manager off"
+            );
+
             // The alias pointed at another unit: the group follows it at the
             // manager reload; removed: an unknown service, with Alias=.
             m.sh(

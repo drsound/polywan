@@ -20,7 +20,7 @@ use testbed::traffic::UdpFlows;
 #[macro_use]
 mod common;
 use ::polywan::doc::Code;
-use ::polywan::netlink::conntrack::{BIT_F, BIT_R, Entry};
+use ::polywan::netlink::conntrack::{BIT_F, BIT_R, BIT_W, Entry};
 use common::*;
 
 /// A datagram every 500 ms keeps each entry well within UDP's 30 s
@@ -1015,10 +1015,11 @@ fn as75_kill_switch_and_a_total_outage() -> Result<()> {
 }
 
 /// AS-75's successive portal-login windows on two uplinks with the kill
-/// switch on (FR-UDP-3): an unclaimed flow opened during a's window carries
-/// a's bit (its authorisation) and F; with b's window open (b healthy and
-/// other than a), a's failure keeps it: entries with an M bit are treated
-/// as claimed, so D, true for b's window, does not apply to them.
+/// switch on (FR-UDP-3, FR-KS-4): an unclaimed flow opened during a's
+/// window carries F, R and W (no member bit); the end of a's window deletes
+/// its entry, and once b's window is open the flow's next datagram opens a
+/// new connection through b, authorised by b's window; a's failure then
+/// deletes nothing.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as75_successive_portal_windows_under_the_kill_switch() -> Result<()> {
@@ -1041,21 +1042,28 @@ fn as75_successive_portal_windows_under_the_kill_switch() -> Result<()> {
     };
     window("a", &[])?;
     let (flows, before) = labelled_flows(&t, fam, &[(5711, 4)])?;
-    let a = 64 + 1;
     assert_eq!(
         bits(&before[0]),
-        [BIT_F, BIT_R, a],
+        [BIT_F, BIT_R, BIT_W],
         "unclaimed, authorised by a's window"
     );
     window("a", &["--end"])?;
+    t.wait_for("the entry of a's window deleted", Duration::from_secs(10), || {
+        Ok(!kept(&t, &before[0])?)
+    })
+    .with_context(|| f.log())?;
     window("b", &[])?;
+    let b_value = 2 << polywan::mask().trailing_zeros();
+    let through_b = wait_entry(&t, lan_client(fam), 5711, "authorised by b's window", |e| {
+        e.labels.is_some_and(|l| l.has(BIT_W)) && e.mark & polywan::mask() == b_value
+    })?;
     let cursor = f.latest_event()?;
     t.upstream_down(Uplink::A)?;
     wait_state(&f, &t, "a", &[fam], "down", Duration::from_secs(10))?;
     f.wait_event(cursor, "udp_flows_recovered", "deleted", 1, Duration::from_secs(25))
         .with_context(|| f.log())?;
-    assert!(kept(&t, &before[0])?, "not deleted on b's window's basis");
-    assert_deleted(&f, cursor, 0, "the first window's entry")?;
+    assert!(kept(&t, &through_b)?, "b's window's entry");
+    assert_deleted(&f, cursor, 0, "nothing of a's left")?;
     drop(flows);
     t.upstream_up(Uplink::A)?;
     f.stop()?;

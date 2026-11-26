@@ -857,13 +857,17 @@ fn ppp_findings_belong_to_one_device() {
     assert!(rt.read_pending(&configured), "before the first read");
     let read = Read {
         pppd: [(("ppp0".to_owned(), 4), Finding::Pppoe { device: "eth0".into() })].into(),
-        sessions: ["eth0".to_owned()].into(),
+        sessions: Some(["eth0".to_owned()].into()),
         clock: pppd::Clock::default(),
         udp_timeouts: None,
         pfkey: false,
     };
-    rt.take_read(read);
+    rt.take_read(read.clone());
     assert!(rt.read_pending(&configured), "the read was the earlier ppp0's");
+    // Mythos L11: sessions that cannot be read (beyond the bound) keep the
+    // last ones.
+    rt.take_read(Read { sessions: None, ..read });
+    assert_eq!(rt.pppoe_sessions, BTreeSet::from(["eth0".to_owned()]));
     rt.read_failed(configured.clone());
     assert!(!rt.read_pending(&configured));
     assert_eq!(rt.ppp_identities(&configured, None)["ppp0"], PppIdentity::Unidentified);

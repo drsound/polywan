@@ -11,6 +11,14 @@ table inet polywan {
 		comment "downlink lan, ipv4: new forwarded connections rejected by the kill switch (FR-FW-7)"
 	}
 
+	counter ks_forward_conflict_ipv4 {
+		comment "ipv4: devices in an identity conflict, blocked by the kill switch's forward stage"
+	}
+
+	counter ks_forward_conflict_ipv6 {
+		comment "ipv6: devices in an identity conflict, blocked by the kill switch's forward stage"
+	}
+
 	counter ks_forward_1_ipv4 {
 		comment "uplink a (id 1), ipv4: blocked by the kill switch's forward stage"
 	}
@@ -27,6 +35,14 @@ table inet polywan {
 		comment "uplink b (id 2), ipv6: blocked by the kill switch's forward stage"
 	}
 
+	counter ks_output_conflict_ipv4 {
+		comment "ipv4: devices in an identity conflict, blocked by the kill switch's output stage"
+	}
+
+	counter ks_output_conflict_ipv6 {
+		comment "ipv6: devices in an identity conflict, blocked by the kill switch's output stage"
+	}
+
 	counter ks_output_1_ipv4 {
 		comment "uplink a (id 1), ipv4: blocked by the kill switch's output stage"
 	}
@@ -41,6 +57,14 @@ table inet polywan {
 
 	counter ks_output_2_ipv6 {
 		comment "uplink b (id 2), ipv6: blocked by the kill switch's output stage"
+	}
+
+	counter ks_post_conflict_ipv4 {
+		comment "ipv4: devices in an identity conflict, blocked by the kill switch's final stage"
+	}
+
+	counter ks_post_conflict_ipv6 {
+		comment "ipv6: devices in an identity conflict, blocked by the kill switch's final stage"
 	}
 
 	counter ks_post_1_ipv4 {
@@ -69,6 +93,11 @@ table inet polywan {
 		type ifname
 		comment "the uplinks' current interface names (FR-FW-5)"
 		elements = { "wana", "wanb" }
+	}
+
+	set conflicted {
+		type ifname
+		comment "the devices in an identity conflict with a declared uplink (FR-KS-1)"
 	}
 
 	set user_fields {
@@ -248,8 +277,8 @@ table inet polywan {
 		meta nfproto ipv4 iifname "wanb" ct direction original ct mark set ct mark & 0xff00ffff | 0x00020000 meta mark set meta mark & 0xff00ffff | 0x00020000 return comment "uplink b (id 2), ipv4: inbound"
 		iifname "wg0" ct direction original ct mark set ct mark & 0xff00ffff | 0x00030000 meta mark set meta mark & 0xff00ffff | 0x00030000 return comment "overlay wg0 (id 3): inbound"
 		# Unclaimed connections during a portal-login window (FR-KS-4).
-		iifname @downlinks ct direction original meta nfproto @portal_1 ct label set 65 comment "uplink a (id 1): portal-login window"
-		iifname @downlinks ct direction original meta nfproto @portal_2 ct label set 66 comment "uplink b (id 2): portal-login window"
+		iifname @downlinks ct direction original meta nfproto @portal_1 ct label set 127 comment "uplink a (id 1): portal-login window"
+		iifname @downlinks ct direction original meta nfproto @portal_2 ct label set 127 comment "uplink b (id 2): portal-login window"
 		# Unclaimed UDP: classified by the default stage (FR-UDP-2).
 		iifname @downlinks ct direction original meta l4proto udp ct label set 63 ct label set 64 return
 	}
@@ -409,12 +438,13 @@ table inet polywan {
 		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 @user_fields ct state new ct direction original ct mark & 0x00ff0000 == 0x00000000 oifname "wanb" reject with icmpx admin-prohibited comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
 		meta nfproto ipv6 meta skuid 34 meta mark & 0x00ff0000 @user_fields return comment "local policy backups only via a: selection uplink:a (1), ipv6 (not managed), terminal"
 		# Unclaimed connections during a portal-login window (FR-KS-4).
-		meta nfproto ipv4 ct direction original ct mark & 0x00ff0000 == 0x00000000 meta nfproto @portal_1 ct label set 65 comment "uplink a (id 1): portal-login window"
-		meta nfproto ipv4 ct direction original ct mark & 0x00ff0000 == 0x00000000 meta nfproto @portal_2 ct label set 66 comment "uplink b (id 2): portal-login window"
+		meta nfproto ipv4 ct direction original ct mark & 0x00ff0000 == 0x00000000 meta nfproto @portal_1 ct label set 127 comment "uplink a (id 1): portal-login window"
+		meta nfproto ipv4 ct direction original ct mark & 0x00ff0000 == 0x00000000 meta nfproto @portal_2 ct label set 127 comment "uplink b (id 2): portal-login window"
 	}
 
 	chain ks_forward {
 		comment "FR-KS-2: forwarded packets leaving an uplink, exceptions return, the rest is rejected"
+		oifname @conflicted jump ks_conflict_forward comment "devices in an identity conflict with a declared uplink (FR-KS-1)"
 		oifname != @uplinks return
 		ct direction reply oifname "wana" ct mark & 0x00ff0000 == 0x00010000 return comment "uplink a (id 1): replies of its connections (INV-5)"
 		ct direction reply oifname "wanb" ct mark & 0x00ff0000 == 0x00020000 return comment "uplink b (id 2): replies of its connections (INV-5)"
@@ -423,6 +453,8 @@ table inet polywan {
 		meta mark & 0xff00ffff @transport_ff00ffff return
 		oifname "wana" ct label 65 return comment "uplink a (id 1): connections authorised for it (FR-KS-4)"
 		oifname "wanb" ct label 66 return comment "uplink b (id 2): connections authorised for it (FR-KS-4)"
+		oifname "wana" ct label 127 meta nfproto @portal_1 return comment "uplink a (id 1): connections of its portal-login window, while it lasts (FR-KS-4)"
+		oifname "wanb" ct label 127 meta nfproto @portal_2 return comment "uplink b (id 2): connections of its portal-login window, while it lasts (FR-KS-4)"
 		ct state related meta l4proto { icmp, ipv6-icmp } return
 		# New forwarded connections rejected here never reach postrouting (FR-FW-7).
 		iifname "lan" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_ks_0_ipv4
@@ -444,6 +476,7 @@ table inet polywan {
 
 	chain ks_output {
 		comment "FR-KS-2: router packets leaving an uplink, exceptions return, the rest is rejected"
+		oifname @conflicted jump ks_conflict_output comment "devices in an identity conflict with a declared uplink (FR-KS-1)"
 		oifname != @uplinks return
 		ct direction reply oifname "wana" ct mark & 0x00ff0000 == 0x00010000 return comment "uplink a (id 1): replies of its connections (INV-5)"
 		ct direction reply oifname "wanb" ct mark & 0x00ff0000 == 0x00020000 return comment "uplink b (id 2): replies of its connections (INV-5)"
@@ -452,6 +485,8 @@ table inet polywan {
 		meta mark & 0xff00ffff @transport_ff00ffff return
 		oifname "wana" ct label 65 return comment "uplink a (id 1): connections authorised for it (FR-KS-4)"
 		oifname "wanb" ct label 66 return comment "uplink b (id 2): connections authorised for it (FR-KS-4)"
+		oifname "wana" ct label 127 meta nfproto @portal_1 return comment "uplink a (id 1): connections of its portal-login window, while it lasts (FR-KS-4)"
+		oifname "wanb" ct label 127 meta nfproto @portal_2 return comment "uplink b (id 2): connections of its portal-login window, while it lasts (FR-KS-4)"
 		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } return
 		udp sport 68 udp dport 67 return
 		udp sport 546 udp dport 547 return
@@ -474,6 +509,7 @@ table inet polywan {
 
 	chain ks_post {
 		comment "FR-KS-2: the final check of the actual device, exceptions return, the rest is dropped"
+		oifname @conflicted jump ks_conflict_post comment "devices in an identity conflict with a declared uplink (FR-KS-1)"
 		oifname != @uplinks return
 		ct direction reply oifname "wana" ct mark & 0x00ff0000 == 0x00010000 return comment "uplink a (id 1): replies of its connections (INV-5)"
 		ct direction reply oifname "wanb" ct mark & 0x00ff0000 == 0x00020000 return comment "uplink b (id 2): replies of its connections (INV-5)"
@@ -482,6 +518,8 @@ table inet polywan {
 		meta mark & 0xff00ffff @transport_ff00ffff return
 		oifname "wana" ct label 65 return comment "uplink a (id 1): connections authorised for it (FR-KS-4)"
 		oifname "wanb" ct label 66 return comment "uplink b (id 2): connections authorised for it (FR-KS-4)"
+		oifname "wana" ct label 127 meta nfproto @portal_1 return comment "uplink a (id 1): connections of its portal-login window, while it lasts (FR-KS-4)"
+		oifname "wanb" ct label 127 meta nfproto @portal_2 return comment "uplink b (id 2): connections of its portal-login window, while it lasts (FR-KS-4)"
 		ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } return
 		ip6 hoplimit 1 icmpv6 type { mld-listener-report, mld2-listener-report } return
 		meta iif 0 udp sport 68 udp dport 67 return
@@ -491,5 +529,45 @@ table inet polywan {
 		oifname "wana" meta nfproto ipv6 counter name ks_post_1_ipv6 drop comment "uplink a (id 1), ipv6: blocked by the kill switch"
 		oifname "wanb" meta nfproto ipv4 counter name ks_post_2_ipv4 drop comment "uplink b (id 2), ipv4: blocked by the kill switch"
 		oifname "wanb" meta nfproto ipv6 counter name ks_post_2_ipv6 drop comment "uplink b (id 2), ipv6: blocked by the kill switch"
+	}
+
+	chain ks_conflict_forward {
+		comment "FR-KS-1: the forward stage for devices in an identity conflict with a declared uplink"
+		iifname "lan" ct state new meta nfproto ipv4 ip daddr != { 224.0.0.0/4, 255.255.255.255 } counter name fw_ks_0_ipv4
+		tcp flags & rst == rst reject with tcp reset comment "TCP resets: blocked, never recorded nor counted (FR-KS-9)"
+		meta l4proto { tcp, udp } update @rejected_forward_v4 { oifname . ip daddr . meta l4proto . th dport . meta mark & 0xff00ffff }
+		meta l4proto != { tcp, udp } update @rejected_forward_v4_proto { oifname . ip daddr . meta l4proto . meta mark & 0xff00ffff }
+		meta l4proto { tcp, udp } update @rejected_forward_v6 { oifname . ip6 daddr . meta l4proto . th dport . meta mark & 0xff00ffff }
+		meta l4proto != { tcp, udp } update @rejected_forward_v6_proto { oifname . ip6 daddr . meta l4proto . meta mark & 0xff00ffff }
+		meta nfproto ipv4 meta l4proto tcp counter name ks_forward_conflict_ipv4 reject with tcp reset comment "ipv4: a device in an identity conflict, blocked by the kill switch"
+		meta nfproto ipv4 counter name ks_forward_conflict_ipv4 reject with icmpx admin-prohibited comment "ipv4: a device in an identity conflict, blocked by the kill switch"
+		meta nfproto ipv6 meta l4proto tcp counter name ks_forward_conflict_ipv6 reject with tcp reset comment "ipv6: a device in an identity conflict, blocked by the kill switch"
+		meta nfproto ipv6 counter name ks_forward_conflict_ipv6 reject with icmpx admin-prohibited comment "ipv6: a device in an identity conflict, blocked by the kill switch"
+	}
+
+	chain ks_conflict_output {
+		comment "FR-KS-1: the output stage for devices in an identity conflict with a declared uplink"
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit, mld-listener-report, mld2-listener-report } return
+		udp sport 68 udp dport 67 return
+		udp sport 546 udp dport 547 return
+		tcp flags & rst == rst reject with tcp reset comment "TCP resets: blocked, never recorded nor counted (FR-KS-9)"
+		meta l4proto { tcp, udp } update @rejected_output_v4 { oifname . ip daddr . meta l4proto . th dport . meta mark & 0xff00ffff }
+		meta l4proto != { tcp, udp } update @rejected_output_v4_proto { oifname . ip daddr . meta l4proto . meta mark & 0xff00ffff }
+		meta l4proto { tcp, udp } update @rejected_output_v6 { oifname . ip6 daddr . meta l4proto . th dport . meta mark & 0xff00ffff }
+		meta l4proto != { tcp, udp } update @rejected_output_v6_proto { oifname . ip6 daddr . meta l4proto . meta mark & 0xff00ffff }
+		meta nfproto ipv4 meta l4proto tcp counter name ks_output_conflict_ipv4 reject with tcp reset comment "ipv4: a device in an identity conflict, blocked by the kill switch"
+		meta nfproto ipv4 counter name ks_output_conflict_ipv4 reject with icmpx admin-prohibited comment "ipv4: a device in an identity conflict, blocked by the kill switch"
+		meta nfproto ipv6 meta l4proto tcp counter name ks_output_conflict_ipv6 reject with tcp reset comment "ipv6: a device in an identity conflict, blocked by the kill switch"
+		meta nfproto ipv6 counter name ks_output_conflict_ipv6 reject with icmpx admin-prohibited comment "ipv6: a device in an identity conflict, blocked by the kill switch"
+	}
+
+	chain ks_conflict_post {
+		comment "FR-KS-1: the final stage for devices in an identity conflict with a declared uplink"
+		ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } return
+		ip6 hoplimit 1 icmpv6 type { mld-listener-report, mld2-listener-report } return
+		meta iif 0 udp sport 68 udp dport 67 return
+		meta iif 0 udp sport 546 udp dport 547 return
+		meta nfproto ipv4 counter name ks_post_conflict_ipv4 drop comment "ipv4: a device in an identity conflict, blocked by the kill switch"
+		meta nfproto ipv6 counter name ks_post_conflict_ipv6 drop comment "ipv6: a device in an identity conflict, blocked by the kill switch"
 	}
 }

@@ -559,10 +559,10 @@ mod tests {
         assert!(detail.contains("net.ipv4.conf.conf.arp_ignore from 0 to 1"), "{detail}");
         let (one, _) = planned_texts(&diffs[..1]).unwrap();
         assert!(one.contains("change 1 sysctl to"), "{one}");
-        // The largest configuration: 63 lines with 15-character names and
+        // The largest configuration: 62 lines with 15-character names and
         // the per-interface settings of both families, every name and
         // setting within the bound.
-        let names: Vec<String> = (0..63).map(|k| format!("wan-provider{k:03}")).collect();
+        let names: Vec<String> = (0..62).map(|k| format!("wan-provider{k:03}")).collect();
         let largest: Vec<Difference> = names
             .iter()
             .flat_map(|n| {
@@ -581,7 +581,7 @@ mod tests {
             "{detail}"
         );
         // Each of five settings already right on a different line: five
-        // sets of 62 names do not fit; the names once, each setting on all
+        // sets of 61 names do not fit; the names once, each setting on all
         // of them but the one it leaves out.
         let leaves: [(Family, &str, &'static str); 5] = [
             (Family::V4, "rp_filter", "2"),
@@ -602,7 +602,7 @@ mod tests {
             })
             .collect();
         let (summary, detail) = planned_texts(&skewed).unwrap();
-        assert!(summary.contains("310 sysctls"), "{summary}");
+        assert!(summary.contains("305 sysctls"), "{summary}");
         assert!(detail.len() <= crate::doc::finding::DETAIL_BYTES, "{}", detail.len());
         assert!(!detail.contains(" more"), "{detail}");
         assert!(

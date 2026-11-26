@@ -414,19 +414,32 @@ async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: D
             crate::subprocess::drain(stderr.take(), &mut err).await;
         };
         tokio::join!(read_out, read_err);
+        // Nothing of its process group may still commit once it is retired
+        // (CG-R13): the group is killed once the child has exited and
+        // before it is reaped, while its PID, so the group's number, cannot
+        // be taken by another process (Mythos L16, as 19h C2 for hooks).
+        let killed = match child_pid {
+            Some(pid) if crate::subprocess::exited_unreaped(pid).await => {
+                kill_group(pid);
+                true
+            }
+            _ => false,
+        };
         let status = child.wait().await.map_err(|e| format!("waiting for nft: {e}"))?;
-        Ok::<_, String>((status, out, err.data))
+        Ok::<_, String>((status, out, err.data, killed))
     };
     let started = std::time::Instant::now();
     let outcome = tokio::time::timeout(deadline, work).await;
     tracing::debug!(args = ?args, elapsed = ?started.elapsed(), "nft ran");
-    let succeeded = matches!(&outcome, Ok(Ok((status, _, _))) if status.success());
+    let succeeded = matches!(&outcome, Ok(Ok((status, _, _, _))) if status.success());
     let retire = child_pid.and_then(|pid| RETIRE.get().map(|tx| (pid, tx.clone())));
-    if matches!(outcome, Ok(Ok(_))) {
-        // Nothing of its process group may still commit once it is retired:
-        // a script's `nft` left running is ended too (CG-R13).
+    if let Ok(Ok(_)) = outcome {
+        // A script's `nft` left running was ended with the group (CG-R13);
+        // without the unreaped wait (waitid failed), the reaped group is only
+        // probed, never signalled by its number, which another group may
+        // have taken (Mythos L16): what is left is tracked until it goes.
         let ended = match child_pid {
-            Some(pid) => group_gone(pid).await,
+            Some(pid) => group_ended(pid).await,
             None => false,
         };
         if let Some(pid) = child_pid {
@@ -437,7 +450,7 @@ async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: D
             if !ended {
                 // Tracked until its group is gone, also before the daemon's
                 // retirer exists (Codex PK13A-C4).
-                hold_retirement(tx, pid, succeeded, held(child, pid), tracked);
+                hold_retirement(tx, pid, succeeded, held(child, pid, true), tracked);
             } else if let Some(tx) = tx {
                 send_retirement(&tx, pid, succeeded);
             }
@@ -459,15 +472,16 @@ async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: D
         }
         tokio::spawn(async move {
             let reaped = tokio::time::timeout(REAP, child.wait()).await.is_ok_and(|r| r.is_ok());
+            // Killed above while not reaped: only probed from here on.
             let ended = reaped
                 && match child_pid {
-                    Some(pid) => group_gone(pid).await,
+                    Some(pid) => group_ended(pid).await,
                     None => false,
                 };
             if let Some(pid) = child_pid {
                 let tx = retire.map(|(_, tx)| tx);
                 if !ended {
-                    hold_retirement(tx, pid, succeeded, held(child, pid), tracked);
+                    hold_retirement(tx, pid, succeeded, held(child, pid, reaped), tracked);
                 } else if let Some(tx) = tx {
                     send_retirement(&tx, pid, succeeded);
                 }
@@ -477,11 +491,11 @@ async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: D
     match outcome {
         Err(_) => Err(format!("nft did not finish within {} ms", deadline.as_millis())),
         Ok(Err(e)) => Err(e),
-        Ok(Ok((status, out, err))) if status.success() => {
+        Ok(Ok((status, out, err, _))) if status.success() => {
             let _ = err;
             Ok(String::from_utf8_lossy(&out).into_owned())
         }
-        Ok(Ok((status, _, err))) => Err(format!(
+        Ok(Ok((status, _, err, _))) => Err(format!(
             "nft failed ({status}): {}",
             String::from_utf8_lossy(&err).trim()
         )),
@@ -500,21 +514,22 @@ fn group_alive(pgid: u32) -> bool {
     i32::try_from(pgid).is_ok_and(|g| nix::sys::signal::killpg(nix::unistd::Pid::from_raw(g), None).is_ok())
 }
 
-/// Whether no process of the group `pgid` is left, killing what is, within
-/// [`REAP`]: a reaped child's group is normally empty already.
-async fn group_gone(pgid: u32) -> bool {
-    if !group_alive(pgid) {
-        return true;
-    }
-    kill_group(pgid);
+/// Whether no process of the group `pgid` is left within [`REAP`], probed
+/// only: the group was killed while its leader was not reaped. Once the
+/// leader is reaped and the group empty, its number can be taken by another
+/// process group, which a kill by number would reach (Mythos L16); while a
+/// member is left, the number stays reserved.
+async fn group_ended(pgid: u32) -> bool {
     let until = std::time::Instant::now() + REAP;
-    while std::time::Instant::now() < until {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    loop {
         if !group_alive(pgid) {
             return true;
         }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    false
 }
 
 /// Queues a retirement the caller counted in transit (the retirer takes
@@ -527,12 +542,17 @@ fn send_retirement(tx: &tokio::sync::mpsc::UnboundedSender<(u32, bool)>, pid: u3
 }
 
 /// [`hold_retirement`]'s test for a child or group that outlived the reap
-/// bound (CG-R14): it keeps killing both until nothing of them is left.
-fn held(mut child: tokio::process::Child, pid: u32) -> impl FnMut() -> bool + Send + 'static {
+/// bound (CG-R14): it keeps killing both until the child is reaped, then
+/// only probes the group (a kill by number after the reap could reach
+/// another group, Mythos L16; the members were killed before it).
+fn held(mut child: tokio::process::Child, pid: u32, mut reaped: bool) -> impl FnMut() -> bool + Send + 'static {
     move || {
-        let _ = child.start_kill();
-        kill_group(pid);
-        matches!(child.try_wait(), Ok(Some(_))) && !group_alive(pid)
+        if !reaped {
+            let _ = child.start_kill();
+            kill_group(pid);
+            reaped = matches!(child.try_wait(), Ok(Some(_)));
+        }
+        reaped && !group_alive(pid)
     }
 }
 
@@ -562,6 +582,25 @@ fn hold_retirement(
             send_retirement(&tx, pid, succeeded);
         }
     });
+}
+
+/// Whether `family` is one of nftables' families.
+fn bare_family(family: &str) -> bool {
+    matches!(family, "ip" | "ip6" | "inet" | "arp" | "bridge" | "netdev")
+}
+
+/// Whether `name` reads as one bare identifier in an nft command, as
+/// nft's scanner reads one: a letter, `_` or `.` first, then letters,
+/// digits, `/`, `-`, `_` and `.`, at most 256 bytes (NFT_NAME_MAXLEN).
+/// Anything else (a space, `;`, a quote) could make the argument another
+/// command.
+fn bare_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    name.len() <= 256
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '.')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
 }
 
 /// Applies a transaction (`nft -f -`).
@@ -781,7 +820,7 @@ pub async fn iptables_raw(
             crate::model::Family::V6 => "ip6tables-nft-save",
         };
         let spec = crate::subprocess::Spec {
-            program: program.into(),
+            program: trusted_program(program)?,
             args: vec!["-t".into(), "raw".into()],
             env: Vec::new(),
             uid: 0,
@@ -800,7 +839,7 @@ pub async fn iptables_raw(
         if o.stdout.truncated {
             return Err(format!("{program}: the listing exceeds what is read"));
         }
-        out.push((*f, String::from_utf8_lossy(&o.stdout.data).into_owned()));
+        out.push((*f, saved_text(program, &o.stdout.data)?));
     }
     Ok(out)
 }
@@ -828,6 +867,22 @@ pub struct ScanSources {
 /// 1 s verdict, Codex PK11B-T47): what is left after it is unread.
 const SCAN_BUDGET: Duration = Duration::from_millis(800);
 
+/// A listing program found in the fixed search path, run as root only
+/// once its file and every directory it resolves through pass the trust
+/// check that `nft` gets (Mythos I7).
+fn trusted_program(name: &str) -> Result<std::path::PathBuf, String> {
+    let path = crate::subprocess::PATH
+        .split(':')
+        .map(|d| Path::new(d).join(name))
+        .find(|p| p.exists())
+        .ok_or_else(|| format!("{name}: not found in {}", crate::subprocess::PATH))?;
+    let trust = crate::checks::executable(&path, name);
+    if trust.has_errors() {
+        return Err(trust.errors().join("; "));
+    }
+    Ok(path)
+}
+
 /// A bounded run of a listing program: its output, or an error for a
 /// failure, a truncated output or a diagnostic of rules it could not
 /// decode (Codex PK11B-T30: `iptables-nft-save` prints a rule it failed to
@@ -838,7 +893,7 @@ async fn listing(program: &str, args: &[&str], until: std::time::Instant) -> Res
         return Err(format!("{program}: not read within the scan's time"));
     }
     let spec = crate::subprocess::Spec {
-        program: program.into(),
+        program: trusted_program(program)?,
         args: args.iter().map(|a| (*a).into()).collect(),
         env: Vec::new(),
         uid: 0,
@@ -860,7 +915,18 @@ async fn listing(program: &str, args: &[&str], until: std::time::Instant) -> Res
     if stderr.contains("Cannot decode") || stderr.contains("incompatible") || stderr.contains("unsupported") {
         return Err(format!("{program}: {stderr}"));
     }
-    Ok(String::from_utf8_lossy(&o.stdout.data).into_owned())
+    saved_text(program, &o.stdout.data)
+}
+
+/// A save's text, unreadable when it ends inside a quoted argument: the
+/// rules after the quote could not be told apart (Mythos L12), so the
+/// earlier findings stand.
+fn saved_text(program: &str, data: &[u8]) -> Result<String, String> {
+    let text = String::from_utf8_lossy(data).into_owned();
+    if crate::nftscan::quote_left_open(&text) {
+        return Err(format!("{program}: the listing ends inside a quoted argument"));
+    }
+    Ok(text)
 }
 
 /// The ruleset's generation ([`crate::netlink::nftables::generation`]),
@@ -892,7 +958,9 @@ pub async fn scan_sources(nft: &Path, ruleset: &Value, generation: Option<u32>) 
         // Within the budget's remainder, ended like any `nft` run (Codex
         // PK11B-T50, T53).
         let left = until.saturating_duration_since(std::time::Instant::now());
-        let read = if left.is_zero() {
+        // nft joins its arguments into one script: another program's name
+        // is never passed unless it is a bare identifier (Mythos L8).
+        let read = if left.is_zero() || !bare_family(family) || !bare_name(table) || !bare_name(name) {
             None
         } else {
             run_within(nft, &["-j", "list", kind, family, table, name], None, left)
@@ -1398,25 +1466,72 @@ mod tests {
         forget_forking();
     }
 
-    /// CG-R13: a script that leaves `nft` running past its own end is not
-    /// retired until its whole process group is gone, which the retirement
-    /// ends.
+    /// Mythos L8: other software's names reach nft's command line only as
+    /// bare identifiers.
+    #[test]
+    fn only_bare_names_reach_the_command_line() {
+        for ok in ["filter", "t_1", "my-set", "a.b/c", "_x", ".hidden"] {
+            assert!(bare_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "t s; flush ruleset; list set ip t",
+            "a\"b",
+            "1st",
+            "a b",
+            "a;b",
+            "a\nb",
+            "-o",
+        ] {
+            assert!(!bare_name(bad), "{bad:?}");
+        }
+        assert!(bare_family("inet") && !bare_family("ip; flush ruleset"));
+    }
+
+    /// Mythos L16: a run whose script leaves a process in its group ends
+    /// it, killed while the script was exited and not reaped yet (the
+    /// group's number still reserved), then only probed.
     #[tokio::test]
-    async fn a_script_child_left_running_is_ended_before_retirement() {
-        let dir = std::env::temp_dir().join(format!("polywan-nftctl-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+    async fn a_run_ends_what_its_script_left_in_the_group() {
+        // A private directory of its own, created here or the test fails:
+        // an existing one could be another account's (Codex).
+        let dir = std::env::temp_dir().join(format!(
+            "polywan-nftctl-left-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .unwrap();
         let script = dir.join("nft");
-        std::fs::write(&script, "#!/bin/sh\nsleep 30 &\nexit 0\n").unwrap();
+        let pidfile = dir.join("left.pid");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > {}\nexit 0\n",
+                pidfile.display()
+            ),
+        )
+        .unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let mut child = Command::new(&script).process_group(0).spawn().unwrap();
-        let pid = child.id().unwrap();
-        child.wait().await.unwrap();
-        // The background sleep is still in the group: ended now.
-        assert!(group_alive(pid));
         let started = std::time::Instant::now();
-        assert!(group_gone(pid).await);
-        assert!(started.elapsed() < REAP);
-        assert!(!group_alive(pid));
+        let r = run_trusted(&script, &["list", "ruleset"], None, Duration::from_secs(5)).await;
+        assert!(r.is_ok(), "{r:?}");
+        assert!(started.elapsed() < REAP, "{:?}", started.elapsed());
+        let left: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
+        let gone = |p: i32| {
+            std::fs::read_to_string(format!("/proc/{p}/stat")).map_or(true, |s| {
+                s.rsplit(')').next().is_some_and(|t| t.trim_start().starts_with('Z'))
+            })
+        };
+        let until = std::time::Instant::now() + REAP;
+        while !gone(left) && std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(gone(left), "the script's background process was not ended");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

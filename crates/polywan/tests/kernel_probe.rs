@@ -239,3 +239,39 @@ async fn the_diagnostic_batch_counts_syn_acks_only() {
         assert_eq!((b.reached, b.succeeded), (1, false), "{family}: {b:?}");
     }
 }
+
+/// FR-PROBE-3 (Mythos L2): an ICMP port unreachable from a router on the
+/// path, quoting the SYN, is a loss, not a reply, although the kernel ends
+/// the attempt with ECONNREFUSED as for the target's RST.
+#[tokio::test]
+#[ignore = "needs root in a private network namespace"]
+async fn an_icmp_port_unreachable_from_the_path_is_a_loss() {
+    private_netns();
+    let peer = Peer::start();
+    let pid = peer.0.id();
+    let in_peer = |c: &str| sh(&format!("nsenter -t {pid} -n sh -c '{c}'"));
+    // Beyond the peer, which forwards to a dummy device and rejects port 9
+    // there as nftables' and iptables' REJECT do by default.
+    in_peer(
+        "ip link add d0 type dummy && ip link set d0 up && ip route add 198.18.0.3/32 dev d0 && ip -6 route add 2001:db8:ff::3/128 dev d0 && sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1",
+    );
+    in_peer(
+        "nft add table inet t && nft add chain inet t f { type filter hook forward priority 0 \\; } && nft add rule inet t f meta nfproto ipv4 tcp dport 9 reject with icmp type port-unreachable && nft add rule inet t f meta nfproto ipv6 tcp dport 9 reject with icmpv6 type port-unreachable",
+    );
+    for (family, up, rejected) in [
+        (Family::V4, "icmp:198.18.0.1", "tcp:198.18.0.3:9"),
+        (Family::V6, "icmp:2001:db8:ff::1", "tcp:[2001:db8:ff::3]:9"),
+    ] {
+        let r = one_round(spec(family, &[up, rejected], true)).await;
+        assert!(!r.passed, "{family}: the rejected target counted as reachable: {r:?}");
+        assert_eq!(r.reachable, 1, "{family}: {r:?}");
+        let rejected = polywan::config::parse_target(rejected).unwrap();
+        assert!(
+            r.samples
+                .iter()
+                .filter(|s| s.target == rejected)
+                .all(|s| s.rtt.is_none()),
+            "{family}: {r:?}"
+        );
+    }
+}

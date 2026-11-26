@@ -65,6 +65,29 @@ pub fn kill_switch_counter(stage: Stage, id: UplinkId, f: Family) -> String {
     format!("ks_{}_{id}_{f}", stage.word())
 }
 
+/// The set of the devices in an identity conflict with a declared uplink,
+/// which the kill switch guards (FR-KS-1).
+pub const CONFLICTED: &str = "conflicted";
+
+/// The chain of `stage` for the devices of [`CONFLICTED`].
+fn conflict_chain(stage: Stage) -> String {
+    format!("ks_conflict_{}", stage.word())
+}
+
+/// The verdict counter of `stage` for the devices of [`CONFLICTED`] in
+/// family `f`.
+pub fn conflict_counter(stage: Stage, f: Family) -> String {
+    format!("ks_{}_conflict_{f}", stage.word())
+}
+
+/// The stage and family of a [`conflict_counter`]'s name.
+pub fn parse_conflict_counter(name: &str) -> Option<(Stage, Family)> {
+    [Stage::Forward, Stage::Output, Stage::Post]
+        .into_iter()
+        .flat_map(|s| Family::ALL.into_iter().map(move |f| (s, f)))
+        .find(|(s, f)| conflict_counter(*s, *f) == name)
+}
+
 /// The stage, uplink and family of a [`kill_switch_counter`]'s name.
 pub fn parse_kill_switch_counter(name: &str) -> Option<(Stage, UplinkId, Family)> {
     let mut parts = name.split('_');
@@ -419,7 +442,7 @@ impl<'a> Gen<'a> {
                             Match::Direction(Direction::Original),
                             Match::NfProtoIn(portal_set(u.id)),
                         ])
-                        .set(Statement::SetLabel(Label::member(u.id)))
+                        .set(Statement::SetLabel(Label::W))
                         .comment(format!("uplink {} (id {}): portal-login window", u.name, u.id)),
                     ));
                 }
@@ -673,7 +696,7 @@ impl<'a> Gen<'a> {
                 ]);
                 l.push(Line::Rule(
                     Rule::new(m)
-                        .set(Statement::SetLabel(Label::member(u.id)))
+                        .set(Statement::SetLabel(Label::W))
                         .comment(format!("uplink {} (id {}): portal-login window", u.name, u.id)),
                 ));
             }
@@ -872,7 +895,14 @@ impl<'a> Gen<'a> {
 
     /// A kill switch stage (FR-KS-2, FR-KS-3; design D7).
     fn stage(&self, stage: Stage) -> Chain {
-        let mut l = vec![Line::Rule(Rule::new(vec![Match::OifNotIn("uplinks")]).returns())];
+        let mut l = vec![
+            Line::Rule(
+                Rule::new(vec![Match::Oif(Ifaces::In(CONFLICTED))])
+                    .then(Verdict::Jump(conflict_chain(stage)))
+                    .comment("devices in an identity conflict with a declared uplink (FR-KS-1)"),
+            ),
+            Line::Rule(Rule::new(vec![Match::OifNotIn("uplinks")]).returns()),
+        ];
         for (u, name) in &self.uplinks {
             l.push(Line::Rule(
                 Rule::new(vec![
@@ -910,6 +940,22 @@ impl<'a> Gen<'a> {
                 .returns()
                 .comment(format!(
                     "uplink {} (id {}): connections authorised for it (FR-KS-4)",
+                    u.name, u.id
+                )),
+            ));
+        }
+        for (u, name) in &self.uplinks {
+            // The gate's kernel timeout ends the window's authorisations at
+            // its deadline, the daemon stuck or not (FR-KS-4).
+            l.push(Line::Rule(
+                Rule::new(vec![
+                    Match::Oif(Ifaces::One((*name).into())),
+                    Match::CtLabel(Label::W),
+                    Match::NfProtoIn(portal_set(u.id)),
+                ])
+                .returns()
+                .comment(format!(
+                    "uplink {} (id {}): connections of its portal-login window, while it lasts (FR-KS-4)",
                     u.name, u.id
                 )),
             ));
@@ -1037,6 +1083,94 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// A stage's chain for the devices in an identity conflict with a
+    /// declared uplink (FR-KS-1): only the router's own neighbour discovery
+    /// and DHCP pass (none in the forward stage: no transport, bootstrap
+    /// DNS or related ICMP), the rest is recorded (FR-KS-9), counted and
+    /// rejected, or dropped by the final stage.
+    fn conflict_stage(&self, stage: Stage) -> Chain {
+        let mut l = Vec::new();
+        match stage {
+            Stage::Output => l.push(Line::Rule(Rule::new(vec![Match::RouterIcmpv6]).returns())),
+            Stage::Post => {
+                l.push(Line::Rule(
+                    Rule::new(vec![Match::HopLimit(255), Match::Icmpv6Discovery]).returns(),
+                ));
+                l.push(Line::Rule(
+                    Rule::new(vec![Match::HopLimit(1), Match::Icmpv6Reports]).returns(),
+                ));
+            }
+            Stage::Forward => {}
+        }
+        if stage != Stage::Forward {
+            for (s, d) in [(68, 67), (546, 547)] {
+                let mut m = Vec::new();
+                if stage == Stage::Post {
+                    m.push(Match::IifZero);
+                }
+                m.extend([Match::UdpSport(s), Match::UdpDport(d)]);
+                l.push(Line::Rule(Rule::new(m).returns()));
+            }
+        }
+        if stage == Stage::Forward && !self.cfg.downlinks.is_empty() {
+            // FR-FW-7: the kill switch's rejections, not another firewall's.
+            self.forwarded_counts(&mut l, "ks");
+        }
+        if stage != Stage::Post {
+            l.push(Line::Rule(
+                Rule::new(vec![Match::TcpRst])
+                    .then(Verdict::Reject(Reject::TcpReset))
+                    .comment("TCP resets: blocked, never recorded nor counted (FR-KS-9)"),
+            ));
+            for f in Family::ALL {
+                for (port, l4) in [
+                    (true, Match::L4(vec![L4::Tcp, L4::Udp])),
+                    (false, Match::NotL4(vec![L4::Tcp, L4::Udp])),
+                ] {
+                    l.push(Line::Rule(Rule::new(vec![l4]).set(Statement::Update {
+                        set: record_set(stage, f, port),
+                        family: f,
+                        port,
+                    })));
+                }
+            }
+        }
+        for f in Family::ALL {
+            let counter = Statement::Count(conflict_counter(stage, f));
+            let text = format!("{f}: a device in an identity conflict, blocked by the kill switch");
+            let base = vec![Match::NfProto(f)];
+            if stage == Stage::Post {
+                l.push(Line::Rule(
+                    Rule::new(base).set(counter).then(Verdict::Drop).comment(text),
+                ));
+                continue;
+            }
+            let mut tcp = base.clone();
+            tcp.push(Match::L4(vec![L4::Tcp]));
+            l.push(Line::Rule(
+                Rule::new(tcp)
+                    .set(counter.clone())
+                    .then(Verdict::Reject(Reject::TcpReset))
+                    .comment(text.clone()),
+            ));
+            l.push(Line::Rule(
+                Rule::new(base)
+                    .set(counter)
+                    .then(Verdict::Reject(Reject::AdminProhibited))
+                    .comment(text),
+            ));
+        }
+        Chain {
+            name: conflict_chain(stage),
+            purpose: format!(
+                "FR-KS-1: the {} stage for devices in an identity conflict with a declared uplink",
+                stage.title()
+            ),
+            base: None,
+            lines: l,
+        }
+    }
+
     /// §4.7 step 4.1: FR-FW-7's count of new forwarded connections, before
     /// the filter chains of other software; connections the router
     /// redirects to itself or its routing rejects never reach it.
@@ -1135,6 +1269,15 @@ impl<'a> Gen<'a> {
         }
         if self.kill_switch {
             for stage in [Stage::Forward, Stage::Output, Stage::Post] {
+                for f in Family::ALL {
+                    v.push(Counter {
+                        name: conflict_counter(stage, f),
+                        comment: format!(
+                            "{f}: devices in an identity conflict, blocked by the kill switch's {} stage",
+                            stage.title()
+                        ),
+                    });
+                }
                 for (u, _) in &self.uplinks {
                     for f in Family::ALL {
                         v.push(Counter {
@@ -1207,6 +1350,12 @@ impl<'a> Gen<'a> {
                 kind: SetKind::Ifname,
                 comment: "the uplinks' current interface names (FR-FW-5)".into(),
                 elements: names(self.uplinks.iter().map(|(_, n)| *n).collect()),
+            });
+            v.push(Set {
+                name: CONFLICTED.into(),
+                kind: SetKind::Ifname,
+                comment: "the devices in an identity conflict with a declared uplink (FR-KS-1)".into(),
+                elements: names(self.snap.conflicted.iter().map(String::as_str).collect()),
             });
         }
         if self.has_user_policy() {
@@ -1321,6 +1470,7 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
     chains.extend(g.local_policies());
     if g.kill_switch {
         chains.extend([g.stage(Stage::Forward), g.stage(Stage::Output), g.stage(Stage::Post)]);
+        chains.extend([Stage::Forward, Stage::Output, Stage::Post].map(|s| g.conflict_stage(s)));
     }
     let mut counters = g.counters();
     let mut sets = g.sets();
@@ -1338,6 +1488,7 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
                 plan,
                 mask: g.mask,
                 families: &g.managed,
+                window: g.kill_switch,
             };
             let (c, s) = o.evidence();
             counters.extend(c);
@@ -1443,6 +1594,10 @@ struct Offload<'a> {
     mask: FwMask,
     /// The managed families: only theirs are admitted (AS-45).
     families: &'a [Family],
+    /// The kill switch is on: a portal-login window's connections (W) are
+    /// never admitted, since accelerated packets bypass its stages
+    /// (FR-KS-4).
+    window: bool,
 }
 
 impl Offload<'_> {
@@ -1506,27 +1661,38 @@ impl Offload<'_> {
                 hook: Hook::Forward,
                 priority: OFFLOAD_PRIORITY,
             }),
-            lines: vec![Line::Rule(
-                Rule::new(vec![
-                    Match::CtState(CtState::Established),
-                    Match::Direction(Direction::Original),
-                    Match::L4(OFFLOAD_L4.to_vec()),
-                    Match::CtZone(0),
-                    // A tunnel that came up since the evidence was recorded,
-                    // with a policy that matches before NAT, stops the
-                    // admission at once (Fable PK11C-F-IPSEC-1); one that
-                    // matches after NAT the retirement of FR-OFL-5 stops.
-                    Match::NoIpsecRoute,
-                ])
-                .then(Verdict::Vmap {
-                    on: Side::Input,
-                    to: names
-                        .iter()
-                        .enumerate()
-                        .map(|(n, name)| ((*name).to_owned(), format!("ofl_a_{n}")))
-                        .collect(),
-                }),
-            )],
+            lines: self
+                .window
+                .then(|| {
+                    Line::Rule(
+                        Rule::new(vec![Match::CtLabel(Label::W)])
+                            .returns()
+                            .comment("FR-KS-4: a portal-login window's connections are never accelerated"),
+                    )
+                })
+                .into_iter()
+                .chain([Line::Rule(
+                    Rule::new(vec![
+                        Match::CtState(CtState::Established),
+                        Match::Direction(Direction::Original),
+                        Match::L4(OFFLOAD_L4.to_vec()),
+                        Match::CtZone(0),
+                        // A tunnel that came up since the evidence was recorded,
+                        // with a policy that matches before NAT, stops the
+                        // admission at once (Fable PK11C-F-IPSEC-1); one that
+                        // matches after NAT the retirement of FR-OFL-5 stops.
+                        Match::NoIpsecRoute,
+                    ])
+                    .then(Verdict::Vmap {
+                        on: Side::Input,
+                        to: names
+                            .iter()
+                            .enumerate()
+                            .map(|(n, name)| ((*name).to_owned(), format!("ofl_a_{n}")))
+                            .collect(),
+                    }),
+                )])
+                .collect(),
         });
         for (i, input) in names.iter().enumerate() {
             let outputs: Vec<usize> = pairs.iter().filter(|(a, _)| *a == i).map(|(_, o)| *o).collect();
@@ -1608,32 +1774,43 @@ impl Offload<'_> {
                 hook: Hook::Postrouting,
                 priority: OFFLOAD_PRIORITY,
             }),
-            lines: vec![Line::Rule(
-                // Only the default zone's connections are admitted, so only
-                // theirs leave evidence (security review I3).
-                Rule::new(vec![
-                    Match::CtState(CtState::Established),
-                    Match::L4(OFFLOAD_L4.to_vec()),
-                    Match::CtZone(0),
-                    Match::Oif(Ifaces::Any(names.iter().map(|n| (*n).to_owned()).collect())),
-                    self.field(&values),
-                    // A packet routed into an IPsec policy, before or after
-                    // NAT, leaves no evidence, so that connections IPsec
-                    // protects are never admitted (FR-OFL-4): the flowtable
-                    // would skip the inbound policy's check, and keep the
-                    // forward hook's route, which NAT-before-IPsec replaces
-                    // only here. Decrypted packets the kernel never admits.
-                    Match::NoIpsecRoute,
-                ])
-                .then(Verdict::Vmap {
-                    on: Side::Input,
-                    to: names
-                        .iter()
-                        .enumerate()
-                        .map(|(n, name)| ((*name).to_owned(), format!("ofl_e_{n}")))
-                        .collect(),
-                }),
-            )],
+            lines: self
+                .window
+                .then(|| {
+                    Line::Rule(
+                        Rule::new(vec![Match::CtLabel(Label::W)])
+                            .returns()
+                            .comment("FR-KS-4: a portal-login window's connections leave no evidence"),
+                    )
+                })
+                .into_iter()
+                .chain([Line::Rule(
+                    // Only the default zone's connections are admitted, so only
+                    // theirs leave evidence (security review I3).
+                    Rule::new(vec![
+                        Match::CtState(CtState::Established),
+                        Match::L4(OFFLOAD_L4.to_vec()),
+                        Match::CtZone(0),
+                        Match::Oif(Ifaces::Any(names.iter().map(|n| (*n).to_owned()).collect())),
+                        self.field(&values),
+                        // A packet routed into an IPsec policy, before or after
+                        // NAT, leaves no evidence, so that connections IPsec
+                        // protects are never admitted (FR-OFL-4): the flowtable
+                        // would skip the inbound policy's check, and keep the
+                        // forward hook's route, which NAT-before-IPsec replaces
+                        // only here. Decrypted packets the kernel never admits.
+                        Match::NoIpsecRoute,
+                    ])
+                    .then(Verdict::Vmap {
+                        on: Side::Input,
+                        to: names
+                            .iter()
+                            .enumerate()
+                            .map(|(n, name)| ((*name).to_owned(), format!("ofl_e_{n}")))
+                            .collect(),
+                    }),
+                )])
+                .collect(),
         });
         for (n, input) in names.iter().enumerate() {
             let leaf = |f: Family, p: L4, d: Direction| {

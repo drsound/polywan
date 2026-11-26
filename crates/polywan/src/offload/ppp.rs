@@ -117,7 +117,8 @@ pub fn session_devices(text: &str) -> Option<BTreeSet<String>> {
 
 /// The most bytes of `/proc/net/pppoe` read: about 1 500 sessions. Any
 /// local user can add sessions (no capability is needed to connect a
-/// PPPoE socket), so the read is bounded; beyond it, no stack is listed.
+/// PPPoE socket), so the read is bounded; beyond it, the sessions last
+/// read are kept (Mythos L11).
 const SESSIONS_MAX_BYTES: u64 = 64 * 1024;
 
 /// [`session_devices`] of the running namespace: empty when the file is

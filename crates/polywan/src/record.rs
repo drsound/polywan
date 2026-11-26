@@ -279,6 +279,11 @@ impl Record {
     }
 
     /// Marks `key`'s destination reported; whether it was not yet.
+    /// Whether `key`'s destination was reported already.
+    pub fn reported(&self, key: &Key) -> bool {
+        self.reported.contains_key(&key.identity())
+    }
+
     pub fn report(&mut self, key: &Key) -> bool {
         let last = self.entries.get(key).map_or(SystemTime::UNIX_EPOCH, |e| e.last);
         match self.reported.entry(key.identity()) {
@@ -361,6 +366,9 @@ pub enum Attribution {
     /// FR-KS-9's report of DNS (TCP or UDP 53 and 853) blocked while no
     /// overlay carries it.
     Dns,
+    /// Through a device in an identity conflict with a declared uplink
+    /// (FR-KS-1): `identity_conflict` reports the conflict, no event.
+    IdentityConflict,
 }
 
 impl Attribution {
@@ -376,6 +384,7 @@ impl Attribution {
             Attribution::ForeignMark(_) => "foreign_mark_socket",
             Attribution::Undeclared => "undeclared_vpn",
             Attribution::Dns => "dns_blocked",
+            Attribution::IdentityConflict => "identity_conflict",
         }
     }
 }
@@ -417,6 +426,9 @@ pub struct Context {
     pub control: Option<(String, IpAddr, [u16; 3])>,
     /// The declared overlays whose interface is absent (the VPN down).
     pub absent: BTreeSet<String>,
+    /// The devices in an identity conflict that the kill switch guards,
+    /// with the name of the first uplink claiming each (FR-KS-1).
+    pub conflicted: BTreeMap<String, String>,
     /// The kernel cannot list UDP sockets (no `udp_diag`, Raspberry Pi
     /// OS): the program behind a marked UDP rejection cannot be named.
     pub udp_unreadable: bool,
@@ -428,10 +440,18 @@ impl Context {
         self.uplinks.iter().find(|u| u.interface == interface)
     }
 
-    /// The uplink's name on `interface`, the interface's own without one.
+    /// The uplink's name on `interface`, that of the first uplink claiming
+    /// a device in an identity conflict, the interface's own without one.
     pub fn uplink_name(&self, interface: &str) -> String {
-        self.uplink(interface)
-            .map_or_else(|| interface.to_owned(), |u| u.name.clone())
+        self.uplink(interface).map_or_else(
+            || {
+                self.conflicted
+                    .get(interface)
+                    .cloned()
+                    .unwrap_or_else(|| interface.to_owned())
+            },
+            |u| u.name.clone(),
+        )
     }
 }
 
@@ -445,6 +465,9 @@ fn unicast(a: IpAddr, local: Option<&Local>) -> bool {
 
 /// The report of a recorded destination.
 pub fn classify(key: &Key, cx: &Context) -> Attribution {
+    if cx.conflicted.contains_key(&key.interface) {
+        return Attribution::IdentityConflict;
+    }
     let Some(u) = cx.uplink(&key.interface) else {
         return unexplained(key);
     };
@@ -654,6 +677,9 @@ pub struct Tracker {
     reported_at: std::collections::VecDeque<SystemTime>,
     /// The named counters' packets of the last reading.
     counters: BTreeMap<String, u64>,
+    /// The destinations last counted as not reported one by one (logged
+    /// when the count changes).
+    unlisted: usize,
 }
 
 impl Tracker {
@@ -725,6 +751,14 @@ impl Tracker {
         for (k, a) in &self.reports {
             let code = match a {
                 Attribution::Undeclared | Attribution::Dns => {
+                    // Marked reported only with its event: a destination
+                    // first seen while the budget is spent gets its event
+                    // once the budget allows, while it stays recorded
+                    // (Mythos L7).
+                    if !self.record.reported(k) && self.reported_at.len() >= REPORTS {
+                        unlisted += 1;
+                        continue;
+                    }
                     if self.record.report(k) {
                         // What classified it (gate at dbcd8e1: a report for
                         // tailscaled's control port while its address was
@@ -737,10 +771,6 @@ impl Tracker {
                             transports = ?cx.transports,
                             "kill switch: a rejected destination reported as {a:?}"
                         );
-                        if self.reported_at.len() >= REPORTS {
-                            unlisted += 1;
-                            continue;
-                        }
                         self.reported_at.push_back(now);
                         let mut text = if *a == Attribution::Dns {
                             dns_text(k)
@@ -777,9 +807,10 @@ impl Tracker {
                 *slot = (k, u, e.last);
             }
         }
-        if unlisted > 0 {
+        let before = std::mem::replace(&mut self.unlisted, unlisted);
+        if unlisted > 0 && unlisted != before {
             tracing::info!(
-                "kill_switch_blocked: {unlisted} more destinations blocked, not reported one by one (at most {REPORTS} every 10 minutes); polywan status --details lists the most recent"
+                "kill_switch_blocked: {unlisted} more destinations blocked, not reported one by one yet (at most {REPORTS} every 10 minutes); polywan status --details lists them"
             );
         }
         let mut findings = Vec::new();
@@ -810,7 +841,10 @@ impl Tracker {
             .map(|s| (s.title(), 0))
             .collect();
         for (name, n) in &self.counters {
-            if let Some((stage, ..)) = crate::nft::parse_kill_switch_counter(name) {
+            let stage = crate::nft::parse_kill_switch_counter(name)
+                .map(|(s, ..)| s)
+                .or_else(|| crate::nft::parse_conflict_counter(name).map(|(s, _)| s));
+            if let Some(stage) = stage {
                 *stages.entry(stage.title()).or_default() += n;
             }
         }

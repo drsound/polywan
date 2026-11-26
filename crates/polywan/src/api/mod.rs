@@ -776,28 +776,35 @@ enum Listening {
 }
 
 impl Listening {
-    /// A connection, with its peer process on a Unix socket (the PID of
-    /// `SO_PEERCRED`, taken when the peer connected, with its start time
-    /// read at once, so that a later process reusing the PID is another
-    /// one): the handshake identifies a registered service by it
-    /// (FR-GRP-2).
-    async fn accept(&self) -> std::io::Result<(Box<dyn Stream>, Option<Peer>)> {
+    /// A connection, with its peer's credentials on a Unix socket (the PID
+    /// and uid of `SO_PEERCRED`, taken when the peer connected).
+    async fn accept(&self) -> std::io::Result<(Box<dyn Stream>, Option<(u32, u32)>)> {
         Ok(match self {
             Listening::Unix(l) => {
                 let s = l.accept().await?.0;
-                let peer = s.peer_cred().ok().and_then(|c| {
-                    let process = c
-                        .pid()
-                        .and_then(|p| u32::try_from(p).ok())
-                        .filter(|p| *p > 0)
-                        .and_then(Process::read)?;
-                    Some(Peer { process, uid: c.uid() })
-                });
-                (Box::new(s), peer)
+                let cred = s
+                    .peer_cred()
+                    .ok()
+                    .and_then(|c| Some((c.pid().and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 0)?, c.uid())));
+                (Box::new(s), cred)
             }
             Listening::Tcp(l) => (Box::new(l.accept().await?.0), None),
         })
     }
+}
+
+/// The peer process of an admitted control-socket connection: its PID with
+/// the start time read at once, so that a later process reusing the PID is
+/// another one; the handshake, launch and attach identify the caller by it
+/// (FR-GRP-2). Read only on the control socket, the only one whose
+/// endpoints use it, and only after admission (Mythos L9: a refused or a
+/// status connection costs no `/proc` read).
+fn peer_of(role: Role, cred: Option<(u32, u32)>) -> Option<Peer> {
+    let (pid, uid) = cred.filter(|_| role == Role::Control)?;
+    Some(Peer {
+        process: Process::read(pid)?,
+        uid,
+    })
 }
 
 async fn accept_loop(
@@ -822,13 +829,19 @@ async fn accept_loop(
         tokio::select! {
             _ = stopped.changed() => return Ok(()),
             r = listener.accept() => {
-                let Ok((stream, peer)) = r else { continue };
+                let Ok((stream, cred)) = r else {
+                    // A failing accept (descriptors exhausted) is not
+                    // retried in a busy loop on the I/O thread (Mythos L9).
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    continue;
+                };
                 // FR-API-4: beyond the limit, closed at once; no task, no
                 // queue.
                 let Ok(permit) = Arc::clone(&admitted).try_acquire_owned() else {
                     refused.note(role);
                     continue;
                 };
+                let peer = peer_of(role, cred);
                 let shared = shared.clone();
                 let stopped = stopped.clone();
                 tokio::spawn(async move {

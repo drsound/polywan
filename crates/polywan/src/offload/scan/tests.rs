@@ -453,6 +453,33 @@ fn legacy_rules_are_analysed() {
     );
 }
 
+/// Mythos L12: a comment's text never hides a rule: an unquoted comment
+/// that looks like an option, a quoted one, one holding a line break.
+#[test]
+fn comments_never_hide_a_legacy_rule() {
+    let sc = scope(&["eth0"], &["lan0"]);
+    for line in [
+        "-A FORWARD -m comment --comment -i -m limit --limit 1/sec -j DROP",
+        "-A FORWARD -m comment --comment \"-i\" -m limit --limit 1/sec -j DROP",
+        "-A FORWARD -m comment --comment \"a\nb -A x\" -m limit --limit 1/sec -j DROP",
+        "-A FORWARD -i -m limit --limit 1/sec -j DROP",
+    ] {
+        let text = format!("*filter\n:FORWARD ACCEPT [0:0]\n{line}\nCOMMIT\n");
+        let legacy = vec![("ip".to_owned(), "filter".to_owned(), Ok(text))];
+        let f = scan(
+            &Inputs {
+                legacy: &legacy,
+                ..Inputs::default()
+            },
+            &sc,
+        );
+        assert!(
+            f.iter().any(|f| f.code == Code::OffloadIptablesLegacy),
+            "{line:?}: {f:#?}"
+        );
+    }
+}
+
 /// Owner O8 and FR-OFL-7: bridge filtering on a listed bridge, by ebtables
 /// or an nftables bridge table, suspends that bridge only.
 #[test]

@@ -120,7 +120,8 @@ impl Local {
     }
 }
 
-/// The parts of `n` outside `cut`.
+/// The parts of `n` outside `cut` (the tests' oracle for [`less`]).
+#[cfg(test)]
 fn subtract(n: IpNet, cut: &IpNet) -> Vec<IpNet> {
     if cut.contains(&n) {
         return Vec::new();
@@ -145,13 +146,113 @@ fn subtract(n: IpNet, cut: &IpNet) -> Vec<IpNet> {
     out
 }
 
-/// `nets` less every prefix of `cuts`.
+/// `nets` less every prefix of `cuts`: the cuts merged, then each net's
+/// gaps between the cuts it holds written as prefixes, in time linear in
+/// the cuts after their sort (Mythos L13: subtracting one cut at a time
+/// from every piece was quadratic, seconds on the State's thread for an
+/// overlay with thousands of routes inside a wide on-link prefix).
 fn less(nets: Vec<IpNet>, cuts: &[IpNet]) -> Vec<IpNet> {
-    let mut v = nets;
-    for c in cuts {
-        v = v.into_iter().flat_map(|n| subtract(n, c)).collect();
+    let cuts = IpNet::aggregate(&cuts.to_vec());
+    let by_family = [sorted(&cuts, true), sorted(&cuts, false)];
+    let mut out = Vec::new();
+    for n in nets {
+        let (first, last) = span(&n);
+        // The merged cuts are disjoint and sorted: those overlapping `n`
+        // are found by a search (Codex: no scan of every cut per net).
+        let mut inside: Vec<(u128, u128)> = Vec::new();
+        let mut covered = false;
+        for (a, b, _) in overlapping(&by_family[usize::from(!v4(&n))], first, last) {
+            if *a <= first && *b >= last {
+                covered = true;
+                break;
+            }
+            inside.push((*a, *b));
+        }
+        if covered {
+            continue;
+        }
+        let bits = n.max_prefix_len();
+        let mut at = Some(first);
+        for (a, b) in inside {
+            if let Some(from) = at
+                && a > from
+            {
+                prefixes(from, a - 1, bits, n, &mut out);
+            }
+            at = b.checked_add(1);
+        }
+        if let Some(from) = at
+            && from <= last
+        {
+            prefixes(from, last, bits, n, &mut out);
+        }
     }
-    IpNet::aggregate(&v)
+    IpNet::aggregate(&out)
+}
+
+fn v4(n: &IpNet) -> bool {
+    matches!(n, IpNet::V4(_))
+}
+
+/// The spans of `nets` of one family (IPv4 when `v4`), each with its
+/// prefix, sorted by their first address.
+fn sorted(nets: &[IpNet], is_v4: bool) -> Vec<(u128, u128, IpNet)> {
+    let mut v: Vec<(u128, u128, IpNet)> = nets
+        .iter()
+        .filter(|n| v4(n) == is_v4)
+        .map(|n| {
+            let (a, b) = span(n);
+            (a, b, *n)
+        })
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// The spans of `sorted` (disjoint, from [`sorted`]) that overlap the
+/// addresses `first` to `last`.
+fn overlapping(sorted: &[(u128, u128, IpNet)], first: u128, last: u128) -> impl Iterator<Item = &(u128, u128, IpNet)> {
+    let from = sorted.partition_point(|(_, b, _)| *b < first);
+    sorted[from..].iter().take_while(move |(a, _, _)| *a <= last)
+}
+
+/// The first and last addresses of `n`, as numbers.
+fn span(n: &IpNet) -> (u128, u128) {
+    match n {
+        IpNet::V4(n) => (u32::from(n.network()).into(), u32::from(n.broadcast()).into()),
+        IpNet::V6(n) => (u128::from(n.network()), u128::from(n.broadcast())),
+    }
+}
+
+/// The fewest prefixes covering the addresses `from` to `to` of the family
+/// of `like` (`bits` long), appended to `out`.
+fn prefixes(mut from: u128, to: u128, bits: u8, like: IpNet, out: &mut Vec<IpNet>) {
+    loop {
+        // The largest block aligned at `from` that ends by `to`.
+        let mut size = from.trailing_zeros().min(u32::from(bits));
+        while size > 0 && (size >= 128 || from + ((1u128 << size) - 1) > to) {
+            if size >= 128 && from == 0 && to == u128::MAX {
+                break;
+            }
+            size -= 1;
+        }
+        let len = bits - u8::try_from(size).unwrap_or(bits);
+        let net = match like {
+            IpNet::V4(_) => u32::try_from(from)
+                .ok()
+                .and_then(|a| ipnet::Ipv4Net::new(a.into(), len).ok())
+                .map(IpNet::V4),
+            IpNet::V6(_) => ipnet::Ipv6Net::new(from.into(), len).ok().map(IpNet::V6),
+        };
+        out.extend(net);
+        let Some(next) = 1u128.checked_shl(size).and_then(|s| from.checked_add(s)) else {
+            return;
+        };
+        if next > to {
+            return;
+        }
+        from = next;
+    }
 }
 
 /// A main-table unicast route of one hop without a gateway (through a
@@ -389,10 +490,12 @@ pub fn derive(
                 local.push(*LINK_LOCAL_NET);
             }
             let local = IpNet::aggregate(&local);
+            let local_spans = [sorted(&local, true), sorted(&local, false)];
             // The overlays' prefixes that cut a local network, as excluded.
             let mut overlays_in: Vec<(IpNet, String)> = Vec::new();
             for (c, o) in &cuts {
-                for l in local.iter().filter(|l| crate::detect::overlap(l, c)) {
+                let (first, last) = span(c);
+                for (_, _, l) in overlapping(&local_spans[usize::from(!v4(c))], first, last) {
                     let part = if l.contains(c) { *c } else { *l };
                     excluded.push((part, Excluded::OverlayRoutes(o.clone())));
                     overlays_in.push((*c, o.clone()));
@@ -413,9 +516,16 @@ pub fn derive(
                     .map(|b| IpNet::from(*b)),
             );
             // Only the cuts that touch an element change anything.
+            let merged = IpNet::aggregate(&elements);
+            let element_spans = [sorted(&merged, true), sorted(&merged, false)];
             let relevant: Vec<IpNet> = cut_nets
                 .iter()
-                .filter(|c| elements.iter().any(|e| crate::detect::overlap(e, c)))
+                .filter(|c| {
+                    let (first, last) = span(c);
+                    overlapping(&element_spans[usize::from(!v4(c))], first, last)
+                        .next()
+                        .is_some()
+                })
                 .copied()
                 .collect();
             let allowed = less(local, &relevant);

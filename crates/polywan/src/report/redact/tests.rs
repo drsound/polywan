@@ -194,6 +194,16 @@ fn hardware_addresses() {
     // --keep-addresses keeps IP addresses, never hardware addresses.
     let mut k = Redactor::new(true);
     assert_eq!(k.text("8.8.8.8 aa:bb:cc:dd:ee:ff 2a00::1"), "8.8.8.8 <mac-1> 2a00::1");
+    // Mythos I3: a link-local or unique local address formed from the
+    // hardware address names it like the hardware address, also with
+    // --keep-addresses.
+    let mut c = r();
+    assert_eq!(
+        c.text("link/ether 52:54:00:12:34:56 inet6 fe80::5054:ff:fe12:3456/64 fd00:1::5054:ff:fe12:3456"),
+        "link/ether <mac-1> inet6 fe80::<mac-1>/64 fd00:1::<mac-1>"
+    );
+    assert_eq!(k.text("fe80::5054:ff:fe12:3456"), "fe80::<mac-2>");
+    assert_eq!(c.text("fe80::1 fe80::aa:bb:cc:dd"), "fe80::1 fe80::aa:bb:cc:dd");
 }
 
 #[test]

@@ -31,7 +31,7 @@ pub struct Table {
 pub fn parse(text: &str) -> BTreeMap<String, Table> {
     let mut out: BTreeMap<String, Table> = BTreeMap::new();
     let mut current: Option<String> = None;
-    for l in text.lines() {
+    for l in crate::nftscan::logical_lines(text) {
         let l = l.trim_end();
         if let Some(t) = l.strip_prefix('*') {
             current = Some(t.to_owned());
@@ -44,8 +44,8 @@ pub fn parse(text: &str) -> BTreeMap<String, Table> {
                 t.chains.entry(name.to_owned()).or_default();
             }
         } else if l.starts_with("-A ") {
-            let args = crate::nftscan::arguments(l);
-            if let (Some(t), Some(chain)) = (current.as_ref().and_then(|t| out.get_mut(t)), args.get(1)) {
+            let args = crate::nftscan::quoted_arguments(l);
+            if let (Some(t), Some((chain, _))) = (current.as_ref().and_then(|t| out.get_mut(t)), args.get(1)) {
                 let chain = chain.clone();
                 if !t.order.contains(&chain) {
                     t.order.push(chain.clone());
@@ -78,6 +78,16 @@ enum Part {
     Goto(String),
 }
 
+/// Options whose value is free text, taken whatever it looks like
+/// (Mythos L12: `--comment -i` is saved unquoted).
+const FREE_TEXT: [&str; 5] = [
+    "--comment",
+    "--log-prefix",
+    "--nflog-prefix",
+    "--string",
+    "--hex-string",
+];
+
 const CORE: [&str; 14] = [
     "-s",
     "--source",
@@ -95,21 +105,35 @@ const CORE: [&str; 14] = [
     "--set-counters",
 ];
 
-fn parts(args: &[String]) -> Vec<Part> {
+/// The parts of a rule's arguments, each with whether it was quoted: a
+/// quoted argument is never an option.
+fn parts(args: &[(String, bool)]) -> Vec<Part> {
     let mut out: Vec<Part> = Vec::new();
     let mut i = 0;
     let mut neg = false;
     while i < args.len() {
-        let a = args[i].as_str();
+        let (a, quoted) = (args[i].0.as_str(), args[i].1);
         i += 1;
-        if a == "!" {
+        if a == "!" && !quoted {
             neg = true;
             continue;
         }
+        let free = FREE_TEXT.contains(&a);
         let mut values = || {
             let mut v = Vec::new();
-            while i < args.len() && args[i] != "!" && !(args[i].starts_with('-') && args[i].len() > 1) {
-                v.push(args[i].clone());
+            if free {
+                if let Some((x, _)) = args.get(i) {
+                    v.push(x.clone());
+                    i += 1;
+                }
+                return v;
+            }
+            while i < args.len() {
+                let (x, q) = (&args[i].0, args[i].1);
+                if !q && (x == "!" || (x.starts_with('-') && x.len() > 1)) {
+                    break;
+                }
+                v.push(x.clone());
                 i += 1;
             }
             v
@@ -253,6 +277,11 @@ pub(super) fn real_name(target: bool, name: &str) -> &str {
 
 fn core(o: &Opt) -> Vec<Item> {
     let v = o.values.first().map(String::as_str).unwrap_or("");
+    if v.is_empty() && matches!(o.name.as_str(), "-i" | "--in-interface" | "-o" | "--out-interface") {
+        // No interface named: not read as one that matches nothing
+        // (Mythos L12).
+        return vec![Item::C(Cond::Unknown(format!("{} without an interface", o.name)))];
+    }
     vec![Item::C(match o.name.as_str() {
         "-i" | "--in-interface" => Cond::Iif(Names::of(vec![interface(v)], o.neg)),
         "-o" | "--out-interface" => Cond::Oif(Names::of(vec![interface(v)], o.neg)),

@@ -523,12 +523,32 @@ fn as71_the_window_routes_unclaimed_connections() -> Result<()> {
     Ok(())
 }
 
+/// The UDP entry from the LAN client's source port `port`.
+fn from_port(
+    entries: &[::polywan::netlink::conntrack::Entry],
+    port: u16,
+) -> Option<&::polywan::netlink::conntrack::Entry> {
+    use ::polywan::netlink::conntrack::{IPPROTO_UDP, Ports};
+    entries.iter().find(|e| {
+        e.original.protocol == IPPROTO_UDP && matches!(e.original.ports, Ports::Ports { src, .. } if src == port)
+    })
+}
+
+/// Whether an entry carries W, a portal-login window's authorisation.
+fn has_w(e: &::polywan::netlink::conntrack::Entry) -> bool {
+    e.labels.is_some_and(|l| l.has(::polywan::netlink::conntrack::BIT_W))
+}
+
 /// AS-71 with the kill switch on (FR-KS-4): with a window on B, unclaimed
 /// connections through B are authorised; a falling-through policy whose
 /// empty selection does not hold B is routed to B and blocked, one whose
-/// selection holds B is allowed; connections opened during the window stay
-/// after it, later ones are blocked; the daemon killed during a window,
-/// the kernel's element ends new authorisations at the deadline.
+/// selection holds B is allowed. The window's authorisations end with it:
+/// a TCP flow opened during the window is reset after its end, a
+/// fixed-port UDP flow's entry is deleted, later connections are blocked,
+/// while a single-line UDP policy's flow through B keeps its entry across
+/// the end and a restart; a window reopened at once keeps what it
+/// authorises; the daemon killed during a window, the kernel's element
+/// ends the authorisations at the deadline, an open TCP flow's included.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as71_the_window_under_the_kill_switch() -> Result<()> {
@@ -540,7 +560,9 @@ fn as71_the_window_under_the_kill_switch() -> Result<()> {
          [[strategy]]\nname = \"only-a\"\ntiers = [[\"a\"]]\n\
          [[policy]]\nname = \"outside\"\nprotocol = \"tcp\"\ndestination_port = {outside}\nstrategy = \"only-a\"\n\
          [[strategy]]\nname = \"a-b\"\ntiers = [[\"a\"], [\"b\"]]\n\
-         [[policy]]\nname = \"member\"\nprotocol = \"udp\"\ndestination_port = {member}\nstrategy = \"a-b\"\n"
+         [[policy]]\nname = \"member\"\nprotocol = \"udp\"\ndestination_port = {member}\nstrategy = \"a-b\"\n\
+         [[policy]]\nname = \"via-b\"\nprotocol = \"udp\"\ndestination = \"{}/32\"\nuplink = \"b\"\n",
+        testbed::plan::server(fam, 2)
     );
     let config = polywan::config(&a_then_b(), &[fam], &HealthSpec::fast(), KILL_SWITCH, &policies);
     let mut f = t.start_polywan(&config)?;
@@ -577,23 +599,96 @@ fn as71_the_window_under_the_kill_switch() -> Result<()> {
         f.wait_path_where(&t, u, fam, "up", Duration::from_secs(15), |p| p["state"] == "up")?;
     }
 
-    // Opened during the window, it stays after; later ones are blocked.
-    let flow = t.start_flow(Node::Client, testbed::plan::server(fam, 1), Duration::from_millis(100))?;
-    std::thread::sleep(Duration::from_secs(1));
+    // The window's authorisations end with it (FR-KS-4).
+    let (window_port, policy_port, reopened_port) = (41000, 41100, 41200);
+    let tick = Duration::from_millis(100);
+    json(f.portal_login("b", &[])?)?;
+    let flow = t.start_flow(Node::Client, testbed::plan::server(fam, 1), tick)?;
+    let _window_udp = t.udp_flows(
+        Node::Client,
+        None,
+        testbed::plan::server(fam, 1),
+        window_port..window_port + 1,
+        900,
+        tick,
+    )?;
+    let _policy_udp = t.udp_flows(
+        Node::Client,
+        None,
+        testbed::plan::server(fam, 2),
+        policy_port..policy_port + 1,
+        900,
+        tick,
+    )?;
+    t.wait_for(
+        "the window's and the policy's UDP entries",
+        Duration::from_secs(5),
+        || {
+            let e = conntrack(&t)?;
+            Ok(from_port(&e, window_port).is_some_and(has_w)
+                && from_port(&e, policy_port)
+                    .is_some_and(|x| !has_w(x) && x.labels.is_some_and(|l| l.members().next().is_some())))
+        },
+    )?;
+    let policy_id = from_port(&conntrack(&t)?, policy_port)
+        .context("the policy's entry")?
+        .id;
     json(f.portal_login("b", &["--end"])?)?;
-    std::thread::sleep(Duration::from_secs(2));
+    t.wait_for("the window's UDP entry deleted", Duration::from_secs(10), || {
+        Ok(!from_port(&conntrack(&t)?, window_port).is_some_and(has_w))
+    })?;
     all_through(&t, Node::Client, fam, None, "after the window")?;
     let report = flow.stop()?;
     assert_eq!(report.uplink(), Some(Uplink::B), "{report:?}");
-    assert!(
-        report.continuous(Duration::from_secs(1)),
-        "kept its authorisation: {report:?}"
-    );
+    assert!(report.error.is_some(), "reset after the window: {report:?}");
+    let kept = |what: &str| -> Result<()> {
+        let e = conntrack(&t)?;
+        let id = from_port(&e, policy_port)
+            .with_context(|| format!("the policy's entry {what}"))?
+            .id;
+        assert_eq!(id, policy_id, "the policy's entry kept {what}");
+        Ok(())
+    };
+    kept("after the window's end")?;
+    f.stop()?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    f.wait_settled(&t)?;
+    std::thread::sleep(Duration::from_secs(2));
+    kept("after a restart")?;
 
-    // The daemon killed during a window: the element ends new
-    // authorisations at its deadline.
+    // A window ended and reopened at once keeps what it authorises.
+    json(f.portal_login("b", &[])?)?;
+    let _reopened_udp = t.udp_flows(
+        Node::Client,
+        None,
+        testbed::plan::server(fam, 1),
+        reopened_port..reopened_port + 1,
+        900,
+        tick,
+    )?;
+    t.wait_for("the window's UDP entry", Duration::from_secs(5), || {
+        Ok(from_port(&conntrack(&t)?, reopened_port).is_some_and(has_w))
+    })?;
+    json(f.portal_login("b", &["--end"])?)?;
+    json(f.portal_login("b", &[])?)?;
+    std::thread::sleep(Duration::from_secs(1));
+    let id = from_port(&conntrack(&t)?, reopened_port)
+        .filter(|e| has_w(e))
+        .context("authorised again")?
+        .id;
+    std::thread::sleep(Duration::from_secs(3));
+    let again = from_port(&conntrack(&t)?, reopened_port)
+        .filter(|e| has_w(e))
+        .map(|e| e.id);
+    assert_eq!(again, Some(id), "kept by the reopened window");
+    json(f.portal_login("b", &["--end"])?)?;
+
+    // The daemon killed during a window: the element ends the
+    // authorisations at its deadline, an open TCP flow's included.
     json(f.portal_login("b", &["--for", "15s"])?)?;
     let opened = Instant::now();
+    let flow = t.start_flow(Node::Client, testbed::plan::server(fam, 1), tick)?;
     f.kill()?;
     all_through(
         &t,
@@ -604,6 +699,8 @@ fn as71_the_window_under_the_kill_switch() -> Result<()> {
     )?;
     std::thread::sleep((opened + Duration::from_secs(16)).saturating_duration_since(Instant::now()));
     all_through(&t, Node::Client, fam, None, "after the deadline")?;
+    let report = flow.stop()?;
+    assert!(report.error.is_some(), "reset after the deadline: {report:?}");
     Ok(())
 }
 

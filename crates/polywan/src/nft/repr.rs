@@ -26,14 +26,19 @@ impl Label {
     pub const F: Label = Label(63);
     /// R: UDP recovery applies (FR-UDP-2).
     pub const R: Label = Label(64);
+    /// W: authorised by a portal-login window (FR-KS-4); 64 + 63, an id
+    /// never allocated.
+    pub const W: Label = Label(127);
 
     /// Refuses bits outside PolyWAN's range.
     pub fn new(bit: u8) -> Option<Label> {
         (63..=127).contains(&bit).then_some(Label(bit))
     }
 
-    /// M: the bit of uplink `id`, 64 + id (FR-KS-4, FR-UDP-2).
+    /// M: the bit of uplink `id`, 64 + id (FR-KS-4, FR-UDP-2), for an
+    /// allocated id (never W's).
     pub fn member(id: UplinkId) -> Label {
+        debug_assert!(id.get() <= UplinkId::ALLOCATED, "id {id} is never allocated");
         Label(64 + id.get())
     }
 

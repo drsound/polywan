@@ -142,6 +142,10 @@ fallback = "block"
 
 Name lookups made by the system's shared resolver follow the resolver's own routing, through the VPN normally; DNS connections the program opens itself (its own DNS over HTTPS, for example) follow `calls-direct` and leave through the Wi-Fi. Launchers, services and applications are described in [local policies](../local-policies.md).
 
+## Nothing to reach from the lines
+
+The kill switch lets out the replies of connections that arrive on a line, so that what you expose on it keeps working; a peer or a forged packet that sends first can use that to take a flow outside the VPN. When nothing should be reached from the lines (a laptop, a router that exposes no service), drop unsolicited traffic from them in your own firewall, as [connections that arrive on a line](../vpns-and-kill-switch.md#the-kill-switch) shows.
+
 ## Checking
 
 `polywan status` shows the overlay and whether it is in use; `polywan status --details` shows the kill switch's state and what it blocked recently. It lists the destinations the kill switch blocked recently, up to 64, with the program when PolyWAN can tell it ([what the kill switch tells you](../vpns-and-kill-switch.md#what-the-kill-switch-tells-you)).

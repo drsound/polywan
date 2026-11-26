@@ -195,12 +195,32 @@ fn few(names: &[String]) -> String {
     }
 }
 
-/// A line in the kernel log at warning level (`/dev/kmsg`).
+/// A line in the kernel log at warning level (`/dev/kmsg`), cut to fit
+/// one record: the kernel refuses a longer write whole (Mythos I5).
 fn kmsg(message: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
-        let _ = f.write_all(format!("<4>{NAME}: {message}\n").as_bytes());
+        let _ = f.write_all(kmsg_line(message).as_bytes());
     }
 }
+
+/// The record [`kmsg`] writes: at most [`KMSG_BYTES`], cut at a character.
+fn kmsg_line(message: &str) -> String {
+    let mut line = format!("<4>{NAME}: {message}");
+    if line.len() > KMSG_BYTES {
+        let mut end = KMSG_BYTES - "…".len();
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        line.truncate(end);
+        line.push('…');
+    }
+    line.push('\n');
+    line
+}
+
+/// The longest kernel log record written, below the kernel's limit of
+/// about 1 KiB per write (`LOG_LINE_MAX`).
+const KMSG_BYTES: usize = 900;
 
 /// The configuration the generator reads: the default path (a test hook
 /// names another).
@@ -287,6 +307,15 @@ fn generate(args: &[String], path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// Mythos I5: a long diagnostic still fits one kernel log record.
+    #[test]
+    fn kernel_log_lines_fit_one_record() {
+        let line = super::kmsg_line(&"é".repeat(2000));
+        assert!(line.len() <= super::KMSG_BYTES + 1, "{}", line.len());
+        assert!(line.ends_with("…\n") && line.starts_with("<4>"));
+        assert_eq!(super::kmsg_line("short"), format!("<4>{}: short\n", super::NAME));
+    }
+
     use super::*;
 
     #[test]

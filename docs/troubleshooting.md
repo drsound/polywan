@@ -48,7 +48,7 @@ Start with `polywan status`.
 - `address_lost`: no usable global address; for a DHCP or PPP uplink, the client has no lease yet, or lost it (see [DHCP](#dhcp-leases-not-renewed-or-not-acquired)).
 - `gateway_lost`: no default route was found for the interface in the `discovery_tables` (default `main`); see [IPv6 paths that never become ready](#an-ipv6-path-never-becomes-ready) for IPv6. For a static gateway, the gateway must be inside a connected network of the interface, or `gateway_onlink = true` set.
 - `route_install_failed`: the kernel refused the path's routes or an interface setting; the log has `apply_failed` lines with the kernel's message.
-- `address_conflict`: the same address is on two uplinks of one family.
+- `address_conflict`: this line has an address that another line of the same family already holds (the same address on two lines: two identical provider routers handing out the same private address, a cloned configuration, or a hostile network). The line that had the address first while ready keeps working; this one stays not ready until the address leaves it. When neither held it (both got it while PolyWAN was not running, or after `polywan run --reset-state`), the line declared first in the configuration keeps it. If the holder's own address goes away (a PPPoE reconnect) while this line still has it, this line becomes the holder. Remedy: give the lines different addresses, for example by changing the subnet of one provider router.
 - Every uplink drained: `polywan undrain NAME`.
 
 **The active set is not empty, but connections fail**:
@@ -379,9 +379,9 @@ sudo polywan bug-report
 - the names of the WireGuard overlays' servers and of tailscaled's control server: `<name-1>`… (Tailscale's own `controlplane.tailscale.com` and `login.tailscale.com` stay);
 - the machine's host name, its short form and the names `/etc/hosts` gives it: `<hostname>`, as whole words in any case, also as the first part of a dotted name (`myhost.lan`) and inside interface or object names that the report otherwise keeps;
 - public IP addresses: `<ipv4-1>`, `<ipv6-1>`…, with their port, prefix length and zone kept; `--keep-addresses` keeps them;
-- hardware addresses: `<mac-1>`…, also with `--keep-addresses`.
+- hardware addresses: `<mac-1>`…, also with `--keep-addresses`, and the hardware address that a link-local or private IPv6 address is formed from (`fe80::<mac-1>`).
 
-**What it keeps**: interface names, private and link-local addresses, the names of your lines, overlays, policies and groups, user ids, unit names and process names. It does not attempt to recognise other domain names, user names, mail addresses without a dotted domain that the configuration does not name, nor secrets that other programs write without one of the labels above: read the report before you share it.
+**What it keeps**: interface names, private and link-local addresses (apart from that hardware address), the names of your lines, overlays, policies and groups, user ids, unit names and process names. It does not attempt to recognise other domain names, user names, mail addresses without a dotted domain that the configuration does not name, nor secrets that other programs write without one of the labels above: read the report before you share it.
 
 Two side effects of removing whole words: a short hook argument, such as `-v`, is also removed wherever the same word appears elsewhere in the report; and a host name that is a common word or the distribution's name (a machine called `router` or `debian`) is replaced wherever that word appears, the distribution's name in *Versions* included.
 

@@ -154,9 +154,21 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::Sender<Vec<Advertisement>>) {
                 // One receipt time per batch: the batch is read at once.
                 let received_ms = crate::state::boottime_ms().unwrap_or(0);
                 let mut now = Vec::new();
-                while read < crate::probe::BATCH
-                    && let Ok(Ok((len, from, hops))) = guard.try_io(|fd| receive(fd.get_ref(), &mut buf))
-                {
+                // Every receipt counts towards the batch, a failed one too,
+                // and only an emptied socket skips the yield (Mythos I10).
+                let mut emptied = false;
+                while read < crate::probe::BATCH {
+                    let (len, from, hops) = match guard.try_io(|fd| receive(fd.get_ref(), &mut buf)) {
+                        Ok(Ok(r)) => r,
+                        Ok(Err(_)) => {
+                            read += 1;
+                            continue;
+                        }
+                        Err(_) => {
+                            emptied = true;
+                            break;
+                        }
+                    };
                     read += 1;
                     if let Some(a) = from.and_then(|from| advertisement(&buf[..len.min(HEADER_LEN)], &from, hops, received_ms)) {
                         // A revocation at once, unless the pair's latest
@@ -175,7 +187,7 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::Sender<Vec<Advertisement>>) {
                 if outbox.queue(&tx, now).is_err() {
                     return;
                 }
-                if read == crate::probe::BATCH {
+                if !emptied {
                     tokio::task::yield_now().await;
                 }
             }

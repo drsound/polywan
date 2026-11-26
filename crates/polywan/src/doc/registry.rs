@@ -912,7 +912,7 @@ static CODE_META: [CodeMeta; 133] = [
     },
     // identity_conflict
     CodeMeta {
-        runtime: &[Severity::Warning],
+        runtime: &[Severity::Degraded, Severity::Warning],
         check_config: &[CheckSeverity::Warning],
         reload: &[CheckSeverity::Warning],
         objects: &[ObjectKind::Uplink, ObjectKind::Downlink],

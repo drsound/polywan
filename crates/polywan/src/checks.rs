@@ -1335,6 +1335,49 @@ pub fn identification(config: &Resolved, identification: &Identification) -> Fin
     let devices = |ds: &[crate::identify::Device]| -> String {
         ds.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(" and ")
     };
+    // FR-KS-1: what the kill switch does with each device in a conflict,
+    // as the ruleset does it; a device left unguarded makes the finding
+    // degraded (the owner's choice of 2026-11-26).
+    let (guarded, unguarded) = identification.conflicted(config);
+    let ks = config.routing.overlay_kill_switch;
+    let guard = |names: &mut dyn Iterator<Item = &str>| -> (String, bool) {
+        if !ks {
+            return (String::new(), false);
+        }
+        let names: Vec<&str> = names.collect();
+        let mut out = String::new();
+        let blocked: Vec<&str> = names.iter().copied().filter(|n| guarded.contains_key(*n)).collect();
+        if !blocked.is_empty() {
+            out.push_str(&format!(
+                " The kill switch blocks all traffic through {} until the conflict ends.",
+                blocked.join(" and ")
+            ));
+        }
+        let left = |why: crate::identify::Unguarded| -> Vec<&str> {
+            names
+                .iter()
+                .copied()
+                .filter(|n| unguarded.get(*n) == Some(&why))
+                .collect()
+        };
+        let (downlink, refused) = (
+            left(crate::identify::Unguarded::Downlink),
+            left(crate::identify::Unguarded::Name),
+        );
+        if !downlink.is_empty() {
+            out.push_str(&format!(
+                " The kill switch does not guard {}, which a downlink also names: traffic that a route sends through it leaves outside the VPN.",
+                downlink.join(" and ")
+            ));
+        }
+        if !refused.is_empty() {
+            out.push_str(&format!(
+                " The kill switch does not guard {}: PolyWAN does not accept that name, so it never writes it into the firewall; rename the device.",
+                refused.join(" and ")
+            ));
+        }
+        (out, !downlink.is_empty() || !refused.is_empty())
+    };
     let mut f = Findings::default();
     for c in &identification.conflicts {
         match c {
@@ -1344,25 +1387,37 @@ pub fn identification(config: &Resolved, identification: &Identification) -> Fin
                 devices: ds,
             } => {
                 let (object, what) = block(b);
+                let (said, degraded) = guard(&mut ds.iter().map(|d| d.name.as_str()));
                 f.summarised(
                     Code::IdentityConflict,
                     CheckSeverity::Warning,
                     object,
                     format!("{what} is not used: the devices {} both have its permanent address {address}", devices(ds)),
-                    "Remove one of the devices or give it another address, or identify the right device with interface = \"NAME\". Why: two devices with one permanent address cannot be told apart, so PolyWAN uses neither (FR-DISC-1)".to_owned(),
+                    format!(
+                        "Remove one of the devices or give it another address, or identify the right device with interface = \"NAME\". Why: two devices with one permanent address cannot be told apart, so PolyWAN uses neither (FR-DISC-1).{said}"
+                    ),
                 );
+                if let Some(d) = f.items.last_mut() {
+                    d.degraded = degraded;
+                }
             }
             Conflict::SharedDevice { device, blocks } => {
                 let names: Vec<String> = blocks.iter().map(|b| block(b).1).collect();
                 for b in blocks {
                     let (object, what) = block(b);
+                    let (said, degraded) = guard(&mut std::iter::once(device.name.as_str()));
                     f.summarised(
                         Code::IdentityConflict,
                         CheckSeverity::Warning,
                         object,
                         format!("{what} is not used: the device {} is named by {}", device.name, names.join(" and ")),
-                        "Name the device in one block only. Why: one block names it by interface, another by its permanent address, and PolyWAN uses it for neither (FR-DISC-1)".to_owned(),
+                        format!(
+                            "Name the device in one block only. Why: one block names it by interface, another by its permanent address, and PolyWAN uses it for neither (FR-DISC-1).{said}"
+                        ),
                     );
+                    if let Some(d) = f.items.last_mut() {
+                        d.degraded = degraded;
+                    }
                 }
             }
         }

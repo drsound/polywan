@@ -564,6 +564,9 @@ pub struct Diagnostic {
     /// A refusal of the file whose remedy is only to correct the key it
     /// names ([`Diagnostic::invalid`]): its summary is its whole message.
     located: bool,
+    /// The status's finding is `degraded` (a protection the configuration
+    /// asks for does not hold), whatever the check's severity.
+    pub degraded: bool,
 }
 
 impl Diagnostic {
@@ -587,6 +590,7 @@ impl Diagnostic {
             severity,
             object,
             located: false,
+            degraded: false,
         }
     }
 
@@ -715,6 +719,7 @@ impl Diagnostic {
     /// shows (FR-API-7, FR-API-8's S), since `since`.
     pub fn status_finding(&self, since: &str) -> Option<crate::doc::Finding> {
         let severity = match self.severity {
+            _ if self.degraded => crate::doc::Severity::Degraded,
             CheckSeverity::Info => crate::doc::Severity::Info,
             _ => crate::doc::Severity::Warning,
         };

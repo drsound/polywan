@@ -11,6 +11,8 @@
 //! (FR-KS-4), the kernel's backstop. The window is runtime state, never
 //! persisted: a start removes what a crashed run left (IMPL-7).
 
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::config::{FirewallMode, Resolved};
@@ -18,6 +20,7 @@ use crate::doc::{PortalEndReason, PortalStartReason};
 use crate::events::{EventBody, NewEvent, rfc3339};
 use crate::model::UplinkId;
 use crate::nft::{Window as NftWindow, WindowKind};
+use crate::state::{Kind, PortalRecord};
 
 /// The default length of a window (FR-PORTAL-1).
 pub const DEFAULT: Duration = Duration::from_secs(300);
@@ -244,6 +247,117 @@ impl Portal {
     }
 }
 
+/// The uplinks whose window's connections are still to be swept (FR-KS-4):
+/// those whose window may have authorised connections (W) since their last
+/// complete sweep. Kept in the runtime directory's portal record for this
+/// boot (conntrack does not outlive it either), so that a start after a
+/// crash sweeps them; written before the table step that opens a gate.
+#[derive(Debug, Default)]
+pub struct Sweeps {
+    pending: BTreeSet<UplinkId>,
+    /// Each line's window generation: bumped by every opening, so that a
+    /// sweep that started before a window reopened never completes its
+    /// line (Codex: a completion queued while the window reopened).
+    epochs: std::collections::BTreeMap<UplinkId, u64>,
+    /// Sweeps that did not complete: retried at the next full
+    /// reconciliation.
+    failed: BTreeSet<UplinkId>,
+    /// The record's path and the boot's identifier; none in a dry run.
+    record: Option<(PathBuf, String)>,
+}
+
+/// The portal record's name in the runtime directory.
+pub const PORTAL_RECORD: &str = "portal";
+
+impl Sweeps {
+    /// The sweeps this boot's earlier runs left in `runtime_dir`; a record
+    /// of another boot or that cannot be read is discarded with a log line
+    /// (its connections then keep W until they end: the gate is gone, so
+    /// TCP is reset and the rest rejected).
+    pub fn load(runtime_dir: &Path, boot_id: &str) -> Sweeps {
+        let path = runtime_dir.join(PORTAL_RECORD);
+        let mut s = Sweeps {
+            record: Some((path.clone(), boot_id.to_owned())),
+            ..Sweeps::default()
+        };
+        match crate::state::file::read_current::<PortalRecord>(&path, Kind::Portal) {
+            Ok(Some(r)) if r.boot_id == boot_id => s.pending = r.ids.into_iter().filter_map(UplinkId::new).collect(),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("portal record discarded: {e}"),
+        }
+        s
+    }
+
+    /// Records `id` before its window's gate is installed: an error when
+    /// the record cannot be written (the window is then not opened).
+    pub fn add(&mut self, id: UplinkId) -> Result<(), String> {
+        if self.pending.insert(id)
+            && let Err(e) = self.save()
+        {
+            self.pending.remove(&id);
+            return Err(e);
+        }
+        *self.epochs.entry(id).or_default() += 1;
+        self.failed.remove(&id);
+        Ok(())
+    }
+
+    /// `id`'s window generation now, which a sweep carries.
+    pub fn epoch(&self, id: UplinkId) -> u64 {
+        self.epochs.get(&id).copied().unwrap_or_default()
+    }
+
+    /// `id`'s sweep, started at generation `epoch`, completed: the line
+    /// leaves the record unless a window opened on it since.
+    pub fn done(&mut self, id: UplinkId, epoch: u64) {
+        if self.epoch(id) != epoch {
+            return;
+        }
+        self.failed.remove(&id);
+        if self.pending.remove(&id)
+            && let Err(e) = self.save()
+        {
+            // A later start sweeps the line once more: nothing is lost.
+            tracing::warn!("{e}");
+        }
+    }
+
+    /// `id`'s sweep did not complete: tried again at the next full
+    /// reconciliation.
+    pub fn fail(&mut self, id: UplinkId) {
+        self.failed.insert(id);
+    }
+
+    /// A full reconciliation retries the failed sweeps.
+    pub fn retry(&mut self) {
+        self.failed.clear();
+    }
+
+    /// The next sweep due: a pending line without an open window (`open`)
+    /// whose last sweep did not fail.
+    pub fn next(&self, open: Option<UplinkId>) -> Option<UplinkId> {
+        self.pending
+            .iter()
+            .copied()
+            .find(|id| Some(*id) != open && !self.failed.contains(id))
+    }
+
+    pub fn pending(&self) -> &BTreeSet<UplinkId> {
+        &self.pending
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let Some((path, boot_id)) = &self.record else {
+            return Ok(());
+        };
+        let r = PortalRecord {
+            boot_id: boot_id.clone(),
+            ids: self.pending.iter().map(|id| id.get()).collect(),
+        };
+        crate::state::file::write(path, Kind::Portal, &r).map_err(|e| e.to_string())
+    }
+}
+
 /// `portal_detected`'s summary and detail (FR-PORTAL-3).
 pub fn detected_texts(uplink: &str) -> (String, String) {
     (
@@ -270,6 +384,38 @@ mod tests {
         assert_eq!(admit(&cfg, &Default::default(), "wifi"), Ok(wifi));
         assert_eq!(admit(&cfg, &Default::default(), "lte"), Err(Refusal::NotFound));
         assert_eq!(admit(&cfg, &[wifi].into(), "wifi"), Err(Refusal::Drained));
+    }
+
+    /// FR-KS-4: a line's sweep is recorded before its gate, survives a
+    /// restart of the same boot, waits while its window is open, and leaves
+    /// the record once complete; another boot's record is discarded.
+    #[test]
+    fn sweeps_are_recorded_until_complete() {
+        let dir = std::env::temp_dir().join(format!("polywan-sweeps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Sweeps::load(&dir, "boot-a");
+        assert_eq!(s.next(None), None);
+        s.add(id(2)).unwrap();
+        s.add(id(5)).unwrap();
+        assert_eq!(s.next(Some(id(2))), Some(id(5)), "not while its window is open");
+        let mut again = Sweeps::load(&dir, "boot-a");
+        assert_eq!(again.pending(), &BTreeSet::from([id(2), id(5)]), "kept for a restart");
+        again.fail(id(2));
+        assert_eq!(again.next(None), Some(id(5)), "a failed sweep waits");
+        again.retry();
+        assert_eq!(again.next(None), Some(id(2)), "retried at a full reconciliation");
+        let e = again.epoch(id(2));
+        again.add(id(2)).unwrap();
+        again.done(id(2), e);
+        assert!(again.pending().contains(&id(2)), "a window reopened during the sweep");
+        again.done(id(2), again.epoch(id(2)));
+        assert_eq!(Sweeps::load(&dir, "boot-a").pending(), &BTreeSet::from([id(5)]));
+        assert!(
+            Sweeps::load(&dir, "boot-b").pending().is_empty(),
+            "another boot's record"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

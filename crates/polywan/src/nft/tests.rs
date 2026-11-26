@@ -187,7 +187,8 @@ fn label_bits_stay_in_polywan_range() {
     assert_eq!(Label::new(62), None);
     assert_eq!(Label::new(128), None);
     assert_eq!(Label::new(63), Some(Label::F));
-    assert_eq!(Label::member(UplinkId::new(63).unwrap()).bit(), 127);
+    assert_eq!(Label::member(UplinkId::new(62).unwrap()).bit(), 126);
+    assert_eq!(Label::W.bit(), 127);
 }
 
 #[test]
@@ -577,7 +578,11 @@ fn ruleset_properties_hold_for_random_configurations() {
             let Some(first) = rules.iter().position(|r| update(r)) else {
                 continue;
             };
-            assert!(["ks_forward", "ks_output"].contains(&c.name.as_str()), "{}", c.name);
+            assert!(
+                ["ks_forward", "ks_output", "ks_conflict_forward", "ks_conflict_output"].contains(&c.name.as_str()),
+                "{}",
+                c.name
+            );
             for r in &rules[first..] {
                 if update(r) {
                     assert_eq!((r.statements.len(), &r.verdict), (1, &None), "{}", r.render(mask));
@@ -588,6 +593,11 @@ fn ruleset_properties_hold_for_random_configurations() {
         }
         if let Some(plan) = &snap.offload {
             offload_properties(&t, plan);
+            // FR-KS-4: a portal-login window's connections are never
+            // admitted while the kill switch is on.
+            let first = t.rules().find(|(c, _)| c.name == "ofl_admit").map(|(_, r)| r).unwrap();
+            let refuses = first.matches == [Match::CtLabel(Label::W)] && first.verdict == Some(Verdict::Return);
+            assert_eq!(refuses, cfg.routing.overlay_kill_switch, "{}", first.render(mask));
         } else {
             assert!(t.flowtable.is_none() && !t.chains.iter().any(|c| offload_chain(&c.name)));
         }
@@ -688,6 +698,12 @@ fn offload_properties(t: &Table, plan: &OffloadPlan) {
         .rules()
         .filter(|(c, _)| c.name == "ofl_evidence")
         .map(|(_, r)| r)
+        .collect();
+    // With the kill switch, a portal-login window's connections (W) are
+    // left out first (FR-KS-4).
+    let evidence: Vec<&Rule> = evidence
+        .into_iter()
+        .filter(|r| !(r.matches == [Match::CtLabel(Label::W)] && r.verdict == Some(Verdict::Return)))
         .collect();
     assert!(
         matches!(evidence[..], [r] if r.matches.contains(&Match::NoIpsecRoute)),

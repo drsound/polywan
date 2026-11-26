@@ -17,9 +17,10 @@ use crate::config::Resolved;
 use crate::model::{Family, UplinkId};
 
 pub use generate::{
-    EvidenceSet, KS_DISPATCH, KS_POST, REJECTING, Stage, evidence_counter, evidence_set_name, evidence_sets, generate,
-    kill_switch_counter, local_counter, parse_kill_switch_counter, parse_local_counter, parse_record_set, portal_set,
-    record_set as record_set_name, transport_masks,
+    CONFLICTED, EvidenceSet, KS_DISPATCH, KS_POST, REJECTING, Stage, conflict_counter, evidence_counter,
+    evidence_set_name, evidence_sets, generate, kill_switch_counter, local_counter, parse_conflict_counter,
+    parse_kill_switch_counter, parse_local_counter, parse_record_set, portal_set, record_set as record_set_name,
+    transport_masks,
 };
 pub use repr::{
     AddrType, Base, Chain, ChainType, Counter, CtState, Direction, EVIDENCE_SIZE, EVIDENCE_TIMEOUT_S, Element, Field,
@@ -147,6 +148,9 @@ pub struct Snapshot {
     pub downlinks: BTreeMap<usize, String>,
     /// The interface of each configured overlay that exists.
     pub overlays: BTreeMap<UplinkId, String>,
+    /// The devices of the declared uplinks' identity conflicts, which the
+    /// kill switch guards (FR-KS-1, `Identification::conflicted`).
+    pub conflicted: BTreeSet<String>,
     /// The derived transport selectors' values, by selector mask (FR-KS-5).
     pub transports: BTreeMap<u32, BTreeSet<u32>>,
     /// Each uplink's local networks by family (FR-KS-12).
@@ -173,6 +177,7 @@ impl Snapshot {
             uplinks: crate::plan::Input::current_interfaces(config, identification),
             downlinks: identification.downlinks().map(|(k, n)| (k, n.to_owned())).collect(),
             overlays: config.overlays.iter().map(|o| (o.id, o.interface.clone())).collect(),
+            conflicted: identification.conflicted(config).0.into_keys().collect(),
             ..Snapshot::default()
         }
     }

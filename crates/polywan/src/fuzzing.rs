@@ -108,7 +108,8 @@ pub fn config(data: &[u8]) {
 /// a manifest that decodes passes the decoding, validation included, again.
 pub fn state(data: &[u8]) {
     use crate::state::data::{
-        Checkpoint, ClockRecord, DrainState, OverlayRecord, RunRecord, StateDirRecord, WindowRecord,
+        Checkpoint, ClockRecord, DrainState, HoldersRecord, OverlayRecord, PortalRecord, RunRecord, StateDirRecord,
+        WindowRecord,
     };
     use crate::state::file::{Framed, Kind};
     use crate::state::manifest::Manifest;
@@ -170,6 +171,8 @@ pub fn state(data: &[u8]) {
         Kind::StateDir => round_trip::<StateDirRecord>(&framed),
         Kind::Attachment => round_trip::<crate::groups::runtime::Record>(&framed),
         Kind::Clock => round_trip::<ClockRecord>(&framed),
+        Kind::Portal => round_trip::<PortalRecord>(&framed),
+        Kind::Holders => round_trip::<HoldersRecord>(&framed),
     }
 }
 
@@ -544,7 +547,9 @@ mod tests {
                     Kind::Drain => Ok(br#"{"drained":["a","b"]}"#.to_vec()),
                     Kind::Email => serde_json::to_vec(&crate::mail::queue::State::default()),
                     Kind::Attachment => serde_json::to_vec(&crate::groups::runtime::Record::default()),
-                    Kind::Run | Kind::Health | Kind::StateDir | Kind::Clock => Ok(b"{}".to_vec()),
+                    Kind::Run | Kind::Health | Kind::StateDir | Kind::Clock | Kind::Portal | Kind::Holders => {
+                        Ok(b"{}".to_vec())
+                    }
                 }
                 .expect("json");
                 let mut text = kind.header(kind.format()).into_bytes();

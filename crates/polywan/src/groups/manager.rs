@@ -466,8 +466,9 @@ pub async fn daemon_unit_state() -> Result<(String, String, bool), String> {
 type Streams = futures_util::stream::SelectAll<zbus::MessageStream>;
 
 /// The manager's signals (with the units' properties) and the owner of its
-/// name, installed before `Subscribe()` and the enumeration (C3).
-async fn streams(c: &zbus::Connection) -> zbus::Result<(Streams, zbus::MessageStream)> {
+/// name, installed before `Subscribe()` and the enumeration (C3), and the
+/// name's current owner.
+async fn streams(c: &zbus::Connection) -> zbus::Result<(Streams, zbus::MessageStream, Option<String>)> {
     let mut signals = Vec::new();
     for member in ["JobRemoved", "UnitNew", "UnitRemoved", "Reloading"] {
         let rule = zbus::MatchRule::builder()
@@ -489,13 +490,37 @@ async fn streams(c: &zbus::Connection) -> zbus::Result<(Streams, zbus::MessageSt
     signals.push(zbus::MessageStream::for_match_rule(rule, c, std::num::NonZeroUsize::new(1024)).await?);
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
-        .sender("org.freedesktop.DBus")
-        .interface("org.freedesktop.DBus")
+        .sender(BUS)
+        .interface(BUS)
         .member("NameOwnerChanged")
         .arg(0, SYSTEMD)
         .build()?;
     let owner = zbus::MessageStream::for_match_rule(rule, c, std::num::NonZeroUsize::new(16)).await?;
-    Ok((futures_util::stream::select_all(signals), owner))
+    // The manager's unique name, asked once its owner changes are watched:
+    // the manager's signals are taken only from it (Mythos L1).
+    let current = c
+        .call_method(
+            Some(BUS),
+            "/org/freedesktop/DBus",
+            Some(BUS),
+            "GetNameOwner",
+            &(SYSTEMD,),
+        )
+        .await
+        .ok()
+        .and_then(|r| r.body().deserialize::<String>().ok());
+    Ok((futures_util::stream::select_all(signals), owner, current))
+}
+
+/// The bus's own name: the sender the bus stamps on its signals.
+const BUS: &str = "org.freedesktop.DBus";
+
+/// Whether a message was sent by the bus itself. A match rule's sender
+/// that is a well-known name is not checked by zbus, and any peer may send
+/// a unicast signal with the bus's interface and member: the header's
+/// sender, which the bus stamps, is the only proof (Mythos L1).
+pub(crate) fn from_bus(m: &zbus::Message) -> bool {
+    m.header().sender().is_some_and(|s| s.as_str() == BUS)
 }
 
 async fn subscribe(c: &zbus::Connection) -> Result<(), String> {
@@ -538,11 +563,25 @@ struct Shared {
 
 /// Drains the manager's signals and its name's owner changes into
 /// [`Dirty`], so that zbus's reader never waits for the connection's task.
-async fn forward(mut signals: Streams, mut owner: zbus::MessageStream, shared: std::sync::Arc<Shared>) {
+/// The manager's signals count only from the unique name that owns its
+/// well-known one (`current`, learnt when the owner changes; unknown, every
+/// sender counts: a forged one only causes reads). Owner changes count only
+/// from the bus itself (Mythos L1).
+async fn forward(
+    mut signals: Streams,
+    mut owner: zbus::MessageStream,
+    mut current: Option<String>,
+    shared: std::sync::Arc<Shared>,
+) {
     loop {
         let closed = tokio::select! {
             m = signals.next() => match m {
                 Some(Ok(m)) => {
+                    if let Some(o) = &current
+                        && m.header().sender().is_none_or(|s| s.as_str() != o)
+                    {
+                        continue;
+                    }
                     let mut d = shared.dirty.lock().unwrap_or_else(|e| e.into_inner());
                     match dirt(&m) {
                         Dirt::Nothing => continue,
@@ -569,12 +608,14 @@ async fn forward(mut signals: Streams, mut owner: zbus::MessageStream, shared: s
                 None => Some("the system bus closed the connection".to_owned()),
             },
             m = owner.next() => match m {
+                Some(Ok(m)) if !from_bus(&m) => continue,
                 Some(Ok(m)) => {
                     let new_owner = m
                         .body()
                         .deserialize::<(String, String, String)>()
                         .map(|(_, _, n)| n)
                         .unwrap_or_default();
+                    current = Some(new_owner.clone()).filter(|n| !n.is_empty());
                     shared.dirty.lock().unwrap_or_else(|e| e.into_inner()).owner = Some(new_owner);
                     None
                 }
@@ -770,9 +811,9 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Un
         // would never deliver the reply. What they dirty is kept bounded.
         let ready = match connection {
             Some(c) => match within("the match rules", streams(&c)).await {
-                Ok((signals, owner)) => {
+                Ok((signals, owner, current)) => {
                     let shared = std::sync::Arc::new(Shared::default());
-                    let drain = tokio::spawn(forward(signals, owner, std::sync::Arc::clone(&shared)));
+                    let drain = tokio::spawn(forward(signals, owner, current, std::sync::Arc::clone(&shared)));
                     match subscribe(&c).await {
                         Ok(()) => Some((c, shared, drain)),
                         Err(e) => {
@@ -827,6 +868,9 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Un
                     if let Some(e) = d.closed {
                         break e;
                     }
+                    // The batch's reloads count whatever else it holds
+                    // (Codex: an owner loss in the same batch skipped them).
+                    reloads += d.reloads;
                     match d.owner {
                         // The manager left the bus: unknown until it is back
                         // (a re-execution takes its name again).
@@ -849,7 +893,6 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Un
                         }
                         None => {}
                     }
-                    reloads += d.reloads;
                     let mut any = d.all && watched.mark(Dirt::All);
                     for u in d.units {
                         any |= watched.mark(Dirt::Unit(u));

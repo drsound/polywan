@@ -5,7 +5,7 @@
 # network namespaces, as impl9.sh builds them.
 #
 # Usage (as root): tests/perf/watchdog.sh POLYWAN-BINARY [OUTPUT-DIRECTORY]
-#   UPLINKS (63): lines, each in a provider namespace that answers the
+#   UPLINKS (62): lines, each in a provider namespace that answers the
 #     default probe targets of both families and a UDP echo;
 #   UNIT_POLICIES (0): local policies on units (31 at most; needs the group
 #     programs, unavailable on Raspberry Pi OS), the rest on users;
@@ -47,10 +47,10 @@ set -eu
 
 bin=$(realpath "${1:?usage: watchdog.sh POLYWAN-BINARY [OUTPUT-DIRECTORY]}")
 out=${2:-}
-uplinks=${UPLINKS:-63}
+uplinks=${UPLINKS:-62}
 groups=${UNIT_POLICIES:-0}
 phases=${PHASES:-steady reloads saturate probers offload}
-[ "$uplinks" -ge 9 ] && [ "$uplinks" -le 63 ] || { echo "UPLINKS: 9 to 63" >&2; exit 2; }
+[ "$uplinks" -ge 9 ] && [ "$uplinks" -le 62 ] || { echo "UPLINKS: 9 to 62" >&2; exit 2; }
 [ "$groups" -le 31 ] || { echo "UNIT_POLICIES: at most 31" >&2; exit 2; }
 id=wd$$
 dir=$(mktemp -d /run/polywan-watchdog.XXXXXX)

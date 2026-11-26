@@ -178,6 +178,66 @@ fn one_device_named_by_two_blocks_matches_neither() {
     assert!(i.conflicts.is_empty());
 }
 
+/// FR-KS-1 (Mythos L3): the devices of an uplink's identity conflict are
+/// guarded by the kill switch, attributed to the first uplink claiming
+/// them; one a downlink also claims, or whose name the configuration would
+/// refuse, is left out, the downlink's reported.
+#[test]
+fn conflicted_devices_are_guarded_unless_a_downlink_claims_them() {
+    let c = cfg("");
+    let (fibre, lte) = ids(&c);
+    // Two devices with fibre's permanent address, and wwan0 also claimed
+    // by fibre's address: lte (by name) and fibre (by address) on one.
+    let i = identify(
+        &c,
+        &links(vec![
+            link(3, "enp1s0", Some(A), A),
+            link(4, "enp2s0", Some(A), A),
+            link(5, "wan*", Some(A), A),
+        ]),
+        &none(),
+    );
+    let (guarded, unguarded) = i.conflicted(&c);
+    assert_eq!(guarded, [("enp1s0".into(), fibre), ("enp2s0".into(), fibre)].into());
+    assert_eq!(unguarded, [("wan*".to_owned(), Unguarded::Name)].into());
+    let i = identify(&c, &links(vec![link(4, "wwan0", Some(A), A)]), &none());
+    assert_eq!(
+        i.conflicted(&c).0,
+        [("wwan0".into(), fibre)].into(),
+        "the first declared"
+    );
+    // A downlink named like a device with fibre's address.
+    let d = cfg("[[downlink]]\ninterface = \"lan0\"\n");
+    let i = identify(
+        &d,
+        &links(vec![link(3, "lan0", Some(A), A), link(4, "wwan0", None, B)]),
+        &none(),
+    );
+    let (guarded, unguarded) = i.conflicted(&d);
+    assert!(guarded.is_empty(), "{guarded:?}");
+    assert_eq!(unguarded, [("lan0".to_owned(), Unguarded::Downlink)].into());
+    assert_eq!(i.uplink(lte), Some("wwan0"));
+    // The finding: degraded with the kill switch on (the device is left
+    // unguarded), a warning without it (the owner's choice, 2026-11-26).
+    let severities = |cfg: &Resolved| -> Vec<crate::doc::Severity> {
+        crate::checks::identification(cfg, &i)
+            .status_findings("2026-11-26T00:00:00Z")
+            .iter()
+            .filter(|f| f.code() == crate::doc::Code::IdentityConflict)
+            .map(|f| f.severity())
+            .collect()
+    };
+    assert!(severities(&d).iter().all(|s| *s == crate::doc::Severity::Warning));
+    let ks = cfg(
+        "[routing]\noverlay_kill_switch = true\n[[overlay]]\ninterface = \"wg0\"\n[[downlink]]\ninterface = \"lan0\"\n",
+    );
+    let s = severities(&ks);
+    assert!(
+        !s.is_empty() && s.iter().all(|s| *s == crate::doc::Severity::Degraded),
+        "{s:?}"
+    );
+}
+
 #[test]
 fn a_shared_address_keeps_its_devices_from_other_blocks() {
     // A device of a shared address is unused whichever block names it.

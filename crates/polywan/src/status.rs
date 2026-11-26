@@ -1426,7 +1426,7 @@ mod tests {
         assert_eq!(uplinks.kind, BindingKind::Uplink);
         assert_eq!(
             (uplinks.used, uplinks.reserved, uplinks.free),
-            (1, 1, 61),
+            (1, 1, 60),
             "{uplinks:?}"
         );
         assert_eq!(
@@ -1444,7 +1444,7 @@ mod tests {
                 }
             ]
         );
-        assert_eq!(b.kinds[1].free, 61, "overlays share the path ids");
+        assert_eq!(b.kinds[1].free, 60, "overlays share the path ids");
         assert_eq!(b.kinds[2].free, 31);
         assert_eq!(b.pending_clears[0].uplink, "a");
         crate::doc::testing::expect_code(&Bindings::findings(&m), Code::ForgetIncomplete);

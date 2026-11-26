@@ -749,6 +749,9 @@ async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>, generation
                     _ => break,
                 },
                 m = owner.next() => match m {
+                    // Only the bus's own signal (Mythos L1: a peer's
+                    // unicast copy would force a read at every message).
+                    Some(Ok(m)) if !crate::groups::manager::from_bus(&m) => {}
                     Some(Ok(_)) => due = Some(tokio::time::Instant::now()),
                     _ => break,
                 },

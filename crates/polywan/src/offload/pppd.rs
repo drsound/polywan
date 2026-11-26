@@ -751,19 +751,12 @@ fn pppd_of(dir: &File) -> Option<(i64, Vec<String>, u32)> {
         return None;
     }
     let start = i64::try_from(crate::sockets::stat_start_time(&stat)?).ok()?;
-    let cmdline = proc_file(dir, "cmdline", FILE_BYTES_MAX)?;
-    let argv: Vec<String> = cmdline
-        .split(|b| *b == 0)
-        .filter(|w| !w.is_empty())
-        .map(|w| String::from_utf8_lossy(w).into_owned())
-        .collect();
-    if argv.first()?.rsplit('/').next() != Some("pppd") {
-        return None;
-    }
     let status = String::from_utf8(proc_file(dir, "status", 16 * 1024)?).ok()?;
     let uid = crate::checks::real_uid(&status)?;
     // pppd runs as root (set-uid or started by root): another account's
-    // process named so is not one (security review 11a 3c, L1).
+    // process named so is not one (security review 11a 3c, L1). Checked
+    // before the command line, whose reading another account's process can
+    // hold (its argument area faulting slowly, Mythos L10).
     let effective: u32 = status
         .lines()
         .find_map(|l| l.strip_prefix("Uid:"))?
@@ -772,6 +765,15 @@ fn pppd_of(dir: &File) -> Option<(i64, Vec<String>, u32)> {
         .parse()
         .ok()?;
     if effective != 0 {
+        return None;
+    }
+    let cmdline = proc_file(dir, "cmdline", FILE_BYTES_MAX)?;
+    let argv: Vec<String> = cmdline
+        .split(|b| *b == 0)
+        .filter(|w| !w.is_empty())
+        .map(|w| String::from_utf8_lossy(w).into_owned())
+        .collect();
+    if argv.first()?.rsplit('/').next() != Some("pppd") {
         return None;
     }
     Some((start * 1000 / USER_HZ, argv, uid))

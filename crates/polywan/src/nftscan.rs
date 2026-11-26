@@ -175,15 +175,20 @@ pub fn sip_helpers(ruleset: &Value, downlinks: &[String]) -> SipHelpers {
 pub fn iptables_sip(saved: &[(Family, String)], downlinks: &[String]) -> Vec<(Family, String)> {
     saved
         .iter()
-        .flat_map(|(f, text)| text.lines().map(move |l| (*f, l)))
+        .flat_map(|(f, text)| logical_lines(text).into_iter().map(move |l| (*f, l)))
         .filter(|(_, l)| {
-            // The free-text values are no options (PK10-R20).
-            let mut t = arguments(l);
+            // The free-text values are no options (PK10-R20), nor is any
+            // quoted argument (Mythos L12: a string match's "-i").
+            let q = quoted_arguments(l);
+            let mut t: Vec<String> = Vec::new();
             let mut i = 0;
-            while i < t.len() {
-                if ["--comment", "--log-prefix", "--nflog-prefix"].contains(&t[i].as_str()) && i + 1 < t.len() {
-                    t.remove(i + 1);
+            while i < q.len() {
+                let (a, quoted) = &q[i];
+                if ["--comment", "--log-prefix", "--nflog-prefix"].contains(&a.as_str()) && !quoted {
+                    i += 2;
+                    continue;
                 }
+                t.push(if *quoted { format!("\"{a}") } else { a.clone() });
                 i += 1;
             }
             let has = |a: &str, b: &str| t.windows(2).any(|w| w[0] == a && w[1] == b);
@@ -199,13 +204,19 @@ pub fn iptables_sip(saved: &[(Family, String)], downlinks: &[String]) -> Vec<(Fa
                 && has("--helper", "sip")
                 && !elsewhere
         })
-        .map(|(f, l)| (f, crate::doc::printable(l, RULE_TEXT)))
+        .map(|(f, l)| (f, crate::doc::printable(&l, RULE_TEXT)))
         .collect()
 }
 
 /// The arguments of an `iptables-save` line: a quoted argument (a
 /// comment's text) is one, its backslash escapes undone (PK10-R17).
 pub(crate) fn arguments(line: &str) -> Vec<String> {
+    quoted_arguments(line).into_iter().map(|(a, _)| a).collect()
+}
+
+/// [`arguments`], each with whether any of it was quoted: a quoted
+/// argument is free text, never an option (Mythos L12: a comment `"-i"`).
+pub(crate) fn quoted_arguments(line: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let (mut arg, mut quoted, mut started) = (String::new(), false, false);
     let mut chars = line.chars();
@@ -215,7 +226,7 @@ pub(crate) fn arguments(line: &str) -> Vec<String> {
             '"' => (quoted, started) = (!quoted, true),
             c if c.is_whitespace() && !quoted => {
                 if started || !arg.is_empty() {
-                    out.push(std::mem::take(&mut arg));
+                    out.push((std::mem::take(&mut arg), started));
                     started = false;
                 }
             }
@@ -223,7 +234,63 @@ pub(crate) fn arguments(line: &str) -> Vec<String> {
         }
     }
     if started || !arg.is_empty() {
-        out.push(arg);
+        out.push((arg, started));
+    }
+    out
+}
+
+/// Whether a save's text ends inside a quoted argument (Mythos L12).
+pub(crate) fn quote_left_open(text: &str) -> bool {
+    let mut open = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if open => {
+                chars.next();
+            }
+            '"' => open = !open,
+            _ => {}
+        }
+    }
+    open
+}
+
+/// The lines of a save, a line whose quote is still open at its end joined
+/// with the next ones (a comment holding a line break): no part of a rule
+/// reads as a line of its own (Mythos L12).
+pub(crate) fn logical_lines(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut open = false;
+    // The physical lines of the logical line still open.
+    let mut joined: Vec<&str> = Vec::new();
+    for l in text.lines() {
+        match out.last_mut() {
+            Some(last) if open => {
+                last.push(' ');
+                last.push_str(l);
+                joined.push(l);
+            }
+            _ => {
+                out.push(l.to_owned());
+                joined = vec![l];
+            }
+        }
+        let mut chars = l.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' if open => {
+                    chars.next();
+                }
+                '"' => open = !open,
+                _ => {}
+            }
+        }
+    }
+    // A quote still open at the end joins no line: they are read one by
+    // one, so that no rule hides in another's text (Codex).
+    if open && joined.len() > 1 {
+        out.pop();
+        out.extend(joined.into_iter().map(str::to_owned));
     }
     out
 }
@@ -778,6 +845,9 @@ mod tests {
 -A PREROUTING -i la+ -j CT --helper sip\n\
 -A PREROUTING -p udp -m comment --comment \"use -i wan0 \\\"later\\\"\" -j CT --helper sip\n\
 -A PREROUTING -m comment --comment \"-i\" -j CT --helper sip\n\
+-A PREROUTING -m string --string \"-i\" --algo bm -j CT --helper sip\n\
+-A PREROUTING -m comment --comment \"two\n\
+-A lines\" -j CT --helper sip\n\
 -A PREROUTING -p tcp -j CT --helper ftp\n\
 -A voip -j CT --helper sip\n\
 -A OUTPUT -j CT --helper sip\nCOMMIT\n";
@@ -791,9 +861,24 @@ mod tests {
                 "-A PREROUTING -i la+ -j CT --helper sip",
                 "-A PREROUTING -p udp -m comment --comment \"use -i wan0 \\\"later\\\"\" -j CT --helper sip",
                 "-A PREROUTING -m comment --comment \"-i\" -j CT --helper sip",
+                "-A PREROUTING -m string --string \"-i\" --algo bm -j CT --helper sip",
+                "-A PREROUTING -m comment --comment \"two -A lines\" -j CT --helper sip",
                 "-A voip -j CT --helper sip"
             ]
         );
+    }
+
+    /// Mythos L12: a quote left open at the end joins no line.
+    #[test]
+    fn an_open_quote_at_the_end_joins_no_line() {
+        assert_eq!(
+            logical_lines("-A a -m comment --comment \"x\n-A b -j CT --helper sip\nCOMMIT"),
+            ["-A a -m comment --comment \"x", "-A b -j CT --helper sip", "COMMIT"]
+        );
+        assert_eq!(logical_lines("-A a \"x\ny\"\nCOMMIT"), ["-A a \"x y\"", "COMMIT"]);
+        assert!(quote_left_open("-A a \"x\nCOMMIT\n"));
+        assert!(quote_left_open("-A a \"x\\\"\n"));
+        assert!(!quote_left_open("-A a \"x \\\" y\"\nCOMMIT\n"));
     }
 
     /// FR-CT-6: label writes of PolyWAN's range, never PolyWAN's own.

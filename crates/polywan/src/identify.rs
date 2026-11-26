@@ -350,6 +350,18 @@ pub fn blocks_of(config: &crate::config::Config) -> Vec<(Block, Identity)> {
     uplinks.chain(downlinks).collect()
 }
 
+/// Why a device of a declared uplink's identity conflict is left out of
+/// the kill switch's guard (FR-KS-1, the owner's choice of 2026-11-26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unguarded {
+    /// A downlink also claims it: guarding it would cut the router off
+    /// that network.
+    Downlink,
+    /// Its name is one the configuration would refuse, never written into
+    /// the ruleset.
+    Name,
+}
+
 /// One block's identity and match.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -528,6 +540,51 @@ impl Identification {
     /// Whether `name` is the current name of an uplink or a downlink.
     pub fn names(&self, name: &str) -> bool {
         self.entries.keys().any(|b| self.name(*b) == Some(name))
+    }
+
+    /// The devices of the declared uplinks' identity conflicts (FR-KS-1,
+    /// FR-DISC-1): each device that matches a declared uplink's identity
+    /// while it is in a conflict, by name, with the first uplink in
+    /// configuration order that claims it; and the names of those left
+    /// unguarded because a downlink also claims them (guarding them would
+    /// cut the router off that network). A name the configuration would
+    /// refuse is never written into the ruleset: such a device stays
+    /// unguarded, as when it alone matches (FR-KS-1's boundary).
+    pub fn conflicted(&self, cfg: &Resolved) -> (BTreeMap<String, UplinkId>, BTreeMap<String, Unguarded>) {
+        let rank = |id: &UplinkId| cfg.uplinks.iter().position(|u| u.id == *id);
+        let mut claims: BTreeMap<&Device, BTreeSet<Block>> = BTreeMap::new();
+        for c in &self.conflicts {
+            match c {
+                Conflict::SharedAddress { block, devices, .. } => {
+                    for d in devices {
+                        claims.entry(d).or_default().insert(*block);
+                    }
+                }
+                Conflict::SharedDevice { device, blocks } => {
+                    claims.entry(device).or_default().extend(blocks.iter().copied());
+                }
+            }
+        }
+        let mut guarded = BTreeMap::new();
+        let mut unguarded = BTreeMap::new();
+        for (device, blocks) in claims {
+            let first = blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Uplink(id) => Some(*id),
+                    Block::Downlink(_) => None,
+                })
+                .min_by_key(rank);
+            let Some(id) = first else { continue };
+            if crate::config::check_interface_name(&device.name).is_err() {
+                unguarded.insert(device.name.clone(), Unguarded::Name);
+            } else if blocks.iter().any(|b| matches!(b, Block::Downlink(_))) {
+                unguarded.insert(device.name.clone(), Unguarded::Downlink);
+            } else {
+                guarded.insert(device.name.clone(), id);
+            }
+        }
+        (guarded, unguarded)
     }
 
     /// The names to record in the manifest (FR-DISC-1, IMPL-5): the

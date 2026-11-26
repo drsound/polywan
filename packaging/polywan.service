@@ -52,6 +52,14 @@ RuntimeDirectoryPreserve=yes
 # each setting below also applies to them; the security page explains each.
 NoNewPrivileges=yes
 ProtectSystem=strict
+# The kernel's settings that a process of uid 0 changes by their file modes
+# alone, without a capability, stay read-only, except the network's, which
+# PolyWAN writes (core_pattern, modprobe, uevent_helper, module parameters
+# run programs as unrestricted root). ProtectKernelTunables= would also make
+# the BPF pins read-only, which no ReadWritePaths= undoes (measured on
+# systemd 252, 257 and 259).
+ReadOnlyPaths=/proc/sys -/proc/sysrq-trigger /sys/kernel /sys/module /sys/power /sys/firmware
+ReadWritePaths=/proc/sys/net
 ProtectHome=yes
 PrivateTmp=yes
 # Only pseudo devices (null, zero, random...): PolyWAN opens no device.

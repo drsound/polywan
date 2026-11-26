@@ -211,6 +211,7 @@ fn gateway(s: &System, id: u8) -> Option<IpAddr> {
         &crate::identify::identify(&cfg, &s.links, &Default::default()),
         s,
         249,
+        &Default::default(),
     );
     d[&PathKey {
         uplink: UplinkId::new(id).unwrap(),

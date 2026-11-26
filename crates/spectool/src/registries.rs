@@ -81,6 +81,13 @@ type Words = &'static [&'static str];
 /// followed by `; error`: (code, cell, runtime, check-config, reload).
 const SEVERITY_CELLS: &[(&str, &str, Words, Words, Words)] = &[
     (
+        "identity_conflict",
+        "degraded while the kill switch is on and a device of the conflict that matches an uplink's identity is left unguarded (FR-KS-1's exceptions); warning otherwise",
+        &["degraded", "warning"],
+        &["warning"],
+        &["warning"],
+    ),
+    (
         "overlay_waiting_for_endpoint",
         "warning while the kill switch is off and the overlay's routes cover destinations of a managed family at the default stage; info otherwise",
         &["warning", "info"],

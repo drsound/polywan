@@ -174,7 +174,21 @@ fn context(allow_local: bool) -> Context {
         control: Some(("tailscale0".into(), "198.51.100.252".parse().unwrap(), [8080, 80, 443])),
         absent: BTreeSet::new(),
         udp_unreadable: false,
+        conflicted: [("wanx".to_owned(), "wifi".to_owned())].into(),
     }
+}
+
+/// FR-KS-1: a destination rejected through a device in an identity
+/// conflict is the conflict's, never an undeclared VPN's, and names the
+/// line that claims the device.
+#[test]
+fn a_conflicted_device_is_attributed_to_the_conflict() {
+    let cx = context(false);
+    let mut k = key("203.0.113.9", "udp", Some(51820), 0);
+    k.interface = "wanx".into();
+    assert_eq!(classify(&k, &cx), Attribution::IdentityConflict);
+    assert_eq!(cx.uplink_name("wanx"), "wifi");
+    assert_eq!(cx.uplink_name("other0"), "other0");
 }
 
 #[test]
@@ -369,20 +383,28 @@ fn reports_are_rate_limited_and_survive_the_cut() {
     );
     let (events, _) = t.refresh(&cx, None, "");
     assert_eq!(events.len(), REPORTS);
-    // The others count as reported: no event for them later.
+    // The others wait for the budget (Mythos L7: they were marked reported
+    // and never had their event).
     t.read(
         at(10),
         &listing("rejected_output_v4", 1, &elems(0, 40), false),
         BTreeMap::new(),
     );
     assert!(t.refresh(&cx, None, "").0.is_empty());
-    // The budget comes back after 10 minutes.
+    // The budget comes back after 10 minutes: those still recorded are
+    // reported then, the earlier ones never again.
     t.read(
         at(611),
-        &listing("rejected_output_v4", 1, &elems(100, 3), false),
+        &listing("rejected_output_v4", 1, &elems(0, 40), false),
         BTreeMap::new(),
     );
-    assert_eq!(t.refresh(&cx, None, "").0.len(), 3);
+    assert_eq!(t.refresh(&cx, None, "").0.len(), REPORTS);
+    t.read(
+        at(1222),
+        &listing("rejected_output_v4", 1, &[elems(0, 40), elems(100, 3)].concat(), false),
+        BTreeMap::new(),
+    );
+    assert_eq!(t.refresh(&cx, None, "").0.len(), 40 - 2 * REPORTS + 3);
 }
 
 #[test]

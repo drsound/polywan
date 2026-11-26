@@ -70,6 +70,10 @@ enum Kind {
     /// An IPv4-mapped IPv6 address, classified and named by its IPv4.
     Mapped(Ipv4Addr),
     V6(Ipv6Addr),
+    /// A non-public IPv6 address whose interface identifier embeds a
+    /// hardware address (EUI-64): its prefix kept, the hardware address
+    /// named like the same address elsewhere (Mythos I3).
+    Eui64(Ipv6Addr),
     Mac([u8; 20], usize),
 }
 
@@ -84,7 +88,8 @@ impl Kind {
             Kind::Server(_) => 4,
             Kind::Host => 5,
             Kind::V4(_) | Kind::Mapped(_) | Kind::V6(_) => 6,
-            Kind::Mac(..) => 7,
+            // A hardware address: redacted also with --keep-addresses.
+            Kind::Eui64(_) | Kind::Mac(..) => 7,
         }
     }
 }
@@ -278,6 +283,17 @@ impl Redactor {
             Kind::V4(a) => format!("<ipv4-{}>", number(&mut p.v4, *a)),
             Kind::Mapped(a) => format!("::ffff:<ipv4-{}>", number(&mut p.v4, *a)),
             Kind::V6(a) => format!("<ipv6-{}>", number(&mut p.v6, *a)),
+            Kind::Eui64(a) => {
+                let s = a.segments();
+                let prefix = Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0);
+                let [a0, a1] = s[4].to_be_bytes();
+                let [b0, _] = s[5].to_be_bytes();
+                let [_, c1] = s[6].to_be_bytes();
+                let [d0, d1] = s[7].to_be_bytes();
+                // The universal/local bit is inverted in the identifier.
+                let mac = vec![a0 ^ 0x02, a1, b0, c1, d0, d1];
+                format!("{prefix}<mac-{}>", number(&mut p.mac, mac))
+            }
             Kind::Mac(bytes, n) => format!("<mac-{}>", number(&mut p.mac, bytes[..*n].to_vec())),
         }
     }
@@ -742,7 +758,12 @@ fn classify(core: &str) -> Option<Option<Kind>> {
     if let Some(v4) = a.to_ipv4_mapped() {
         return Some(public_v4(v4).then_some(Kind::Mapped(v4)));
     }
-    Some(public_v6(a).then_some(Kind::V6(a)))
+    if public_v6(a) {
+        return Some(Some(Kind::V6(a)));
+    }
+    let s = a.segments();
+    let eui64 = s[5] & 0x00ff == 0x00ff && s[6] & 0xff00 == 0xfe00 && !a.is_loopback() && !a.is_unspecified();
+    Some(eui64.then_some(Kind::Eui64(a)))
 }
 
 /// A hardware address: six groups of two hexadecimal digits separated by

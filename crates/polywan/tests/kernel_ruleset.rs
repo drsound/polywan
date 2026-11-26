@@ -745,9 +745,48 @@ impl Drop for Client {
     }
 }
 
+/// FR-KS-1 (Mythos L3): with the kill switch on, a device in an identity
+/// conflict with a declared uplink is guarded: forwarded traffic that a
+/// main-table route sends through it is recorded, counted and rejected.
+/// Control: the same device not in the conflicted set lets it out.
+#[test]
+#[ignore = "needs root in a private network namespace"]
+fn kill_switch_guards_a_device_in_an_identity_conflict() {
+    private_netns();
+    dummy("kr7", "10.73.3.2/24");
+    dummy("kr8", "10.73.4.2/24");
+    let client = Client::start();
+    sh("sysctl -qw net.ipv4.conf.all.forwarding=1");
+    // A hostile network's longer route through the conflicted device.
+    sh("ip route replace 203.0.113.0/24 via 10.73.4.1 dev kr8 onlink");
+    let cfg = resolved(
+        "[routing]\noverlay_kill_switch = true\n\
+         [[downlink]]\ninterface = \"krlan\"\n\
+         [[uplink]]\nname = \"a\"\ninterface = \"kr7\"\npriority = 1\n[uplink.ipv4]\n\
+         [[overlay]]\ninterface = \"krwg3\"\n",
+    );
+    observe(&[("left", "oifname \"kr8\"")]);
+    // Control: kr8 unknown to PolyWAN leaves the kill switch's stages.
+    install(&nft::generate(&cfg, &Snapshot::from_config(&cfg)));
+    client.udp("203.0.113.7:5000");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(counters("obs")["left"], 1, "control: {:?}", counters("polywan"));
+    // kr8 in an identity conflict: rejected.
+    let mut snap = Snapshot::from_config(&cfg);
+    snap.conflicted.insert("kr8".into());
+    install(&nft::generate(&cfg, &snap));
+    client.udp("203.0.113.7:5001");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(counters("obs")["left"], 1, "{:?}", counters("polywan"));
+    assert_eq!(counters("polywan")["ks_forward_conflict_ipv4"], 1);
+    let record = nft_out(&["list", "set", "inet", "polywan", "rejected_forward_v4"]);
+    assert!(record.contains("\"kr8\" . 203.0.113.7"), "{record}");
+    sh("ip route del 203.0.113.0/24");
+}
+
 /// PK6-F1, FR-KS-4, FR-UDP-2: during a portal-login window an unclaimed
-/// forwarded UDP connection carries the portal uplink's bit, F and R, and
-/// passes the forward stage; after the window a new one is rejected.
+/// forwarded UDP connection carries W, F and R, and passes the forward
+/// stage; once the window's element is gone, a new one is rejected.
 #[test]
 #[ignore = "needs root in a private network namespace"]
 fn portal_window_labels_unclaimed_forwarded_udp() {
@@ -773,13 +812,7 @@ fn portal_window_labels_unclaimed_forwarded_udp() {
     });
     install(&nft::generate(&cfg, &snap));
     observe(&[
-        (
-            "labelled",
-            &format!(
-                "oifname \"kr6\" ct label 63 ct label 64 ct label {}",
-                64 + u32::from(b.get())
-            ),
-        ),
+        ("labelled", "oifname \"kr6\" ct label 63 ct label 64 ct label 127"),
         ("left", "oifname \"kr6\""),
     ]);
     client.udp("203.0.113.5:5000");
@@ -1006,6 +1039,13 @@ async fn external_comparison_finds_stale_tables() {
     ));
     let plain = resolved(&format!("{base}[[overlay]]\ninterface = \"pk6wg\"\n{web}{dns}"));
     assert!(compare(&plain, &ks).await.contains(&Mismatch::Stages));
+    // FR-KS-1: a device in an identity conflict since the export.
+    install(&nft::generate(&ks, &Snapshot::from_config(&ks)));
+    let listing = nftctl::table(&nft_path()).await.unwrap().unwrap();
+    let mut snap = Snapshot::from_config(&ks);
+    snap.conflicted.insert("pk6z".into());
+    let found = external::compare(&ks, &snap, &nft::generate(&ks, &snap), &listing.structure, false);
+    assert_eq!(found, [Mismatch::Conflicted], "{found:?}");
 }
 
 /// The listing of PolyWAN's table as JSON objects, with their handles.

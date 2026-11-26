@@ -29,8 +29,7 @@ pub enum Fallthrough {
     No,
     Yes,
     /// During a portal-login window with the kill switch on: only for
-    /// entries without a member bit (those authorised by an earlier window
-    /// carry one and count as claimed).
+    /// entries without a member bit (a window's own W is none).
     Unclaimed,
 }
 
@@ -298,6 +297,7 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::netlink::conntrack::BIT_W;
     use crate::netlink::conntrack::{Labels, Ports, Tuple};
 
     fn id(n: u8) -> UplinkId {
@@ -408,9 +408,10 @@ mod tests {
         assert!(yes(&[r, f], Fallthrough::Yes), "F and D");
         assert!(!yes(&[r, f], Fallthrough::No));
         assert!(yes(&[r, f], Fallthrough::Unclaimed), "unclaimed");
+        assert!(!yes(&[r, f, 64 + 3], Fallthrough::Unclaimed), "claimed by a policy");
         assert!(
-            !yes(&[r, f, 64 + 3], Fallthrough::Unclaimed),
-            "authorised by an earlier portal window"
+            yes(&[r, f, BIT_W], Fallthrough::Unclaimed),
+            "a portal window's W is no member bit"
         );
         assert!(yes(&[r, f, 64 + 2], Fallthrough::Unclaimed), "its member is healthy");
         assert!(yes(&[r, f, 5, 62], Fallthrough::Yes), "foreign bits");

@@ -15,7 +15,8 @@ use ipnet::IpNet;
 use crate::doc::event::ResetCounts;
 use crate::model::Family;
 use crate::netlink::conntrack::{
-    Batch, Dump, EBUSY, ENOENT, ENOSPC, Entry, Filter, IPPROTO_UDP, Identity, Mutator, Outcome, Tuple,
+    BIT_W, Batch, Dump, EBUSY, ENOENT, ENOSPC, Entry, Filter, IPPROTO_TCP, IPPROTO_UDP, Identity, Mutator, Outcome,
+    Tuple,
 };
 
 /// The kernel's conntrack hash size, a setting below `/proc/sys`: an
@@ -622,6 +623,69 @@ async fn recover_into(plan: &RecoveryPlan, cancel: &Cancel, out: &mut Recovered)
                 return Err(format!("conntrack: {e}"));
             }
         }
+    }
+    Ok(())
+}
+
+/// What a portal-login window's sweep did, and why it is incomplete when
+/// it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Swept {
+    pub deleted: u64,
+    pub ended: u64,
+    pub incomplete: Option<String>,
+}
+
+/// The sweep of an ended portal-login window (FR-KS-4): one dump filtered
+/// by the uplink's path value (`value` under `mask`), every entry that
+/// carries W and is not TCP deleted by original tuple and id straight from
+/// it, in batches, so that its next packet opens a new connection the
+/// policies and the VPN classify. TCP connections are left to the kill
+/// switch's reset. Complete only when the dump completed and every deletion
+/// succeeded or found the entry gone.
+pub async fn sweep(value: u32, mask: u32, cancel: &Cancel) -> Swept {
+    let mut out = Swept::default();
+    if let Err(why) = sweep_into(value, mask, cancel, &mut out).await {
+        out.incomplete = Some(why);
+    }
+    out
+}
+
+async fn sweep_into(value: u32, mask: u32, cancel: &Cancel, out: &mut Swept) -> Result<(), String> {
+    let mut m = mutator()?;
+    let mut seen = HashSet::new();
+    let mut dump = start(Filter::Mark { value, mask })?;
+    let mut failed = 0u64;
+    while let Some(entries) = next(&mut dump).await? {
+        if cancel.cancelled() {
+            return Err("cancelled: a window opened on the line".into());
+        }
+        let selected: Vec<&Entry> = entries
+            .iter()
+            .filter(|e| {
+                e.mark & mask == value
+                    && e.original.protocol != IPPROTO_TCP
+                    && e.labels.is_some_and(|l| l.has(BIT_W))
+                    && first_seen(&mut seen, e.identity())
+            })
+            .collect();
+        for chunk in selected.chunks(m.batch()) {
+            if cancel.cancelled() {
+                return Err("cancelled: a window opened on the line".into());
+            }
+            let batch: Batch = m.delete(chunk).await.map_err(|e| format!("conntrack: {e}"))?;
+            for o in &batch.outcomes {
+                let (mut refused, mut f) = (0, 0);
+                tally(deletion(o), [&mut out.deleted, &mut out.ended, &mut refused, &mut f]);
+                failed += refused + f;
+            }
+            if let Some(e) = batch.error {
+                return Err(format!("conntrack: {e}"));
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(format!("{failed} deletions failed"));
     }
     Ok(())
 }

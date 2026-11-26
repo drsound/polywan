@@ -249,7 +249,7 @@ pub async fn run(spec: &Spec) -> Outcome {
 /// `WNOWAIT`, on a blocking thread); whether it did. A cancelled run
 /// leaves the thread until the child dies, which the group's kill or the
 /// child's kill on drop causes.
-async fn exited_unreaped(pid: u32) -> bool {
+pub(crate) async fn exited_unreaped(pid: u32) -> bool {
     use nix::sys::wait::{Id, WaitPidFlag, waitid};
     let Ok(pid) = i32::try_from(pid) else {
         return false;

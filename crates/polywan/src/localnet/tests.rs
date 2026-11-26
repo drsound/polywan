@@ -368,6 +368,74 @@ fn subtraction_keeps_what_lies_outside() {
     );
 }
 
+/// Mythos L13: [`less`] gives what subtracting one cut at a time gives,
+/// on random nets and cuts of both families, and stays fast with
+/// thousands of host cuts inside one wide prefix.
+#[test]
+fn subtraction_matches_one_cut_at_a_time() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let oracle = |nets: Vec<IpNet>, cuts: &[IpNet]| {
+        let mut v = nets;
+        for c in cuts {
+            v = v.into_iter().flat_map(|n| subtract(n, c)).collect();
+        }
+        IpNet::aggregate(&v)
+    };
+    for round in 0..400 {
+        let v6 = round % 2 == 1;
+        let net = |r: u64, len: u8| -> IpNet {
+            if v6 {
+                let a = 0xfd00_0000_0000_0000_0000_0000_0000_0000u128 | (u128::from(r) << 64 >> 16);
+                ipnet::Ipv6Net::new(a.into(), len).unwrap().trunc().into()
+            } else {
+                let a = 0x0a00_0000u32 | (u32::try_from(r & 0xff_ffff).unwrap());
+                ipnet::Ipv4Net::new(a.into(), len).unwrap().trunc().into()
+            }
+        };
+        // IPv6 cuts up to /72: the oracle's pieces grow with the length.
+        let (lo, hi) = if v6 { (8u8, 72u8) } else { (8, 32) };
+        let span = u64::from(hi - lo + 1);
+        let nets: Vec<IpNet> = (0..1 + next() % 3)
+            .map(|_| net(next(), lo + u8::try_from(next() % (span / 2)).unwrap()))
+            .collect();
+        let cuts: Vec<IpNet> = (0..next() % 12)
+            .map(|_| net(next(), lo + u8::try_from(next() % span).unwrap()))
+            .collect();
+        assert_eq!(
+            less(nets.clone(), &cuts),
+            oracle(nets.clone(), &cuts),
+            "{nets:?} less {cuts:?}"
+        );
+    }
+    // Every address of the family, and the whole space less one host.
+    assert_eq!(less(vec![n("0.0.0.0/0")], &[]), vec![n("0.0.0.0/0")]);
+    assert_eq!(less(vec![n("::/0")], &[n("::/0")]), Vec::<IpNet>::new());
+    assert_eq!(
+        less(vec![n("::/0")], &[n("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128")]),
+        oracle(vec![n("::/0")], &[n("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128")])
+    );
+    // 10 000 host cuts inside 10.0.0.0/8.
+    let cuts: Vec<IpNet> = (0..10_000u32)
+        .map(|i| ipnet::Ipv4Net::new((0x0a00_0000 | (i * 37)).into(), 32).unwrap().into())
+        .collect();
+    let started = std::time::Instant::now();
+    let left = less(vec![n("10.0.0.0/8")], &cuts);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    let addresses: u64 = left.iter().map(|l| 1u64 << (32 - l.prefix_len())).sum();
+    assert_eq!(addresses, (1 << 24) - 10_000);
+    assert!(left.iter().all(|l| n("10.0.0.0/8").contains(l)));
+}
+
 #[test]
 fn an_overlay_present_without_routes_keeps_its_remembered_cut() {
     // wg0 present (its interface, no route yet: wg-quick resolving its

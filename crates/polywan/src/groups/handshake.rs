@@ -355,6 +355,7 @@ const REFUSALS: &[ErrorCode] = &[
     ErrorCode::NotRegistered,
     ErrorCode::PeerMismatch,
     ErrorCode::InvalidScope,
+    ErrorCode::CoveredByUnit,
     ErrorCode::SystemService,
     ErrorCode::NotPermitted,
     ErrorCode::NoUserManager,
@@ -614,6 +615,32 @@ mod tests {
             conflict(&group(false), &[&other(true)]),
             Outcome::Refused(ErrorCode::GroupConflict, m) if m.contains("unit:alias.service")
         ));
+    }
+
+    /// Every 409 code is a refusal the client reads back, except those of
+    /// the commands that are not launch or attach (Mythos L15: the client
+    /// printed covered_by_unit as an unknown refusal).
+    #[test]
+    fn every_conflict_code_of_launch_and_attach_reads_as_a_refusal() {
+        let others = [
+            ErrorCode::LastCandidate,
+            ErrorCode::UplinkDrained,
+            ErrorCode::WindowOpen,
+            ErrorCode::KillSwitchExternal,
+            ErrorCode::InUse,
+            ErrorCode::UdpRecoveryOff,
+            ErrorCode::LabelsMissing,
+        ];
+        for code in ErrorCode::ALL.iter().copied() {
+            if crate::api::status_of(code) != hyper::StatusCode::CONFLICT || others.contains(&code) {
+                continue;
+            }
+            let body = json!({"error": {"code": code.as_str(), "message": "m"}});
+            assert!(
+                matches!(read(hyper::StatusCode::CONFLICT, &body), Reading::Outcome(Outcome::Refused(c, _)) if c == code),
+                "{code:?}"
+            );
+        }
     }
 
     #[test]

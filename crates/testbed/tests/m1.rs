@@ -1995,6 +1995,63 @@ fn as10_lease_change_updates_artifacts_within_a_second() -> Result<()> {
     Ok(())
 }
 
+/// AS-10's duplicated address (FR-DISC-2): A, declared first, is given B's
+/// address while B is ready: B keeps it and stays ready, A is not ready
+/// with `address_conflict`, also across B's carrier loss and a restart in
+/// the same boot; A is ready again once the address leaves it. Without a
+/// holder (its record removed while stopped), both lines having the
+/// address at a start: A, declared first, keeps it.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as10_a_duplicated_address_stays_with_its_holder() -> Result<()> {
+    let t = build();
+    let fam = Family::V4;
+    let mut f = t.start_polywan(&polywan::ipv4(&ab()))?;
+    f.wait_installed(&t)?;
+    wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(10))?;
+    let r = t.router();
+    let b = address(&t, fam, Uplink::B)?;
+    let conflicted = |f: &polywan::Polywan, line: &str, what: &str| {
+        f.wait_path_where(&t, line, fam, what, Duration::from_secs(5), |p| {
+            p["ready"] == false && p["readiness_reason"] == "address_conflict"
+        })
+    };
+    let ready = |f: &polywan::Polywan, line: &str, what: &str| {
+        f.wait_path_where(&t, line, fam, what, Duration::from_secs(10), |p| p["ready"] == true)
+    };
+    r.ip(&format!("addr add {b}/32 dev wana"))?;
+    conflicted(&f, "a", "the newcomer")?;
+    ready(&f, "b", "the holder")?;
+
+    t.carrier_down(Uplink::B)?;
+    f.wait_path_where(&t, "b", fam, "B's carrier lost", Duration::from_secs(5), |p| {
+        p["readiness_reason"] == "carrier_lost"
+    })?;
+    conflicted(&f, "a", "while B is not ready")?;
+    t.carrier_up(Uplink::B)?;
+    ready(&f, "b", "B's carrier back")?;
+    conflicted(&f, "a", "after B's carrier loss")?;
+
+    f.stop()?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    ready(&f, "b", "after a restart")?;
+    conflicted(&f, "a", "after a restart")?;
+
+    r.ip(&format!("addr del {b}/32 dev wana"))?;
+    ready(&f, "a", "the address gone from A")?;
+
+    f.stop()?;
+    let record = f.lock.parent().context("the runtime directory")?.join("holders");
+    std::fs::remove_file(&record).with_context(|| format!("{}", record.display()))?;
+    r.ip(&format!("addr add {b}/32 dev wana"))?;
+    f.start(&t)?;
+    f.wait_installed(&t)?;
+    ready(&f, "a", "declared first, at a start")?;
+    conflicted(&f, "b", "declared second, at a start")?;
+    Ok(())
+}
+
 /// AS-10, IPv6: A is renumbered (a new address, the old one removed) and a
 /// better router appears on its link; PolyWAN's artifacts follow within 1 s,
 /// connections on B are unaffected. Like the IPv4 variant's DHCP client,

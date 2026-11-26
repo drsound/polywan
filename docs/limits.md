@@ -21,14 +21,14 @@ Which interfaces and connections offload accelerates, what it changes for you, I
 
 ### Many lines
 
-Each retirement destroys the flowtable and creates it again, which takes longer the more interfaces it lists: with 63 lines and one downlink, about 2 s on a server (Intel Xeon Gold 6138, Linux 7.1) and about 3 s on a Raspberry Pi 4. In a test with that configuration where every reload moved every policy to another strategy, the replacement of PolyWAN's table, which is itself a retirement, was followed by two more. Those reloads were answered in 4 to 6 s on the server, against about 1 s there with `flow_offload = "off"`; on the Raspberry Pi 4 they took about 6 s to apply, longer when a periodic full reconciliation coincided, and 4 of 24 consecutive reloads were not confirmed in time. When the daemon cannot confirm a reload within 8 s of the request, `polywan reload` and `systemctl reload polywan` fail and report that the outcome is unknown, while the daemon goes on applying it. **Remedy:** after such a report, look in `polywan events` for the `config_reloaded` event whose `new` digest is the configuration's: its `reason` says whether the reload was applied, partially applied, or superseded by a later one; where reloads must be confirmed in time with that many lines on a small board, set `flow_offload = "off"`.
+Each retirement destroys the flowtable and creates it again, which takes longer the more interfaces it lists: with 62 lines and one downlink, about 2 s on a server (Intel Xeon Gold 6138, Linux 7.1) and about 3 s on a Raspberry Pi 4. In a test with that configuration where every reload moved every policy to another strategy, the replacement of PolyWAN's table, which is itself a retirement, was followed by two more. Those reloads were answered in 4 to 6 s on the server, against about 1 s there with `flow_offload = "off"`; on the Raspberry Pi 4 they took about 6 s to apply, longer when a periodic full reconciliation coincided, and 4 of 24 consecutive reloads were not confirmed in time. When the daemon cannot confirm a reload within 8 s of the request, `polywan reload` and `systemctl reload polywan` fail and report that the outcome is unknown, while the daemon goes on applying it. **Remedy:** after such a report, look in `polywan events` for the `config_reloaded` event whose `new` digest is the configuration's: its `reason` says whether the reload was applied, partially applied, or superseded by a later one; where reloads must be confirmed in time with that many lines on a small board, set `flow_offload = "off"`.
 
 ## Kill switch
 
 How the kill switch works is in [VPNs and the kill switch](vpns-and-kill-switch.md#the-kill-switch).
 
 - The kill switch does not hold programs that have `CAP_NET_RAW` or `CAP_NET_ADMIN` on the router itself, nor whoever may run one that lets its caller choose a mark or a packet: they can pass for the VPN's own traffic or send below the firewall ([security](security.md#what-the-kill-switch-cannot-hold-back)). Nothing is reported: PolyWAN cannot tell such traffic from what it imitates.
-- The DHCP exception is by port: a program on the router that may bind UDP port 68 or 546 (root, or a service with `CAP_NET_BIND_SERVICE`) can send from it to port 67 or 547 of any address outside the VPN.
+- The DHCP exception is by port: a program on the router that may bind UDP port 68 or 546 (root, or a service with `CAP_NET_BIND_SERVICE`) can send from it to port 67 or 547 of any address outside the VPN. A lowered `net.ipv4.ip_unprivileged_port_start` (common on hosts that run rootless containers) lets every local account bind those ports, so every local account then has this exception.
 - A program on the router that binds its socket by name to an interface that is not a line (`SO_BINDTODEVICE`, `ping -I usb0`) still sends IPv4 through it, kill switch or not: the kernel treats a bound IPv4 lookup that finds no route as a destination on that interface's link. Bound IPv6 traffic is blocked.
 - In a family no line enables, a cached IPv6 route to one destination (a path MTU exception or a redirect) under the default route of an interface that is not a line gets past the kill switch's rules for that destination. PolyWAN deletes them when the kill switch is installed and at each full reconciliation; one created meanwhile by traffic allowed to use that route (a declared overlay's transport, another program's rule before priority 32500) lasts until the next deletion, and none is deleted while PolyWAN is stopped. One the kernel cannot delete (it hangs under a default route that is not the first of its kind, a kernel limitation) is not used by ordinary traffic unless those default routes are multipath, only by programs bound to that interface, until it expires.
 
@@ -102,7 +102,7 @@ A value of the configuration is refused, the file could not be read or checked c
 
 *Severity:* error. *Reported in:* check-config, the startup log.
 
-The configuration needs more numbers than PolyWAN has room for: 63 path ids shared by uplinks and overlays (at most 16 of them overlays), 31 numbers for selections, 31 for groups, and at most 39 local policies. The number of a key that left the configuration stays reserved until it is forgotten, so a configuration that fits on paper can still be refused; the message then names the reserved keys. The configuration is refused: startup exits, a reload is rejected, `check-config` fails.
+The configuration needs more numbers than PolyWAN has room for: 62 path ids shared by uplinks and overlays (at most 16 of them overlays), 31 numbers for selections, 31 for groups, and at most 39 local policies. The number of a key that left the configuration stays reserved until it is forgotten, so a configuration that fits on paper can still be refused; the message then names the reserved keys. The configuration is refused: startup exits, a reload is rejected, `check-config` fails.
 
 **Remedy:** Remove what exceeds the limit from the configuration, or release the numbers of keys you no longer use with the `polywan forget` commands the message lists (see [forget](api.md#forget)).
 
@@ -328,9 +328,9 @@ A rule gives the traffic of an uplink or downlink interface a conntrack zone oth
 
 #### `identity_conflict`
 
-*Severity:* warning. *Reported in:* the status, check-config.
+*Severity:* degraded while the kill switch is on and leaves one of the devices unguarded (see below); warning otherwise. *Reported in:* the status, check-config.
 
-Two devices have the permanent address that a block of the configuration names, or one device is named by `interface` in one block and by its permanent address in another. PolyWAN cannot tell which device is meant and uses neither: an uplink's paths are not ready until the conflict ends, and a downlink matches no device ([discovery](how-it-works.md#discovery)).
+Two devices have the permanent address that a block of the configuration names, or one device is named by `interface` in one block and by its permanent address in another. PolyWAN cannot tell which device is meant and uses neither: an uplink's paths are not ready until the conflict ends, and a downlink matches no device ([discovery](how-it-works.md#discovery)). With the kill switch on, the devices that match a line's identity stay guarded: nothing leaves through them but the router's own neighbour discovery and DHCP. Two exceptions, named in the message: a device that a downlink also names is not guarded, since blocking it would cut the router off that network, and traffic that a route sends through it then leaves outside the VPN; a device with a name PolyWAN does not accept (only the characters A-Z a-z 0-9 _ - . : + , up to 15) is never written into the firewall, which only a program allowed to rename network devices can cause.
 
 **Remedy:** Remove one of the two devices or give it another address, or name the right device with `interface = "NAME"`. Name a device in one block only.
 
@@ -670,7 +670,7 @@ Another program removed or changed an artifact the kill switch depends on (one o
 
 *Severity:* degraded; warning in check-config. *Reported in:* the status, check-config. *Feature:* kill_switch.
 
-In the external firewall mode, the table you loaded differs from what the configuration asks for: a different path id for an interface, a missing or extra interface, different policy rules. Marking, NAT and the kill switch's filter may then not match what PolyWAN routes, so its guarantees do not hold ([the nftables table](how-it-works.md#the-nftables-table)).
+In the external firewall mode, the table you loaded differs from what the configuration asks for: a different path id for an interface, a missing or extra interface, different policy rules, other VPN transports, or another set of devices in an identity conflict with a line. Marking, NAT and the kill switch's filter may then not match what PolyWAN routes, so its guarantees do not hold ([the nftables table](how-it-works.md#the-nftables-table)).
 
 **Remedy:** Load the output of `polywan export-nft` again, then reload your firewall. `polywan status --details` and check-config name each difference.
 

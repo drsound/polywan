@@ -4714,9 +4714,11 @@ fn as100_an_overlay_with_an_ipv6_endpoint_connects_through_an_uplink() -> Result
 /// AS-17 with the kill switch (FR-KS-8, FR-COEX-4; design note 7 D11), in
 /// the core's withdrawn state: during an ownership conflict over rules, the
 /// kill switch's artifacts (a foreign-mark pair's rule, a `nop` landing,
-/// the table) are repaired within 1 s with `kill_switch_compromised`, while
-/// an ordinary rule and a local policy's rule stay held until the trial;
-/// the held local policy rule installs no transition guard (PK7-F11).
+/// the final guard, the table) are repaired within 1 s with
+/// `kill_switch_compromised`, while a local policy's rule stays held until
+/// the trial; the held local policy rule installs no transition guard
+/// (PK7-F11). The final guard is among the kill switch's artifacts since
+/// the Mythos triage (FR-KS-8): its removals still start the conflict.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn ks_core_artifacts_are_repaired_during_a_conflict() -> Result<()> {
@@ -4759,7 +4761,11 @@ fn ks_core_artifacts_are_repaired_during_a_conflict() -> Result<()> {
             f.log()
         );
     }
-    assert!(!present("1699")? && !present("1500")?, "ordinary rules held");
+    assert!(
+        present("1699")?,
+        "the final guard repaired: a kill switch artifact (FR-KS-8)"
+    );
+    assert!(!present("1500")?, "the local policy's rule held");
     assert!(!present("1468")?, "no transition guard for a held repair");
     // The table, replaced while the rule conflict lasts, with
     // `kill_switch_compromised` (the replacement is atomic: listing the

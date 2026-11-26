@@ -391,3 +391,30 @@ pub struct ClockRecord {
     pub min: i64,
     pub max: i64,
 }
+
+/// The runtime directory's portal record (FR-KS-4): the path ids of the
+/// uplinks whose portal-login window may have authorised connections (W)
+/// that are not yet swept, written before the table step that opens a
+/// window's gate; an id leaves it once its sweep completed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortalRecord {
+    pub boot_id: String,
+    pub ids: std::collections::BTreeSet<u8>,
+}
+
+/// The runtime directory's holders record (FR-DISC-2): each local address
+/// with the uplink that holds it, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HoldersRecord {
+    pub boot_id: String,
+    pub holders: Vec<Holder>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Holder {
+    pub address: std::net::IpAddr,
+    pub uplink: String,
+}

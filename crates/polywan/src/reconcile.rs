@@ -649,12 +649,14 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
 /// The kinds of the kill switch's routing artifacts (FR-KS-8, design note 7
 /// D11): the way out of the transports, which is the only way out under the
 /// kill switch: the escapes, the foreign-mark pairs, and every landing their
-/// `goto` rules target; and the unmanaged-family tail (FR-KS-6), whose
-/// guard leaks when missing (no stage covers an undeclared interface) and
-/// whose anchor and main-table rule keep foreign rules out of it and the
-/// family's specific routes working. The others of layout H fail closed
-/// when missing (guards, lookups, pinned rules), so their removal leaks
-/// nothing.
+/// `goto` rules target; the final guard (B + 699), without which a lookup
+/// that no PolyWAN table answers continues to the main table and can follow
+/// a default route of an interface that is not an uplink, which no stage
+/// covers (FR-KS-1, Mythos L6); and the unmanaged-family tail (FR-KS-6),
+/// whose guard leaks the same way in the other family and whose anchor and
+/// main-table rule keep foreign rules out of it and the family's specific
+/// routes working. The others of layout H fail closed when missing (path
+/// guards, lookups, pinned rules), so their removal leaks nothing.
 pub fn kill_switch_kinds(layout: Layout) -> BTreeSet<RuleKind> {
     let roots = |k: RuleKind| {
         is_escape(k)
@@ -675,6 +677,7 @@ pub fn kill_switch_kinds(layout: Layout) -> BTreeSet<RuleKind> {
         }
     }
     kinds.extend([
+        RuleKind::FinalGuard,
         RuleKind::TailAnchor,
         RuleKind::TailTransport,
         RuleKind::TailBypass,

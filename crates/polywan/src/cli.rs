@@ -1002,8 +1002,10 @@ pub fn print_reports(reports: &[crate::notifytest::Report], quiet: bool) -> Resu
             line += &format!(": {e}");
         }
         crate::say!("{line}");
+        // Another program's bytes: control characters never reach the
+        // terminal (Mythos I8).
         for l in r.stderr.lines() {
-            crate::say!("  stderr: {l}");
+            crate::say!("  stderr: {}", crate::doc::printable(l, l.len()));
         }
         if r.stderr_truncated {
             crate::say!("  stderr: [truncated]");

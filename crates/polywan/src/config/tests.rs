@@ -1268,19 +1268,19 @@ fn as55_local_policy_capacity() {
     refused_without_line(&build(40), "policy", "at most 39", Code::ConfigCapacity);
 }
 
-/// AS-55: exactly 63 uplinks and overlays are accepted, 64 are refused with `config_capacity`; a 17th overlay too.
+/// AS-55: exactly 62 uplinks and overlays are accepted, 63 are refused with `config_capacity`; a 17th overlay too.
 #[test]
 fn as55_path_and_overlay_capacity() {
     let uplinks = |n: usize| (1..=n).map(uplink_block).collect::<String>();
     let overlays = |n: usize| (1..=n).map(overlay_block).collect::<String>();
-    assert_eq!(parse(&uplinks(63)).unwrap().uplinks.len(), 63);
-    refused_without_line(&uplinks(64), "uplink", "64 uplinks and overlays", Code::ConfigCapacity);
-    let c = parse(&(uplinks(47) + &overlays(16))).unwrap();
-    assert_eq!((c.uplinks.len(), c.overlays.len()), (47, 16));
+    assert_eq!(parse(&uplinks(62)).unwrap().uplinks.len(), 62);
+    refused_without_line(&uplinks(63), "uplink", "63 uplinks and overlays", Code::ConfigCapacity);
+    let c = parse(&(uplinks(46) + &overlays(16))).unwrap();
+    assert_eq!((c.uplinks.len(), c.overlays.len()), (46, 16));
     refused_without_line(
-        &(uplinks(48) + &overlays(16)),
+        &(uplinks(47) + &overlays(16)),
         "uplink",
-        "64 uplinks and overlays",
+        "63 uplinks and overlays",
         Code::ConfigCapacity,
     );
     let d = refused_without_line(

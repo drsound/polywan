@@ -93,6 +93,7 @@ async fn converge(cfg: &Resolved, dir: &StateDir, manifest: &mut Manifest, nft_p
         &polywan::identify::identify(cfg, &system.links, &Default::default()),
         &system,
         cfg.routing.route_protocol,
+        &Default::default(),
     );
     let mut input = Input::default();
     for (key, d) in &discovered {

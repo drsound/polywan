@@ -34,11 +34,17 @@ pub enum Kind {
     Attachment,
     /// The runtime directory's clock record (FR-OFL-3's pppd reader).
     Clock,
+    /// The runtime directory's record of the portal-login windows whose
+    /// connections are still to be swept (FR-KS-4).
+    Portal,
+    /// The runtime directory's record of the local addresses' holders
+    /// (FR-DISC-2).
+    Holders,
 }
 
 impl Kind {
     /// Every kind.
-    pub const ALL: [Kind; 10] = [
+    pub const ALL: [Kind; 12] = [
         Kind::Manifest,
         Kind::Window,
         Kind::Overlays,
@@ -49,6 +55,8 @@ impl Kind {
         Kind::StateDir,
         Kind::Attachment,
         Kind::Clock,
+        Kind::Portal,
+        Kind::Holders,
     ];
 
     pub fn word(self) -> &'static str {
@@ -63,6 +71,8 @@ impl Kind {
             Kind::StateDir => "state-dir",
             Kind::Attachment => "attachment",
             Kind::Clock => "clock",
+            Kind::Portal => "portal",
+            Kind::Holders => "holders",
         }
     }
 

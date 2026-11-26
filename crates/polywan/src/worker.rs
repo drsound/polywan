@@ -179,6 +179,13 @@ pub enum CtJob {
         plan: Box<crate::flows::RecoveryPlan>,
         cancel: crate::flows::Cancel,
     },
+    /// The sweep of an ended portal-login window's connections (FR-KS-4).
+    Sweep {
+        seq: u64,
+        value: u32,
+        mask: u32,
+        cancel: crate::flows::Cancel,
+    },
     /// A not-connecting overlay's transport entries (FR-KS-13, design note
     /// 10 D13).
     Transport {
@@ -383,6 +390,11 @@ pub enum Done {
     Recovered {
         seq: u64,
         result: crate::flows::Recovered,
+    },
+    /// A portal-login window's sweep ended (FR-KS-4).
+    Swept {
+        seq: u64,
+        result: crate::flows::Swept,
     },
     /// A transport's entries: default zone and mark of each.
     Transport {
@@ -1281,6 +1293,15 @@ async fn conntrack_lane(mut jobs: mpsc::Receiver<CtJob>, done: mpsc::Sender<Item
             CtJob::Recover { seq, plan, cancel } => Done::Recovered {
                 seq,
                 result: crate::flows::recover(&plan, &cancel).await,
+            },
+            CtJob::Sweep {
+                seq,
+                value,
+                mask,
+                cancel,
+            } => Done::Swept {
+                seq,
+                result: crate::flows::sweep(value, mask, &cancel).await,
             },
             CtJob::Transport {
                 seq,
