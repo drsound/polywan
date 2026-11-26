@@ -8702,6 +8702,13 @@ impl Daemon {
             renames: if renames.is_empty() { Vec::new() } else { vec![renames] },
         });
         self.dispatch_names();
+        self.refresh_identity_findings();
+    }
+
+    /// The identification's findings, which also depend on the
+    /// configuration: the kill switch makes an unguarded conflict degraded
+    /// (FR-KS-1), downlinks and refused names leave a device unguarded.
+    fn refresh_identity_findings(&mut self) {
         let since = events::now_rfc3339();
         let found = checks::identification(&self.cfg, &self.identification).status_findings(&since);
         self.status_dirty |= replace_findings(&mut self.identity_findings, found);
@@ -13189,7 +13196,12 @@ impl Daemon {
         // barrier.
         self.identity_pending
             .retain(|k| self.cfg.uplink(k.uplink).is_some_and(|u| u.path(k.family).is_some()));
-        self.identify();
+        // An unchanged identification keeps its devices, not its findings:
+        // a reload that turns the kill switch on or off changes an unguarded
+        // conflict's severity (Codex Mythos r3).
+        if self.identify().is_none() {
+            self.refresh_identity_findings();
+        }
         // FR-UDP-1: recovery turned off stops every deletion at once; a
         // reset also stops when what it judges changed (PK10-R1).
         if let Some(r) = &self.resetting
