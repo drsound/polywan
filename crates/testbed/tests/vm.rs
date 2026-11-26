@@ -6030,6 +6030,254 @@ fn vm_identity_hints_and_one_device_named_twice() {
     );
 }
 
+/// The kill switch's rejections of devices in an identity conflict in the
+/// output stage (`ks_output_conflict_ipv4`), in packets; none without the
+/// counter.
+fn conflict_rejections(m: &Machine) -> Result<Option<u64>> {
+    let out = m.sh("nft list counter inet polywan ks_output_conflict_ipv4 2>/dev/null; true")?;
+    Ok(out
+        .split_whitespace()
+        .skip_while(|w| *w != "packets")
+        .nth(1)
+        .and_then(|n| n.parse().ok()))
+}
+
+/// The router's pings to `gateway` (three, one second each): the replies
+/// received, and ping's output; an error unless ping sent all three (its
+/// summary read).
+fn pings(m: &Machine, gateway: &str) -> Result<(u32, String)> {
+    let out = m.sh(&format!("ping -n -c 3 -W 1 {gateway} 2>&1; true"))?;
+    let summary = out.lines().find(|l| l.contains("transmitted")).map(|l| {
+        l.split(',')
+            .map(|p| p.split_whitespace().next().and_then(|n| n.parse::<u32>().ok()))
+            .collect::<Vec<_>>()
+    });
+    match summary.as_deref() {
+        Some([Some(3), Some(received), ..]) => Ok((*received, out)),
+        _ => bail!("ping to {gateway} did not send three packets:\n{out}"),
+    }
+}
+
+/// The router's traffic to provider A's gateway, an on-link destination
+/// through wana while `devices` are in an identity conflict: no reply
+/// (checked first, so that a build without the guard fails on the leak
+/// itself), then the kill switch's conflict chain as the cause (its
+/// counter grows) and the set of conflicted devices naming `devices`.
+fn conflict_guarded(m: &Machine, gateway: &str, devices: &[&str], when: &str) -> Result<()> {
+    let before = conflict_rejections(m)?;
+    let (received, out) = pings(m, gateway)?;
+    ensure!(
+        received == 0,
+        "{when}: the router's pings to {gateway} through wana leave (received {received}):\n{out}"
+    );
+    let after = conflict_rejections(m)?;
+    ensure!(
+        matches!((before, after), (Some(b), Some(a)) if a >= b + 3),
+        "{when}: the conflict chain rejected the pings (counter {before:?} -> {after:?}):\n{out}"
+    );
+    // The rejection recorded for wana, the gateway and ICMP (FR-KS-9's
+    // per-destination record of the output stage).
+    let records = m.sh("nft list set inet polywan rejected_output_v4_proto")?;
+    ensure!(
+        records.contains(&format!("\"wana\" . {gateway} . icmp")),
+        "{when}: the rejection recorded for wana, {gateway} and ICMP:\n{records}"
+    );
+    let set = m.sh("nft list set inet polywan conflicted")?;
+    for d in devices {
+        ensure!(
+            set.contains(&format!("\"{d}\"")),
+            "{when}: {d} in the conflicted set:\n{set}"
+        );
+    }
+    eprintln!(
+        "{}: {when}: pings rejected, conflict rejections {before:?} -> {after:?}",
+        m.name()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_identity_conflicts_stay_under_the_kill_switch() {
+    // Mythos L3 (FR-KS-1, FR-DISC-1), the release build, the kill switch on
+    // (an absent overlay declared): a device that matches a declared
+    // uplink's identity while it is in a conflict stays a declared uplink
+    // for the kill switch. The router's traffic to provider A's gateway
+    // (an on-link destination, which the kill switch blocks) through wana:
+    // - one device named twice (a by `interface = "wana"`, a third uplink
+    //   c by wana's permanent address): rejected by the conflict chain;
+    // - two devices with one permanent address (a by wana's permanent
+    //   address, a hot-plugged NIC given the same address, on another
+    //   VLAN): both in the set, wana's traffic rejected.
+    // The finding says the kill switch blocks the devices, `warning`. The
+    // control run (a build before the fix) lets the pings through.
+    each_where(
+        "vm_identity_conflicts_stay_under_the_kill_switch",
+        |c| c.hotplug && c.mode == Mode::Router && c.lines == Manager::Ifupdown,
+        |m, c| {
+            install_polywan(m, c)?;
+            let mac = Nic::router(11).mac_lower();
+            let (_, gateway) = ipv4_line(m, "wana")?;
+            // The gateway answers the router while the kill switch is off,
+            // so that a silent one later is the guard's doing.
+            let (received, out) = pings(m, &gateway)?;
+            ensure!(
+                received > 0,
+                "provider A's gateway {gateway} answers before the conflict:\n{out}"
+            );
+            // One device named twice.
+            let config = identity_config(
+                "interface = \"wana\"",
+                &format!(
+                    "[[uplink]]\nname = \"c\"\npermanent_mac = \"{mac}\"\npriority = 1\n[uplink.ipv4]\n[uplink.ipv6]\nnat = \"masquerade\"\n"
+                ),
+            );
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            // The conflict first, the guard (the leak checked first), then
+            // the finding's texts: a build without the guard fails on the
+            // leak itself.
+            status_where(m, "a and c in conflict over wana", Duration::from_secs(30), |s| {
+                findings_with(s, CONFLICT.as_str()).len() == 2
+            })?;
+            conflict_guarded(m, &gateway, &["wana"], "wana named twice")?;
+            let s = status_where(m, "the finding says wana is guarded", Duration::from_secs(10), |s| {
+                findings_with(s, CONFLICT.as_str()).iter().all(|f| {
+                    f["severity"] == "warning"
+                        && f["detail"]
+                            .as_str()
+                            .is_some_and(|d| d.contains("The kill switch blocks all traffic through wana"))
+                })
+            })?;
+            ::polywan::doc::testing::expect_code(&s, CONFLICT);
+            // Two devices with one permanent address.
+            let slots = m.hotplug_slots().to_vec();
+            ensure!(!slots.is_empty(), "a hot-plug slot needed");
+            let twin = Nic {
+                mac: Nic::router(11).mac,
+                vlan: 13,
+            };
+            let config = identity_config(&format!("permanent_mac = \"{mac}\""), "");
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            status_where(m, "a matches wana", Duration::from_secs(30), |s| {
+                uplink_entry(s, "a")["device"]["name"] == "wana"
+            })?;
+            let name = m.plug(&slots[0], &twin)?;
+            m.sh(&format!("ip link set {name} up"))?;
+            status_where(m, "wana and its twin in conflict", Duration::from_secs(30), |s| {
+                findings_with(s, CONFLICT.as_str())
+                    .iter()
+                    .any(|f| f["object"]["name"] == "a")
+            })?;
+            conflict_guarded(m, &gateway, &["wana", name.as_str()], "two devices with wana's address")?;
+            let s = status_where(m, "the finding says both are guarded", Duration::from_secs(10), |s| {
+                findings_with(s, CONFLICT.as_str()).iter().any(|f| {
+                    f["object"]["name"] == "a"
+                        && f["severity"] == "warning"
+                        && f["detail"].as_str().is_some_and(|d| {
+                            d.contains("The kill switch blocks all traffic through")
+                                && d.contains("wana")
+                                && d.contains(name.as_str())
+                        })
+                })
+            })?;
+            ::polywan::doc::testing::expect_code(&s, CONFLICT);
+            m.unplug(&slots[0])?;
+            status_where(m, "a back on wana", Duration::from_secs(30), |s| {
+                uplink_entry(s, "a")["device"]["name"] == "wana" && findings_with(s, CONFLICT.as_str()).is_empty()
+            })?;
+            Ok(())
+        },
+    );
+}
+
+const CONFLICT: ::polywan::doc::Code = ::polywan::doc::Code::IdentityConflict;
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_a_conflict_a_downlink_shares_is_degraded_under_the_kill_switch() {
+    // Mythos L3, the owner's exception (FR-KS-1, identity_conflict's
+    // severity), the release build: a device that a downlink also names
+    // (a by `interface = "wana"`, a second downlink by wana's permanent
+    // address) is not guarded: with the kill switch on the finding is
+    // `degraded` and says so, the set of conflicted devices does not name
+    // wana; a reload that turns the kill switch off makes it a `warning`,
+    // one that turns it on again `degraded` (the identification's devices
+    // unchanged across both reloads; Codex Mythos r3). The control run (a
+    // build before 0251fa7) keeps the severity across the reloads.
+    each_where(
+        "vm_a_conflict_a_downlink_shares_is_degraded_under_the_kill_switch",
+        |c| c.mode == Mode::Router && c.lines == Manager::Ifupdown,
+        |m, c| {
+            install_polywan(m, c)?;
+            let mac = Nic::router(11).mac_lower();
+            let downlink = format!("[[downlink]]\npermanent_mac = \"{mac}\"\n");
+            let on = identity_config("interface = \"wana\"", &downlink);
+            let off = on.replace("overlay_kill_switch = true", "overlay_kill_switch = false");
+            ensure!(off != on, "the kill switch's line in the configuration");
+            let unguarded = |f: &serde_json::Value| {
+                f["detail"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("The kill switch does not guard wana, which a downlink also names"))
+            };
+            // One finding per claimant: uplink a and the downlink (named
+            // by its identity, wana's permanent address).
+            let claimants = |s: &serde_json::Value| {
+                let f = findings_with(s, CONFLICT.as_str());
+                let mut objects: Vec<(String, String)> = f
+                    .iter()
+                    .map(|f| {
+                        (
+                            f["object"]["kind"].as_str().unwrap_or_default().to_owned(),
+                            f["object"]["name"].as_str().unwrap_or_default().to_owned(),
+                        )
+                    })
+                    .collect();
+                objects.sort();
+                (objects
+                    == [
+                        ("downlink".to_owned(), mac.clone()),
+                        ("uplink".to_owned(), "a".to_owned()),
+                    ])
+                .then_some(f)
+            };
+            let degraded = |s: &serde_json::Value| {
+                claimants(s).is_some_and(|f| f.iter().all(|f| f["severity"] == "degraded" && unguarded(f)))
+            };
+            let warning = |s: &serde_json::Value| {
+                claimants(s).is_some_and(|f| f.iter().all(|f| f["severity"] == "warning" && !unguarded(f)))
+            };
+            m.op::<_, ()>(
+                "installed.configure",
+                &Configure {
+                    config: on.clone(),
+                    enable: true,
+                },
+            )?;
+            let s = status_where(
+                m,
+                "the shared device degraded at startup",
+                Duration::from_secs(30),
+                degraded,
+            )?;
+            ::polywan::doc::testing::expect_code(&s, CONFLICT);
+            let set = m.sh("nft list set inet polywan conflicted")?;
+            ensure!(!set.contains("\"wana\""), "wana is not guarded:\n{set}");
+            type Want<'a> = &'a dyn Fn(&serde_json::Value) -> bool;
+            let steps: [(&String, &str, Want); 2] = [
+                (&off, "a warning after the kill switch is turned off", &warning),
+                (&on, "degraded after the kill switch is turned on again", &degraded),
+            ];
+            for (config, what, want) in steps {
+                write_guest_config(m, config)?;
+                let answer = guest_reload(m)?;
+                ensure!(answer["result"] == "applied", "{what}: the reload: {answer}");
+                status_where(m, what, Duration::from_secs(10), want)?;
+            }
+            Ok(())
+        },
+    );
+}
+
 /// A `firewall.nft_path` wrapper, `/usr/local/sbin/polywan-test-nft`: every
 /// `nft -f` (PolyWAN's applications) fails while `/run/polywan-test-nft-fail`
 /// exists, the rest runs `nft`.
@@ -7413,6 +7661,102 @@ fn as89_a_restart_of_dbus_broker() {
                 !unit_journal(m, "pwt-a.service")?.contains("starts without its group"),
                 "pwt-a after the bus's restart: {}",
                 unit_journal(m, "pwt-a.service")?
+            );
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as89_a_forged_owner_loss_is_ignored() {
+    // Mythos L1 (FR-GRP-1): any peer of the system bus can send the daemon
+    // a unicast `NameOwnerChanged` with the bus's interface, saying that
+    // the system manager left. Only the bus's own signal counts: sent by an
+    // unprivileged user to each of the daemon's connections (seen on the
+    // bus by a monitor), it neither makes the manager unreachable (no
+    // warning in the log) nor stops the groups: the attached service stays
+    // attached and a service started afterwards is attached at its start.
+    // An invariant of the daemon whatever the library's own filtering: the
+    // control run (54bc885's build) tells whether the match rule alone
+    // already kept the forged signal out.
+    each_where(
+        "as89_a_forged_owner_loss_is_ignored",
+        |c| c.mode == Mode::Router && c.arch == Arch::X86_64,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            write_units(
+                m,
+                &[
+                    ("pwt-a.service", sleeping_service("")),
+                    ("pwt-b.service", sleeping_service("")),
+                ],
+            )?;
+            let config = polywan_config(&[Uplink::A, Uplink::B], spec.host)
+                + &unit_policy("a", "pwt-a.service", "balance")
+                + &unit_policy("b", "pwt-b.service", "balance");
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            m.sh("systemctl start pwt-a.service")?;
+            wait_service(m, "pwt-a.service", "attachment", "attached")?;
+            let owner = m.sh(
+                "busctl --system call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus \
+                 GetNameOwner s org.freedesktop.systemd1 | awk '{print $2}' | tr -d '\"'",
+            )?;
+            let owner = owner.trim().to_owned();
+            ensure!(owner.starts_with(":1."), "the system manager's unique name: {owner:?}");
+            let names = m.sh(&format!(
+                "pid=$(systemctl show -p MainPID --value {unit}); \
+                 busctl --system list --unique --no-legend | awk -v p=\"$pid\" '$2 == p {{print $1}}'",
+                unit = testbed::installed::UNIT
+            ))?;
+            let names: Vec<&str> = names.split_whitespace().collect();
+            ensure!(!names.is_empty(), "the daemon's connections to the system bus");
+            let since = m.sh("date +%s")?.trim().to_owned();
+            for name in &names {
+                // The emitter's status apart; the bus's record of the
+                // signal: addressed to the daemon's connection, from
+                // another sender than the bus, with the manager's name.
+                let seen = m.sh(&format!(
+                    "rm -f /run/pwt-monitor; timeout 6 busctl --system monitor --json=short {name} > /run/pwt-monitor 2>&1 & \
+                     sleep 1; runuser -u nobody -- busctl --system emit --destination={name} /org/freedesktop/DBus \
+                     org.freedesktop.DBus NameOwnerChanged sss org.freedesktop.systemd1 {owner} '' \
+                     && echo EMITTED; wait; cat /run/pwt-monitor"
+                ))?;
+                ensure!(seen.contains("EMITTED"), "busctl emit to {name} failed:\n{seen}");
+                let record = seen
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                    .find(|r| {
+                        r["type"] == "signal"
+                            && r["path"] == "/org/freedesktop/DBus"
+                            && r["interface"] == "org.freedesktop.DBus"
+                            && r["member"] == "NameOwnerChanged"
+                            && r["destination"] == *name
+                            && r["sender"].as_str().is_some_and(|s| s != "org.freedesktop.DBus")
+                            && r["payload"]["type"] == "sss"
+                            && r["payload"]["data"] == serde_json::json!(["org.freedesktop.systemd1", owner, ""])
+                    });
+                ensure!(record.is_some(), "the bus shows the forged signal to {name}:\n{seen}");
+                eprintln!("{}: the bus shows the forged NameOwnerChanged to {name}", m.name());
+            }
+            std::thread::sleep(Duration::from_secs(5));
+            let log = daemon_log(m, &since)?;
+            ensure!(
+                !log.contains("the system manager is not reachable"),
+                "a peer's signal made the manager unreachable:\n{log}"
+            );
+            let s = guest_status(m)?;
+            ensure!(
+                service_entry(&s, "pwt-a.service")["attachment"] == "attached",
+                "pwt-a after the forged signal: {}",
+                service_entry(&s, "pwt-a.service")
+            );
+            m.sh("systemctl start pwt-b.service")?;
+            wait_service(m, "pwt-b.service", "attachment", "attached")?;
+            ensure!(
+                !unit_journal(m, "pwt-b.service")?.contains("starts without its group"),
+                "pwt-b after the forged signal: {}",
+                unit_journal(m, "pwt-b.service")?
             );
             Ok(())
         },

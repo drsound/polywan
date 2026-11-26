@@ -442,6 +442,16 @@ fn generated_example_is_valid() {
     assert_eq!(c.metrics_listen.unwrap().port(), 9750);
 }
 
+/// The shipped example links to the documentation of its own release
+/// (`generate-config` prints it, the packages install it), its version
+/// without a pre-release or development suffix (DOC2-R17).
+#[test]
+fn the_example_links_to_its_release() {
+    let version = env!("CARGO_PKG_VERSION").split('-').next().unwrap();
+    let link = format!("{}/blob/v{version}/docs/configuration.md", env!("CARGO_PKG_REPOSITORY"));
+    assert!(EXAMPLE.contains(&link), "the example's link: {link}");
+}
+
 #[test]
 fn defaults_follow_the_schema() {
     let c = parse(MINIMAL).unwrap();

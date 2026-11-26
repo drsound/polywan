@@ -1083,6 +1083,24 @@ impl Manager {
 mod tests {
     use super::*;
 
+    /// Mythos L1: the manager's owner change counts only from the bus
+    /// itself; a copy another peer sends (its unique name stamped by the
+    /// bus) or a message without a sender does not.
+    #[test]
+    fn only_the_bus_reports_an_owner_change() {
+        let signal = |sender: Option<&str>| {
+            let b = zbus::Message::signal("/org/freedesktop/DBus", BUS, "NameOwnerChanged");
+            let b = match sender {
+                Some(s) => b.sender(s),
+                None => b,
+            };
+            b.build(&(SYSTEMD, ":1.1", "")).unwrap()
+        };
+        assert!(from_bus(&signal(Some(BUS))));
+        assert!(!from_bus(&signal(Some(":1.42"))));
+        assert!(!from_bus(&signal(None)));
+    }
+
     fn unit(id: &str, names: &[&str]) -> Result<Unit, String> {
         Ok(Unit {
             id: id.into(),
