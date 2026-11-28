@@ -2276,6 +2276,12 @@ fn as30_probing_starts_after_its_wait() -> Result<()> {
     f.set_env("POLYWAN_LOG", "debug");
     let stall = Stall::new(&mut f)?;
     stall.set("reconciler-op")?;
+    // Under the packaged unit (AS-34's phase) `systemctl start` waits for
+    // the readiness, which the stalled installation withholds.
+    f.set_unit_options(testbed::unit::UnitOptions {
+        no_block: true,
+        ..Default::default()
+    });
     f.start(&t)?;
     f.wait_log(&t, "stalled by the test hook", 1, Duration::from_secs(10))?;
     std::thread::sleep(Duration::from_secs(7));
@@ -2352,6 +2358,12 @@ fn as30_a_slow_installation_holds_the_first_round(fam: Family) -> Result<()> {
     f.set_env("POLYWAN_LOG", "debug");
     let stall = Stall::new(&mut f)?;
     stall.set("reconciler-op")?;
+    // Under the packaged unit (AS-34's phase) `systemctl start` waits for
+    // the readiness, which the stalled installation withholds.
+    f.set_unit_options(testbed::unit::UnitOptions {
+        no_block: true,
+        ..Default::default()
+    });
     f.start(&t)?;
     f.wait_log(&t, "stalled by the test hook", 1, Duration::from_secs(10))?;
     // Longer than a round (two attempts of 300 ms) and its interval.
