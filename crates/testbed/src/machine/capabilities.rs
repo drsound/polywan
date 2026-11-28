@@ -932,12 +932,14 @@ pub fn pppoe_session(_: ()) -> Result<PppoeSession> {
         ensure!(out.status.success(), "pppd: {}", crate::polywan::output_text(&out));
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
+            // An error of `ip` (ppp9 gone with the session) is shown as
+            // such, not as an empty listing.
             let v4 = scratch
                 .run("ip", ["-4", "-o", "addr", "show", "dev", "ppp9"])
-                .unwrap_or_default();
+                .unwrap_or_else(|e| format!("({e:#})"));
             let v6 = scratch
                 .run("ip", ["-6", "-o", "addr", "show", "dev", "ppp9", "scope", "link"])
-                .unwrap_or_default();
+                .unwrap_or_else(|e| format!("({e:#})"));
             let word = |s: &str| {
                 let w: Vec<&str> = s.split_whitespace().collect();
                 w.iter()

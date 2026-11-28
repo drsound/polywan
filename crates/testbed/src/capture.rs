@@ -561,8 +561,16 @@ pub fn agent(out: &Path, ifaces: &[String], direction: Direction, epoch_ns: u64)
     println!("{}", crate::agent::READY);
     std::io::stdout().flush()?;
     let mut buf = vec![0u8; 256 * 1024];
-    let mut cmsg = nix::cmsg_space!(u32, nix::libc::timespec);
+    // Room for both control messages with slack: the kernel adds the drop
+    // count only once the socket has dropped frames, and on 32-bit ARM
+    // musl's recvmsg may append a converted 64-bit timestamp (not
+    // measured; the armv7 agent ended on ENOBUFS, 2026-11-27).
+    let mut cmsg = nix::cmsg_space!(u32, nix::libc::timespec, nix::libc::timespec, [u64; 8]);
     let mut drops: u32 = 0;
+    // Control data cut short since the last synchronisation: frames kept
+    // without their stamp and maybe a drop count missed, so the next
+    // synchronisation fails (timing and absence checks would be void).
+    let mut ctrl_truncated = false;
     loop {
         if matches!(ended.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
             file.flush()?;
@@ -573,13 +581,27 @@ pub fn agent(out: &Path, ifaces: &[String], direction: Direction, epoch_ns: u64)
             let mut iov = [IoSliceMut::new(&mut buf)];
             match recvmsg::<LinkAddr>(sock.as_raw_fd(), &mut iov, Some(&mut cmsg), MsgFlags::empty()) {
                 Ok(msg) => {
-                    for c in msg.cmsgs()? {
-                        match c {
-                            ControlMessageOwned::RxqOvfl(d) => drops = drops.max(d),
-                            ControlMessageOwned::ScmTimestampns(ts) => {
-                                kernel_ns = ns(&ts);
+                    match msg.cmsgs() {
+                        Ok(cmsgs) => {
+                            for c in cmsgs {
+                                match c {
+                                    ControlMessageOwned::RxqOvfl(d) => drops = drops.max(d),
+                                    ControlMessageOwned::ScmTimestampns(ts) => {
+                                        kernel_ns = ns(&ts);
+                                    }
+                                    _ => {}
+                                }
                             }
-                            _ => {}
+                        }
+                        // Control data cut short (nix answers ENOBUFS for
+                        // MSG_CTRUNC; the emulated armv7 machine, 2026-11-27):
+                        // the frame is kept without its stamp, said once per
+                        // synchronisation, which then fails.
+                        Err(e) => {
+                            if !ctrl_truncated {
+                                eprintln!("control data truncated ({e}): the next synchronisation fails");
+                                ctrl_truncated = true;
+                            }
                         }
                     }
                     (msg.bytes, msg.address, msg.flags.contains(MsgFlags::MSG_TRUNC))
@@ -599,7 +621,11 @@ pub fn agent(out: &Path, ifaces: &[String], direction: Direction, epoch_ns: u64)
             let p = decode(u16::from_be(addr.protocol()), frame);
             if p.is_udp() && p.sport == Some(marker_port) {
                 file.flush()?;
-                println!("synced {drops}");
+                if std::mem::take(&mut ctrl_truncated) {
+                    println!("synced unknown");
+                } else {
+                    println!("synced {drops}");
+                }
                 std::io::stdout().flush()?;
                 continue;
             }
@@ -654,8 +680,19 @@ impl Capture {
     /// halves, so that several captures synchronise at once).
     fn request_sync(&mut self) -> Result<()> {
         let stdin = self.stdin.as_mut().context("capture ended")?;
-        stdin.write_all(b"sync\n")?;
-        stdin.flush()?;
+        if let Err(e) = stdin.write_all(b"sync\n").and_then(|()| stdin.flush()) {
+            // The agent ended before the request (a broken pipe): why, from
+            // its exit status and its log.
+            let status = self.child.try_wait();
+            let log = fs::read_to_string(&self.log).unwrap_or_default();
+            let tail: Vec<&str> = log.lines().rev().take(10).collect();
+            bail!(
+                "capture {}: the synchronisation request failed ({e}); the agent's status {status:?}, its log {}: {}",
+                self.file.display(),
+                self.log.display(),
+                tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+            );
+        }
         Ok(())
     }
 
@@ -665,6 +702,10 @@ impl Capture {
         let mut line = String::new();
         self.stdout.read_line(&mut line)?;
         let drops: u32 = match line.trim_end().strip_prefix("synced ") {
+            Some("unknown") => bail!(
+                "capture {}: control data was truncated since the last synchronisation, so its drop count and timestamps are unreliable and its checks are void",
+                self.file.display()
+            ),
             Some(d) => d.parse().with_context(|| format!("capture agent answered {line:?}"))?,
             None => {
                 let status = self.child.try_wait()?;

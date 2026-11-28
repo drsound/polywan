@@ -231,8 +231,25 @@ pub fn install_package(p: Package) -> Result<Installed> {
     })
 }
 
+/// The emulated armv7 machine's substitute (QEMU with TCG, the vm level's
+/// only emulated target): there `nft` runs exceed the daemon's 10 s
+/// deadline for minutes after a start, the start took up to 88 s against
+/// the packaged unit's 90 s, and a reconciler pass with timed-out `nft`
+/// runs outlasted the watchdog's 30 s (IMPL-12's keep-alives at most a
+/// third of it plus a pass apart), so systemd killed a daemon that was
+/// only slow. A longer start timeout and watchdog interval keep the unit's
+/// behaviour otherwise as packaged; the packaged values are exercised on
+/// every x86_64 target. No real armv7 machine runs the vm level: the Pi's
+/// records are of the arm64 build.
+const EMULATED: &str = if cfg!(target_arch = "arm") {
+    "# The emulated armv7 machine (QEMU TCG) is several times slower than real hardware.\n[Service]\nTimeoutStartSec=300s\nWatchdogSec=120s\n"
+} else {
+    ""
+};
+
 /// `installed.require_fixture`: PolyWAN starts after the fixture and
-/// needs it (PK8-D13), from every boot on.
+/// needs it (PK8-D13), from every boot on; on the emulated armv7 machine,
+/// with [`EMULATED`]'s longer bounds.
 pub fn require_fixture(_: ()) -> Result<()> {
     let dir = case_dir()?;
     let path = Path::new(REQUIRES_DROPIN);
@@ -247,7 +264,7 @@ pub fn require_fixture(_: ()) -> Result<()> {
     write_new(
         path,
         &format!(
-            "# polywan-testbed: PolyWAN starts after the vm level's fixture and needs it.\n[Unit]\nRequires={UNIT}\nAfter={UNIT}\n"
+            "# polywan-testbed: PolyWAN starts after the vm level's fixture and needs it.\n[Unit]\nRequires={UNIT}\nAfter={UNIT}\n{EMULATED}"
         ),
         0o644,
     )?;

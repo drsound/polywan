@@ -841,10 +841,17 @@ impl Topology {
         } else {
             "noipv6\n"
         };
+        // The server ends a session after 3 unanswered echoes, 1 s apart;
+        // on the emulated armv7 machine (QEMU TCG, the vm level's
+        // substitute) the server ended sessions 10 s after IPCP ("LCP
+        // terminated by peer (Peer not responding)", 2026-11-27, PolyWAN
+        // not even installed): echoes or their answers late under the
+        // emulation, which one not measured. There 30.
+        let failures = if cfg!(target_arch = "arm") { 30 } else { 3 };
         fs::write(
             &opts,
             format!(
-                "noauth\n{ipv6}mtu 1492\nmru 1492\nlcp-echo-interval 1\nlcp-echo-failure 3\nip-up-script /bin/true\nip-down-script /bin/true\n"
+                "noauth\n{ipv6}mtu 1492\nmru 1492\nlcp-echo-interval 1\nlcp-echo-failure {failures}\nip-up-script /bin/true\nip-down-script /bin/true\n"
             ),
         )?;
         if self.opts.ipv6 {

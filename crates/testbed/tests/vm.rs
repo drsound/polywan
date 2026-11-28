@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use testbed::machine::capabilities::{
-    Arch, Capabilities, Finding, Firewall, Manifest, Mode, PackageFormat, Pppoe, PppoeSession,
+    Arch, Capabilities, Finding, Firewall, FirewallState, Manifest, Mode, PackageFormat, Pppoe, PppoeSession,
 };
 use testbed::machine::case::{
     Configure, EgressInput, EgressReport, FixtureStatus, Installed, Package, ServiceStatus, Teardown, Traffic,
@@ -372,6 +372,7 @@ fn install_package(m: &Machine, c: &Capabilities) -> Result<Installed> {
 /// servers see them. PolyWAN's status then.
 fn routes(m: &Machine, when: &str) -> Result<ServiceStatus> {
     let s = balancing(m, &["wana", "wanb"], when)?;
+    applied_if_slow(m, when)?;
     let traffic: Vec<(Family, Vec<ConnResult>)> = m.op("vm.traffic", &Traffic { count: 8 })?;
     for (f, r) in &traffic {
         ensure!(
@@ -402,6 +403,39 @@ fn balancing(m: &Machine, devices: &[&str], when: &str) -> Result<ServiceStatus>
         },
     )
     .with_context(|| format!("PolyWAN's last status: {:?}", last.borrow()))
+}
+
+/// On a machine whose bounds are scaled (the emulated armv7 machine, whose
+/// unit bounds the testbed's `machine::case` lengthens), waits
+/// until PolyWAN applied its desired state, whatever it reports degraded:
+/// there `nft` runs exceed their 10 s deadline for a minute or two after a
+/// start (`apply_failed`, retried), and the balancing routes are in place
+/// before the ruleset that lets the traffic through, so a traffic check
+/// right after [`balancing`] can time out. Elsewhere nothing to wait for.
+fn applied_if_slow(m: &Machine, when: &str) -> Result<()> {
+    if m.scaled(Duration::from_secs(1)) <= Duration::from_secs(1) {
+        return Ok(());
+    }
+    let mut last = serde_json::Value::Null;
+    let started = Instant::now();
+    m.wait_for(
+        &format!("PolyWAN's desired state applied {when}"),
+        Duration::from_secs(45),
+        Duration::from_secs(2),
+        || {
+            let s = guest_status(m)?;
+            let g = &s["daemon"]["generation"];
+            last = serde_json::json!({ "status": s["status"]["state"], "reasons": s["status"]["reasons"], "generation": g });
+            Ok((g["applied"].as_u64().is_some() && g["applied"] == g["desired"]).then_some(()))
+        },
+    )
+    .with_context(|| format!("{last:#}"))?;
+    eprintln!(
+        "{}: applied {when} after {:?} more: {last}",
+        m.name(),
+        started.elapsed()
+    );
+    Ok(())
 }
 
 /// Installs and starts the fixture of `spec`, which must be ready.
@@ -480,11 +514,21 @@ fn vm_targets_match_their_description() {
         if let Some(nft) = env["nft"].as_str().filter(|n| !n.is_empty()) {
             ensure!(id.nft.as_deref() == Some(nft), "nft {:?}, {nft} recorded", id.nft);
         }
-        let global = m.sh("ip -o addr show scope global | awk '{print $4}'")?;
+        // Management's address the only global one, except, on the targets
+        // that declare Docker, on the bridges a home lab's Docker, libvirt
+        // and Incus start at boot with their own addresses (docker0, br-*,
+        // virbr0, incusbr0): never on a NIC.
+        let global = m.sh("ip -o addr show scope global | while read -r _ dev _ addr _; do \
+             if [ -d /sys/class/net/$dev/bridge ]; then echo bridge $dev $addr; else echo nic $dev $addr; fi; done")?;
+        let (bridged, nics): (Vec<&str>, Vec<&str>) =
+            global.lines().partition(|l| c.docker && l.starts_with("bridge "));
         ensure!(
-            global.split_whitespace().collect::<Vec<_>>() == [format!("{address}/24")],
+            nics.len() == 1 && nics[0].ends_with(&format!(" {address}/24")),
             "global addresses: {global:?}"
         );
+        if !bridged.is_empty() {
+            eprintln!("{}: global addresses on bridges: {}", m.name(), bridged.join(", "));
+        }
         let defaults = m.sh("ip route show default; ip -6 route show default")?;
         ensure!(defaults.trim().is_empty(), "default routes on management: {defaults}");
         pairs(m)?;
@@ -2442,6 +2486,15 @@ fn vm_ipsec_without_xfrm_user_warns_with_pfkey() {
         case,
         |c| c.mode == Mode::Router,
         |m, c| {
+            // Offload is inactive by design on a kernel that refuses to
+            // delete accelerated entries (`offload_inactive`, PLAT-6), so
+            // its warning cannot show there.
+            let k = ::polywan::offload::kernel::Release::from_sources(None, &m.sh("uname -v")?, &m.sh("uname -r")?)
+                .context("the guest's kernel release")?;
+            if refuses_accelerated_deletion(&k) {
+                eprintln!("{}: {k} keeps offload inactive (PLAT-6): skipped", m.name());
+                return Ok(());
+            }
             let module = m.sh("modinfo -F filename xfrm_user 2>/dev/null || true")?;
             if !module.trim().ends_with(".ko") && !module.contains(".ko.") {
                 eprintln!("{}: xfrm_user is {:?}, not a module: skipped", m.name(), module.trim());
@@ -3504,6 +3557,7 @@ fn vm_packaged_unit_routes_over_the_pairs() {
         let routed = |m: &Machine, when: &str| -> Result<()> {
             let s = balancing(m, &devices, when)?;
             ensure!(s.active == "active/running", "PolyWAN {when}: {s:?}");
+            applied_if_slow(m, when)?;
             let r: EgressReport = m.op(
                 "vm.egress",
                 &EgressInput {
@@ -3685,6 +3739,41 @@ fn wifi_flows_survived(what: &str, flows: &[(Family, FlowReport)]) -> Result<()>
     Ok(())
 }
 
+/// Waits until the station's addresses and default routes are `want`'s and
+/// stay so for 10 s; how often they changed meanwhile is reported.
+fn station_settled(m: &Machine, want: &wifi::Station, when: &str) -> Result<()> {
+    let mut since: Option<Instant> = None;
+    let mut changes = 0;
+    let mut last = None;
+    let started = Instant::now();
+    m.wait_for(
+        &format!("the station's addresses and routes stable for 10 s {when}"),
+        Duration::from_secs(90),
+        Duration::from_millis(500),
+        || {
+            let s: wifi::Station = m.op("wifi.station", &())?;
+            if s.configuration() == want.configuration() {
+                if since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(10) {
+                    return Ok(Some(()));
+                }
+            } else if since.take().is_some() {
+                changes += 1;
+            }
+            last = Some(s);
+            Ok(None)
+        },
+    )
+    .with_context(|| format!("wanted {:?}, last {last:?}", want.configuration()))?;
+    if changes > 0 || started.elapsed() > Duration::from_secs(12) {
+        eprintln!(
+            "{}: the station settled {when} after {:?}, {changes} changes meanwhile",
+            m.name(),
+            started.elapsed()
+        );
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_wifi_roams_and_survives_a_carrier_loss() {
@@ -3834,6 +3923,12 @@ fn vm_wifi_roams_and_survives_a_carrier_loss() {
                 let (changes, last) = state_events(m, "wifi", seen)?;
                 eprintln!("{}: PolyWAN during the carrier loss of {ms} ms: {changes:?}", m.name());
                 seen = last;
+                // The station settled before the next loss: NetworkManager
+                // may restart its DHCPv4 a few seconds after the carrier's
+                // return (Ubuntu Desktop, 2026-11-27: the lease dropped 4 s
+                // after the 0.3 s loss, back 17 s later), and a loss starting
+                // meanwhile finds no IPv4 address for its flows.
+                station_settled(m, &loss.before, &format!("after the carrier loss of {ms} ms"))?;
             }
 
             teardown_clean(m)?;
@@ -4240,8 +4335,13 @@ fn vm_network_manager_reports_a_captive_portal() {
                 findings_of(s, ::polywan::doc::Code::PortalDetected.as_str()).is_empty()
             })?;
             // The kill switch blocks NetworkManager's check.
+            // IPv6 NAT left unset only in host mode: a router must set it
+            // (FR-NAT-1).
             let config = testbed::polywan::config(
-                &[Uplink::A, Uplink::B].map(|u| UplinkSpec::new(u).ipv6_nat(None)),
+                &[Uplink::A, Uplink::B].map(|u| {
+                    let s = UplinkSpec::new(u);
+                    if spec.host { s.ipv6_nat(None) } else { s }
+                }),
                 &Family::ALL,
                 &HealthSpec::fast(),
                 "overlay_kill_switch = true",
@@ -4445,9 +4545,34 @@ fn vm_portal_window_across_a_suspend() {
                     Ok((guest_portal_element(m, id)?.is_empty() && route.trim().is_empty()).then_some(()))
                 },
             )?;
-            // Without the daemon.
+            // Without the daemon: kept down until the end of the suspend
+            // (a runtime drop-in without restarts: the packaged unit's
+            // `Restart=always` would start it again 5 s after the kill, and
+            // that start removes the element, as it must), the main process
+            // killed by its PID (`systemctl kill -s KILL` failed on systemd
+            // 255, Ubuntu 24.04: "Failed to send signal SIGKILL to auxiliary
+            // processes: Invalid argument").
+            const NO_RESTART: &str = "/run/systemd/system/polywan.service.d/zz-polywan-testbed-no-restart.conf";
+            m.sh(&format!(
+                "mkdir -p /run/systemd/system/polywan.service.d && printf '[Service]\\nRestart=no\\n' > {NO_RESTART} && \
+                 systemctl daemon-reload"
+            ))?;
             m.sh("polywan portal-login a --for 60s --json")?;
-            m.sh(&format!("systemctl kill -s KILL {}", testbed::installed::UNIT))?;
+            let pid = m
+                .sh(&format!("systemctl show -P MainPID {}", testbed::installed::UNIT))?
+                .trim()
+                .to_owned();
+            ensure!(pid != "0" && !pid.is_empty(), "PolyWAN's main process: {pid:?}");
+            m.sh(&format!("kill -KILL {pid}"))?;
+            m.wait_for(
+                "the killed daemon's unit stopped",
+                Duration::from_secs(30),
+                Duration::from_millis(500),
+                || {
+                    let state = m.sh(&format!("systemctl is-active {} || true", testbed::installed::UNIT))?;
+                    Ok(matches!(state.trim(), "failed" | "inactive").then_some(()))
+                },
+            )?;
             let before = guest_portal_element(m, id)?;
             let s = m.suspend(Duration::from_secs(70))?;
             ensure!(s.slept_s >= 65.0, "slept {:.1} s", s.slept_s);
@@ -4464,7 +4589,15 @@ fn vm_portal_window_across_a_suspend() {
             if let (Some(b), Some(a)) = (expires_s(&before), expires_s(&after)) {
                 ensure!(a <= b, "the element's time only goes down: {before:?} then {after:?}");
             }
-            m.sh(&format!("systemctl restart {}", testbed::installed::UNIT))?;
+            let state = m.sh(&format!("systemctl is-active {} || true", testbed::installed::UNIT))?;
+            ensure!(
+                matches!(state.trim(), "failed" | "inactive"),
+                "PolyWAN started again before the end of the suspend: {state}"
+            );
+            m.sh(&format!(
+                "rm -f {NO_RESTART} && systemctl daemon-reload && systemctl restart {}",
+                testbed::installed::UNIT
+            ))?;
             m.wait_for(
                 "the start removes what the killed run left",
                 Duration::from_secs(30),
@@ -4731,18 +4864,57 @@ fn use_internet_resolver(m: &Machine, c: &Capabilities, name: &str, address: std
 }
 
 /// The address the system resolver gives `name` (libc, as a program sees
-/// it; `None` when the lookup fails).
+/// it; `None` when the lookup fails or takes more than 30 s: with the kill
+/// switch on and no VPN up, systemd-resolved on Fedora 44 kept one lookup
+/// going for more than 120 s, 2026-11-28; the callers print the time).
 fn resolves(m: &Machine, name: &str) -> Result<Option<std::net::IpAddr>> {
-    let out = m.sh(&format!("getent ahostsv4 {name} || true"))?;
+    let out = m.sh(&format!("timeout 30 getent ahostsv4 {name} || true"))?;
     Ok(out.split_whitespace().next().and_then(|a| a.parse().ok()))
+}
+
+/// The resolver's log lines for `name`, for the diagnostics.
+fn server_queries(m: &Machine, name: &str) -> String {
+    let lines = resolver_log(m, name).unwrap_or_default();
+    format!("the resolver's log for {name}:\n{}", lines.join("\n"))
+}
+
+/// The internet's resolver's log lines for `name` (its queries and
+/// answers, with dnsmasq's times).
+fn resolver_log(m: &Machine, name: &str) -> Result<Vec<String>> {
+    // A missing or unreadable log fails, never reads as no queries.
+    let log = m.sh(&format!(
+        "test -r {log} && {{ grep -F -- '{name}' {log} || true; }}",
+        log = testbed::machine::case::DNS_LOG
+    ))?;
+    Ok(log.lines().map(str::to_owned).collect())
 }
 
 /// The queries for `name` the internet's resolver logged.
 fn resolver_queries(m: &Machine, name: &str) -> Result<usize> {
-    Ok(m.sh(&format!("cat {}", testbed::machine::case::DNS_LOG))?
-        .lines()
-        .filter(|l| l.contains("query[") && l.contains(name))
-        .count())
+    Ok(resolver_log(m, name)?.iter().filter(|l| l.contains("query[")).count())
+}
+
+/// `ifc`'s `overlay_waiting_for_endpoint` in the status `s`.
+fn wait_finding(s: &serde_json::Value, ifc: &str) -> Option<serde_json::Value> {
+    findings_with(s, ::polywan::doc::Code::OverlayWaitingForEndpoint.as_str())
+        .into_iter()
+        .find(|f| f["object"]["name"] == ifc)
+}
+
+/// The first `bootstrap_window_changed` after `cursor` that moves `ifc`'s
+/// window to `new` (`open` or `closed`), waited for up to `bound`.
+fn window_event(m: &Machine, ifc: &str, cursor: u64, new: &str, bound: Duration) -> Result<serde_json::Value> {
+    m.wait_for(
+        &format!("{ifc}'s window {new}"),
+        bound,
+        Duration::from_millis(500),
+        || {
+            let (found, _) = guest_events(m, "bootstrap_window_changed", cursor)?;
+            Ok(found
+                .into_iter()
+                .find(|e| e["new"] == new && e["message"].as_str().unwrap_or_default().contains(ifc)))
+        },
+    )
 }
 
 #[test]
@@ -4767,7 +4939,10 @@ fn as70_a_networkmanager_wireguard_profile_resolves_through_the_window() {
     // tunnel down: nothing else would carry it). Each order uses its own
     // overlay, so its own allowance. The time from the name being served to
     // the endpoint is printed (NetworkManager's retry interval, which the
-    // window's 2 minutes must cover).
+    // window's 2 minutes must cover). In the first order the name is held
+    // until the wait is reported (30 s), and served before NetworkManager's
+    // retry 63 s after its first failed lookup; a name held past that retry
+    // outlasts the window (`as70_a_networkmanager_profile_outlasting_the_window_is_a_warning`).
     each_where(
         "as70_a_networkmanager_wireguard_profile_resolves_through_the_window",
         |c| c.lines == Manager::Nm,
@@ -4800,6 +4975,8 @@ fn as70_a_networkmanager_wireguard_profile_resolves_through_the_window() {
                 m.op::<_, ()>("fixture.dns", &names(&[], None))?;
                 nm_wireguard_profile(m, ifc, &peer, &server)?;
                 let (_, mut cursor) = guest_events(m, "bootstrap_window_changed", 0)?;
+                // NetworkManager's first lookup of the name, at activation.
+                let activated = Instant::now();
                 if polywan_first {
                     m.sh(&format!("nmcli connection up {ifc}"))?;
                 } else {
@@ -4819,17 +4996,7 @@ fn as70_a_networkmanager_wireguard_profile_resolves_through_the_window() {
                     // A new daemon numbers its events from the start.
                     cursor = 0;
                 }
-                let opened = m.wait_for(
-                    &format!("{order}: {ifc}'s window opened"),
-                    Duration::from_secs(30),
-                    Duration::from_millis(500),
-                    || {
-                        let (found, _) = guest_events(m, "bootstrap_window_changed", cursor)?;
-                        Ok(found
-                            .into_iter()
-                            .find(|e| e["new"] == "open" && e["message"].as_str().unwrap_or_default().contains(ifc)))
-                    },
-                )?;
+                let opened = window_event(m, ifc, cursor, "open", Duration::from_secs(30)).context(order)?;
                 ensure!(!wg_endpoints_set(m, ifc)?, "{order}: {ifc} still without an endpoint");
                 // The overlay waits for its endpoint (FR-ROUTE-7): the
                 // router's DNS is not routed into it.
@@ -4847,24 +5014,6 @@ fn as70_a_networkmanager_wireguard_profile_resolves_through_the_window() {
                             .then(Instant::now))
                     },
                 )?;
-                let wait_finding = |s: &serde_json::Value| {
-                    findings_with(s, ::polywan::doc::Code::OverlayWaitingForEndpoint.as_str())
-                        .into_iter()
-                        .find(|f| f["object"]["name"] == ifc)
-                };
-                if polywan_first {
-                    // The name held unresolved for 40 s after the wait was
-                    // seen: the information 30 s after the wait began.
-                    let shown = m.wait_for(
-                        &format!("{order}: {ifc}'s wait reported"),
-                        Duration::from_secs(40),
-                        Duration::from_secs(1),
-                        || Ok(wait_finding(&guest_status(m)?)),
-                    )?;
-                    ensure!(shown["severity"] == "info", "{order}: {shown}");
-                    let left = Duration::from_secs(40).saturating_sub(waiting.elapsed());
-                    m.sleep(left);
-                }
                 // What routes the router's DNS while the window is open:
                 // the overlay's table (NetworkManager's peer routes, if it
                 // installs them before resolving) and the lookup itself.
@@ -4888,21 +5037,47 @@ fn as70_a_networkmanager_wireguard_profile_resolves_through_the_window() {
                     resolver_queries(m, &during)? > 0,
                     "{order}: the query reached the resolver"
                 );
+                if polywan_first {
+                    // The name held unresolved for 40 s after the wait was
+                    // seen (the information 30 s after the wait began, the
+                    // window still passing DNS past NetworkManager's retry
+                    // at 31 s), then served before its retry 63 s after
+                    // its first failed lookup, which falls within the
+                    // window (the next, at 127 s, would not: the expiry
+                    // case).
+                    let shown = m.wait_for(
+                        &format!("{order}: {ifc}'s wait reported"),
+                        Duration::from_secs(40).saturating_sub(waiting.elapsed()),
+                        Duration::from_secs(1),
+                        || Ok(wait_finding(&guest_status(m)?, ifc)),
+                    )?;
+                    ensure!(shown["severity"] == "info", "{order}: {shown}");
+                    m.sleep(Duration::from_secs(40).saturating_sub(waiting.elapsed()));
+                    ensure!(
+                        activated.elapsed() < Duration::from_secs(60),
+                        "{order}: the name would be served {:.1} s after the activation, too close to NetworkManager's retry at 63 s",
+                        activated.elapsed().as_secs_f64()
+                    );
+                }
                 // The server's name served: NetworkManager's retry.
                 let served = Instant::now();
                 m.op::<_, ()>("fixture.dns", &names(&[], Some(server.as_str())))?;
-                let closed = m.wait_for(
-                    &format!("{order}: {ifc}'s window closed by its endpoint"),
-                    Duration::from_secs(120),
-                    Duration::from_secs(1),
-                    || {
-                        let (found, _) = guest_events(m, "bootstrap_window_changed", cursor)?;
-                        Ok(found
-                            .into_iter()
-                            .find(|e| e["new"] == "closed" && e["message"].as_str().unwrap_or_default().contains(ifc)))
-                    },
-                )?;
+                let closed = window_event(m, ifc, cursor, "closed", Duration::from_secs(120)).with_context(|| {
+                    format!(
+                        "{order}: the name served {:.1} s ago; {}; wg: {}",
+                        served.elapsed().as_secs_f64(),
+                        server_queries(m, &server),
+                        m.sh(&format!("wg show {ifc} endpoints || true"))
+                            .unwrap_or_default()
+                            .trim()
+                    )
+                })?;
                 let retried = served.elapsed();
+                // NetworkManager's lookups of the server's name as the
+                // resolver saw them (its retries back off: 1, 3, 7, 15, 31,
+                // 63, 127 s after the first failure, NetworkManager's
+                // `_peers_retry_in_msec`).
+                eprintln!("{}: {order}: {}", m.name(), server_queries(m, &server));
                 ensure!(
                     closed["reason"] == "complete",
                     "{order}: closed by the endpoint: {closed}"
@@ -4913,7 +5088,7 @@ fn as70_a_networkmanager_wireguard_profile_resolves_through_the_window() {
                     &format!("{order}: {ifc}'s wait no longer reported"),
                     Duration::from_secs(5),
                     Duration::from_millis(500),
-                    || Ok(wait_finding(&guest_status(m)?).is_none().then_some(())),
+                    || Ok(wait_finding(&guest_status(m)?, ifc).is_none().then_some(())),
                 )?;
                 // The wait as the daemon timed it: reported 30 s after it
                 // began, never when it ended sooner.
@@ -4963,7 +5138,13 @@ fn as70_a_networkmanager_wireguard_profile_resolves_through_the_window() {
                 // reaches no resolver.
                 let after = format!("after-{ifc}.polywan.test");
                 m.op::<_, ()>("fixture.dns", &names(&[after.as_str()], None))?;
+                let looked = Instant::now();
                 let got = resolves(m, &after)?;
+                eprintln!(
+                    "{}: {order}: the lookup of {after} after the window took {:.1} s",
+                    m.name(),
+                    looked.elapsed().as_secs_f64()
+                );
                 eprintln!(
                     "{}: {order}: {}; NetworkManager set the endpoint {:.1} s after the name was served; {}; after: {got:?}",
                     m.name(),
@@ -4977,6 +5158,159 @@ fn as70_a_networkmanager_wireguard_profile_resolves_through_the_window() {
                     "{order}: {after}'s query reached the resolver"
                 );
             }
+            Ok(())
+        },
+    );
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as70_a_networkmanager_profile_outlasting_the_window_is_a_warning() {
+    // AS-70's expiry run (FR-KS-10, FR-ROUTE-7), the release build with the
+    // kill switch on: a NetworkManager WireGuard profile, its server given
+    // by name, an overlay with `bootstrap_dns = true`; the resolver refuses
+    // the name until the window has expired (NetworkManager's retries back
+    // off to 63 and 127 s after the first failure, so a name failing for
+    // more than about a minute outlasts the 2 minutes). The window closes
+    // `expired`, `overlay_waiting_for_endpoint` becomes a warning naming
+    // the next allowed opening (the status's `next_allowed`), and the name
+    // served afterwards is not looked up through the lines: the endpoint
+    // stays unset past NetworkManager's retry at 127 s. The remedy the
+    // warning gives: the profile taken down and up at the time it names
+    // (`nmcli connection up` alone reactivates the same device, which opens
+    // no window: measured on Fedora 44, 2026-11-28) opens a
+    // new window (its device appears again), NetworkManager resolves the
+    // name, the window closes `complete` and the warning clears. The
+    // control is the candidate's build, which keeps the finding `info`.
+    each_where(
+        "as70_a_networkmanager_profile_outlasting_the_window_is_a_warning",
+        |c| c.lines == Manager::Nm,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            let probe = plan::server(Family::V4, 1);
+            let server = "expiry.polywan.test";
+            let fresh = "after-expiry.polywan.test";
+            let names = |served: bool| testbed::machine::case::DnsNames {
+                names: [("probe.polywan.test", probe), (fresh, probe)]
+                    .into_iter()
+                    .map(|(n, a)| (n.to_owned(), a))
+                    .chain(served.then(|| (server.to_owned(), plan::wg_endpoint(1, Family::V4))))
+                    .collect(),
+            };
+            m.op::<_, ()>("fixture.dns", &names(false))?;
+            use_internet_resolver(m, c, "probe.polywan.test", probe)?;
+            let peer: testbed::vpn::WgPeer = m.op("fixture.wg_peer", &())?;
+            let config = polywan_config_routing(&[Uplink::A, Uplink::B], spec.host, "overlay_kill_switch = true")
+                + "\n[[overlay]]\ninterface = \"wg0\"\nbootstrap_dns = true\n";
+            m.op::<_, ()>("installed.configure", &Configure { config, enable: true })?;
+            nm_wireguard_profile(m, "wg0", &peer, server)?;
+            let ifindex = || {
+                m.sh("cat /sys/class/net/wg0/ifindex 2>/dev/null || true")
+                    .map(|s| s.trim().to_owned())
+            };
+            let bound = Duration::from_secs(150);
+            let (_, cursor) = guest_events(m, "bootstrap_window_changed", 0)?;
+            let activated = Instant::now();
+            m.sh("nmcli connection up wg0")?;
+            window_event(m, "wg0", cursor, "open", bound)?;
+            let first = ifindex()?;
+            let expired = window_event(m, "wg0", cursor, "closed", bound)?;
+            ensure!(expired["reason"] == "expired", "closed at its bound: {expired}");
+            ensure!(!wg_endpoints_set(m, "wg0")?, "wg0 still without an endpoint");
+            // The finding and the window's next opening from one status.
+            let (warned, s) = m
+                .wait_for(
+                    "the wait reported as a warning",
+                    Duration::from_secs(10),
+                    Duration::from_millis(500),
+                    || {
+                        let s = guest_status(m)?;
+                        Ok(wait_finding(&s, "wg0")
+                            .filter(|f| f["severity"] == "warning")
+                            .map(|f| (f, s)))
+                    },
+                )
+                .with_context(|| format!("the finding: {:?}", guest_status(m).map(|s| wait_finding(&s, "wg0"))))?;
+            let windows = &s["kill_switch"]["bootstrap"];
+            let next = windows
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|w| w["overlay"] == "wg0")
+                .and_then(|w| w["next_allowed"].as_str())
+                .with_context(|| format!("wg0's next allowed window in the status: {windows}"))?
+                .to_owned();
+            let detail = warned["detail"].as_str().unwrap_or_default();
+            ensure!(
+                detail.starts_with(&format!("Restart wg0 at {next} or later")),
+                "the warning names the next allowed window ({next}): {warned}"
+            );
+            // The window closed: a fresh name reaches no resolver.
+            let looked = Instant::now();
+            ensure!(resolves(m, fresh)?.is_none(), "{fresh} resolved after the window");
+            eprintln!(
+                "{}: the lookup of {fresh} after the window took {:.1} s",
+                m.name(),
+                looked.elapsed().as_secs_f64()
+            );
+            ensure!(
+                resolver_queries(m, fresh)? == 0,
+                "{fresh}'s query reached the resolver after the window"
+            );
+            // Served now, the server's name is not looked up through the
+            // lines: NetworkManager's retry at 127 s fails under the kill
+            // switch.
+            let queries = resolver_queries(m, server)?;
+            m.op::<_, ()>("fixture.dns", &names(true))?;
+            m.sleep(Duration::from_secs(140).saturating_sub(activated.elapsed()));
+            ensure!(
+                resolver_queries(m, server)? == queries,
+                "the name looked up after the window: {}",
+                server_queries(m, server)
+            );
+            // The remedy: the profile taken down and up at the time named.
+            let now = m
+                .sh("date -u +%s.%N")?
+                .trim()
+                .parse::<f64>()
+                .context("the guest's clock")?;
+            let at = ::polywan::events::parse_rfc3339(&next)
+                .with_context(|| format!("next allowed {next:?}"))?
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs_f64();
+            m.sleep(Duration::from_secs_f64((at - now).max(0.0) + 2.0));
+            ensure!(
+                !wg_endpoints_set(m, "wg0")?,
+                "wg0's endpoint set before the restart: {}",
+                server_queries(m, server)
+            );
+            let (_, cursor) = guest_events(m, "bootstrap_window_changed", 0)?;
+            m.sh("nmcli connection down wg0 && nmcli connection up wg0")?;
+            let reopened = window_event(m, "wg0", cursor, "open", bound).with_context(|| {
+                format!(
+                    "wg0's interface index {first} before, {} after",
+                    ifindex().unwrap_or_default()
+                )
+            })?;
+            let closed = window_event(m, "wg0", cursor, "closed", bound)?;
+            ensure!(closed["reason"] == "complete", "closed by the endpoint: {closed}");
+            ensure!(wg_endpoints_set(m, "wg0")?, "wg0's endpoint set");
+            m.wait_for(
+                "the warning cleared",
+                Duration::from_secs(5),
+                Duration::from_millis(500),
+                || Ok(wait_finding(&guest_status(m)?, "wg0").is_none().then_some(())),
+            )?;
+            eprintln!(
+                "{}: expired {}; warned: {}; restarted: interface index {first} -> {}; {}; {}",
+                m.name(),
+                expired["time"],
+                warned["summary"],
+                ifindex()?,
+                reopened["message"],
+                closed["message"]
+            );
+            m.sh("nmcli connection down wg0")?;
             Ok(())
         },
     );
@@ -5158,7 +5492,8 @@ fn as65_ipv6_through_a_ppp_based_vpn() {
     // unvalidated: its router had no tunnel address and borrowed an
     // uplink's), the release build: a PPP-over-TCP VPN, the distribution's
     // pppd at both ends (the server on the internet node, `fixture.ppp_vpn`;
-    // the router's with `pty "socat …"`), its transport pinned to A by a
+    // the router's run by socat, which holds the TCP connection), its
+    // transport pinned to A by a
     // host route to the server as VPN clients add, IPCP's tunnel address and
     // a global IPv6 address on the router's side, the defaults pppd's own
     // (`defaultroute` at metric 50, `defaultroute6`), or, where pppd added
@@ -5195,10 +5530,20 @@ fn as65_ipv6_through_a_ppp_based_vpn() {
             ensure!(!gw.is_empty(), "A's IPv4 gateway");
             m.sh(&format!("ip route replace {server}/32 via {gw} dev wana"))?;
             m.op::<_, ()>("fixture.ppp_vpn", &())?;
+            // socat holds the TCP connection and runs pppd on its standard
+            // input and output (`notty`), pppd's options in a peers file
+            // (`call`): run the other way round (pppd's `pty "socat …"`),
+            // socat inherits pppd's SELinux domain, which may not connect to
+            // the port (alma10, Fedora 44: `name_connect` denied to
+            // `pppd_t` on `unreserved_port_t`, measured 2026-11-27).
+            m.sh(
+                "mkdir -p /etc/ppp/peers && printf '%s\\n' notty nodetach noauth local ifname pppvpn ipparam polywan-vpn \
+                 defaultroute defaultroute-metric 50 +ipv6 ipv6 ::2,::1 defaultroute6 noccp novj nodeflate nobsdcomp \
+                 lcp-echo-interval 1 lcp-echo-failure 5 > /etc/ppp/peers/polywan-testbed-vpn",
+            )?;
             m.sh(&format!(
-                "systemd-run --unit=polywan-testbed-vpn --collect --quiet pppd pty 'socat - TCP:{server}:{port}' \
-                 nodetach noauth local nocrtscts ifname pppvpn ipparam polywan-vpn defaultroute defaultroute-metric 50 \
-                 +ipv6 ipv6 ::2,::1 defaultroute6 noccp novj nodeflate nobsdcomp lcp-echo-interval 1 lcp-echo-failure 5",
+                "systemd-run --unit=polywan-testbed-vpn --collect --quiet socat TCP:{server}:{port} \
+                 'EXEC:pppd call polywan-testbed-vpn'",
                 port = plan::PPP_VPN_PORT
             ))?;
             let tunnel4 = plan::ppp_vpn_addr(Family::V4, 2);
@@ -5302,11 +5647,28 @@ fn as65_ipv6_through_a_ppp_based_vpn() {
             eprintln!("{}: with PolyWAN: {}", m.name(), connections_text(&with));
             through(&with, 8).context("with PolyWAN")?;
             if !spec.host {
+                // Where firewalld runs (alma10), the administrator also puts
+                // the tunnel in a zone: without it the LAN client's
+                // connections to the tunnel were rejected (2026-11-27; the
+                // tunnel, which NetworkManager does not manage, is in no
+                // zone of its own).
+                let firewalld = c.firewalls.get(&Firewall::Firewalld) == Some(&FirewallState::Active);
+                if firewalld {
+                    m.sh("firewall-cmd --zone=\"$(firewall-cmd --get-default-zone)\" --add-interface=pppvpn")?;
+                }
                 m.sh("nft add table inet pwtvpnnat && \
                      nft add chain inet pwtvpnnat post '{ type nat hook postrouting priority 100; }' && \
                      nft add rule inet pwtvpnnat post oifname pppvpn masquerade")?;
                 let lan: Vec<(Family, Vec<ConnResult>)> = m.op("vm.traffic", &Traffic { count: 4 })?;
                 m.sh("nft delete table inet pwtvpnnat")?;
+                if firewalld {
+                    eprintln!(
+                        "{}: firewalld's zones: {}",
+                        m.name(),
+                        m.sh("firewall-cmd --get-active-zones | tr '\\n' ' '")?.trim()
+                    );
+                    m.sh("firewall-cmd --zone=\"$(firewall-cmd --get-default-zone)\" --remove-interface=pppvpn")?;
+                }
                 let flat: Vec<ConnResult> = lan.into_iter().flat_map(|(_, r)| r).collect();
                 eprintln!(
                     "{}: the LAN client, masqueraded on the tunnel: {}",
@@ -5368,7 +5730,7 @@ fn as65_ipv6_through_a_ppp_based_vpn() {
                 connections_text(&after)
             );
             // pppd ended: nothing comes back.
-            m.sh("systemctl stop polywan-testbed-vpn")?;
+            m.sh("systemctl stop polywan-testbed-vpn; rm -f /etc/ppp/peers/polywan-testbed-vpn")?;
             m.sleep(Duration::from_secs(2));
             for &f in &families {
                 ensure!(
@@ -6936,9 +7298,11 @@ fn as89_registered_services_under_the_packaged_unit() {
     // destination that ordinary traffic reaches through A); a reload that
     // registers a service, changes a class and deregisters one asks for a
     // manager reload and is confirmed (its drop-ins follow); an unrelated
-    // manager reload after a rejected edit removes every drop-in (missing,
-    // and the generator's reason in the kernel log), the next one brings
-    // them back; after `systemctl daemon-reexec` the daemon subscribes
+    // manager reload after a rejected edit keeps the handshakes of the
+    // services the file names (`--fail-closed` kept, the generator's line
+    // in the kernel log), one with a file that is not TOML removes every
+    // drop-in (missing, and the generator's reason in the kernel log), the
+    // next one brings them back; after `systemctl daemon-reexec` the daemon subscribes
     // again and answers the next start's handshake; the alias (`unit_alias`)
     // pointed at another unit moves the group's attachment, and removed by
     // `systemctl disable` is an `unknown_service`; a terminal service
@@ -7130,21 +7494,62 @@ fn as89_registered_services_under_the_packaged_unit() {
                 "pwt-sh's drop-in kept after its deregistration"
             );
 
-            // An unrelated manager reload after a rejected edit: the
-            // generator writes nothing, every handshake missing, why in the
-            // kernel log; the configuration back, the next reload restores
+            // An unrelated manager reload after a rejected edit (a file
+            // that is TOML but not a valid configuration): the generator
+            // still writes the handshakes of the services it names, pwt-a's
+            // with `--fail-closed` (its policy is terminal), so the start
+            // block survives, and says so in the kernel log. A file that is
+            // not TOML: nothing written, every handshake missing, why in the
+            // kernel log. The configuration back, the next reload restores
             // them.
+            let generator_lines = |m: &Machine| -> Result<Vec<String>> {
+                Ok(m.sh("dmesg | grep polywan-generator || true")?
+                    .lines()
+                    .map(str::to_owned)
+                    .collect())
+            };
+            let new_generator_line = |m: &Machine, before: usize, what: &str| -> Result<String> {
+                let lines = generator_lines(m)?;
+                ensure!(lines.len() > before, "no new generator line in the kernel log {what}");
+                eprintln!("{}: the generator {what}: {}", m.name(), lines[lines.len() - 1]);
+                Ok(lines[before..].join("\n"))
+            };
             let good = base.clone() + &policies("block", "block", true, false);
+            let before = generator_lines(m)?.len();
             write_guest_config(m, &(good.clone() + "\n[[policy]]\nname = \"broken\"\n"))?;
+            m.sh("systemctl daemon-reload")?;
+            let line = new_generator_line(m, before, "after the rejected edit")?;
+            ensure!(
+                line.contains("Handshakes written for the services it names")
+                    && line.contains("pwt-a.service (start blocked without PolyWAN)"),
+                "the generator's line after the rejected edit: {line}"
+            );
+            ensure!(
+                m.sh("cat /run/systemd/generator/pwt-a.service.d/polywan-attach.conf")?
+                    .contains("--fail-closed"),
+                "pwt-a's drop-in after the rejected edit"
+            );
+            let s = guest_status(m)?;
+            ensure!(
+                service_entry(&s, "pwt-a.service")["handshake"] == "effective",
+                "pwt-a after the rejected edit: {}",
+                service_entry(&s, "pwt-a.service")
+            );
+            let before = generator_lines(m)?.len();
+            write_guest_config(m, &(good.clone() + "\n[[policy]\n"))?;
             m.sh("systemctl daemon-reload")?;
             let s = wait_service(m, "pwt-a.service", "handshake", "missing")?;
             ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::HandshakeMismatch);
-            let kmsg = m.sh("dmesg | grep polywan-generator || true")?;
-            ensure!(!kmsg.trim().is_empty(), "no generator line in the kernel log");
-            eprintln!(
-                "{}: the generator: {}",
-                m.name(),
-                kmsg.lines().last().unwrap_or_default()
+            let line = new_generator_line(m, before, "with a file that is not TOML")?;
+            ensure!(
+                line.contains("no handshake written"),
+                "the generator's line with a file that is not TOML: {line}"
+            );
+            ensure!(
+                m.sh("test -e /run/systemd/generator/pwt-a.service.d/polywan-attach.conf && echo kept || true")?
+                    .trim()
+                    .is_empty(),
+                "pwt-a's drop-in kept with a file that is not TOML"
             );
             write_guest_config(m, &good)?;
             m.sh("systemctl daemon-reload")?;
@@ -7875,6 +8280,12 @@ elif mode == "wait":
     while not os.path.exists(sys.argv[2] + ".go"):
         time.sleep(0.1)
     put(sys.argv[2], str(mark()))
+elif mode == "probe":
+    while True:
+        if os.path.exists(sys.argv[2] + ".go"):
+            os.remove(sys.argv[2] + ".go")
+            put(sys.argv[2], str(mark()))
+        time.sleep(0.1)
 "#;
 
 /// A single-instance program (a stand-in for a browser or a GApplication
@@ -8093,6 +8504,249 @@ fn as90_launches_in_a_desktop_session() {
             m.sh("touch /home/alice/pwt-wait.go")?;
             let attached = wait_file(m, "/home/alice/pwt-wait")?;
             ensure!(attached == want, "alice's attached process: {attached} (want {want})");
+            Ok(())
+        },
+    );
+}
+
+/// The mark of a new socket of the process running [`MARK_SCRIPT`]'s
+/// `probe` mode on `file`, asked now.
+fn probe_mark(m: &Machine, file: &str) -> Result<u64> {
+    m.sh(&format!("rm -f {file} && touch {file}.go"))?;
+    let t = wait_file(m, file)?;
+    t.parse().with_context(|| format!("{file}: {t}"))
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn as105_user_slice_takes_precedence_on_a_desktop() {
+    // AS-105 (vm, a desktop session: the cell the namespace case leaves,
+    // since on its host `user.slice` holds the suite's own session). On a
+    // desktop `user.slice` holds every user's session, the graphical one
+    // included. A terminal `unit` policy on it (A, `block`) beside an
+    // `application` policy (`org.polywan.Cov`, B) and a `launcher`
+    // policy (`web`, B, `block`); alice's scope under the application's
+    // id in her user manager (`app-org.polywan.Cov-1.scope`, alive from
+    // before PolyWAN's groups to the end) answers probes with a new
+    // socket's mark, and so does another of her processes (a user service,
+    // for `attach --pid`). In order: a start with the three policies and no
+    // pins; a reload that removes the slice's policy; a reload that adds it
+    // again; a restart that finds the pins; a reload that removes it again.
+    // With the slice's policy the slice is attached, never in conflict, the
+    // scope covered (`group_covered_by_unit`, no `group_conflict`, no
+    // `group_attachment_failed`), its new sockets carry the slice's value,
+    // and a launch and `attach --pid` are refused with `covered_by_unit`
+    // before the program runs. Without it the application is attached in
+    // place (its value: the case's own control of the marks), a launch and
+    // `attach --pid` carry the launcher's value, and after the last removal
+    // the attachment `--pid` made before the slice's policy is not made
+    // again. The slice's attachment failing once is the namespace case's
+    // (a fault the packaged unit cannot inject). Substitute, recorded:
+    // alice's commands run through `runuser` from root's SSH session, in
+    // her own manager's scopes as from her graphical session.
+    each_where(
+        "as105_user_slice_takes_precedence_on_a_desktop",
+        |c| c.desktop && c.users,
+        |m, c| {
+            let spec = install_polywan(m, c)?;
+            m.sh("usermod -aG polywan alice")?;
+            m.sh(&format!("cat > /usr/local/bin/pwt-mark.py <<'EOS'\n{MARK_SCRIPT}EOS\n"))?;
+            let uid = m.sh("id -u alice")?.trim().to_owned();
+            let (slice_key, app_key, web_key) = ("unit:user.slice", "application:org.polywan.Cov", "launcher:web");
+            let scope =
+                format!("/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/app-org.polywan.Cov-1.scope");
+            let policy = |name: &str, who: &str, uplink: &str, fallback: &str| {
+                format!(
+                    "\n[[policy]]\nname = \"{name}\"\nscope = \"local\"\n{who}\nuplink = \"{uplink}\"\nfallback = \"{fallback}\"\n"
+                )
+            };
+            let config = |with_slice: bool| {
+                let mut p = polywan_config(&[Uplink::A, Uplink::B], spec.host)
+                    + &policy("app", "application = \"org.polywan.Cov\"", "b", "balance")
+                    + &policy("web", "launcher = \"web\"", "b", "block");
+                if with_slice {
+                    p += &policy("everyone", "unit = \"user.slice\"", "a", "block");
+                }
+                p
+            };
+            // Alice's processes, before PolyWAN's groups.
+            as_user_ok(
+                m,
+                "alice",
+                "systemd-run --user --quiet --scope --unit=app-org.polywan.Cov-1.scope setsid -f \
+                 python3 /usr/local/bin/pwt-mark.py probe /home/alice/pwt-cov > /dev/null 2>&1 < /dev/null",
+            )?;
+            as_user_ok(
+                m,
+                "alice",
+                "systemd-run --user --quiet --unit=pwt-other python3 /usr/local/bin/pwt-mark.py probe /home/alice/pwt-other",
+            )?;
+            let other_pid = as_user_ok(m, "alice", "systemctl --user show -P MainPID pwt-other")?;
+            ensure!(
+                probe_mark(m, "/home/alice/pwt-cov")? == 0,
+                "alice's scope before the groups"
+            );
+            let covered = |s: &serde_json::Value, key: &str| -> Vec<(String, String)> {
+                group_entry(s, key)["covered"]["entries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| Some((c["cgroup"].as_str()?.to_owned(), c["by"].as_str()?.to_owned())))
+                    .collect()
+            };
+            let ran = "/home/alice/pwt-ran";
+            let slice_wins = |when: &str| -> Result<()> {
+                let s = wait_status(
+                    m,
+                    &format!("{when}: the slice attached, the scope covered"),
+                    Duration::from_secs(45),
+                    |s| {
+                        attached_to(s, slice_key).iter().any(|c| c == "/user.slice")
+                            && covered(s, app_key).contains(&(scope.clone(), slice_key.to_owned()))
+                            && attached_to(s, app_key).is_empty()
+                            && has_code(s, ::polywan::doc::Code::GroupCoveredByUnit.as_str())
+                    },
+                )?;
+                ::polywan::doc::testing::expect_code(&s, ::polywan::doc::Code::GroupCoveredByUnit);
+                for code in [
+                    ::polywan::doc::Code::GroupConflict,
+                    ::polywan::doc::Code::GroupAttachmentFailed,
+                ] {
+                    ensure!(
+                        !has_code(&s, code.as_str()),
+                        "{when}: {} shown: {}",
+                        code.as_str(),
+                        s["findings"]["entries"]
+                    );
+                }
+                let want = group_mark(&s, slice_key)?;
+                let got = probe_mark(m, "/home/alice/pwt-cov")?;
+                ensure!(
+                    got == want,
+                    "{when}: the scope's new socket {got:#x} (want the slice's {want:#x})"
+                );
+                // A launch and an attachment inside the slice: refused
+                // before the program runs.
+                m.sh(&format!("rm -f {ran}"))?;
+                let out = as_user(m, "alice", &format!("polywan launch web -- touch {ran}"))?;
+                let err = String::from_utf8_lossy(&out.stderr).into_owned();
+                ensure!(
+                    out.status.code() == Some(1)
+                        && err.contains("covered_by_unit")
+                        && m.sh(&format!("test -e {ran} && echo ran || true"))?.trim().is_empty(),
+                    "{when}: launch: {} {err}",
+                    out.status
+                );
+                let out = as_user(m, "alice", &format!("polywan attach web --pid {other_pid}"))?;
+                let err = String::from_utf8_lossy(&out.stderr).into_owned();
+                ensure!(
+                    out.status.code() == Some(1) && err.contains("covered_by_unit") && err.contains("user.slice"),
+                    "{when}: attach --pid: {} {err}",
+                    out.status
+                );
+                eprintln!(
+                    "{}: {when}: the slice's value {want:#x} on alice's scope; launch and attach refused",
+                    m.name()
+                );
+                Ok(())
+            };
+            let app_in_place = |when: &str| -> Result<serde_json::Value> {
+                let s = wait_status(
+                    m,
+                    &format!("{when}: the application attached in place"),
+                    Duration::from_secs(45),
+                    |s| {
+                        group_entry(s, app_key)["attached"]["entries"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|a| a["cgroup"] == scope.as_str() && a["in_place"] == true)
+                            && covered(s, app_key).is_empty()
+                            && attached_to(s, slice_key).is_empty()
+                            && !has_code(s, ::polywan::doc::Code::GroupCoveredByUnit.as_str())
+                    },
+                )?;
+                let want = group_mark(&s, app_key)?;
+                let got = probe_mark(m, "/home/alice/pwt-cov")?;
+                ensure!(
+                    got == want,
+                    "{when}: the scope's new socket {got:#x} (want the application's {want:#x})"
+                );
+                Ok(s)
+            };
+
+            // A start with the three policies and no pins.
+            m.op::<_, ()>(
+                "installed.configure",
+                &Configure {
+                    config: config(true),
+                    enable: true,
+                },
+            )?;
+            slice_wins("a start without pins")?;
+
+            // The slice's policy removed: the application in place; a
+            // launch and `attach --pid` carry the launcher's value.
+            write_guest_config(m, &config(false))?;
+            ensure!(
+                guest_reload(m)?["result"] == "applied",
+                "the reload without the slice's policy"
+            );
+            let s = app_in_place("the slice's policy removed")?;
+            let web = group_mark(&s, web_key)?;
+            let launched = as_user_ok(
+                m,
+                "alice",
+                "polywan launch web -- python3 /usr/local/bin/pwt-mark.py first",
+            )?;
+            ensure!(
+                launched == web.to_string(),
+                "a launch: {launched} (want the launcher's {web})"
+            );
+            as_user_ok(m, "alice", &format!("polywan attach web --pid {other_pid}"))?;
+            wait_attached_to(m, web_key, "/pwt-other.service")?;
+            let got = probe_mark(m, "/home/alice/pwt-other")?;
+            ensure!(got == web, "attached by --pid: {got:#x} (want the launcher's {web:#x})");
+
+            // A reload that adds the slice's policy: the attachments inside
+            // the slice removed, the launcher's too.
+            write_guest_config(m, &config(true))?;
+            ensure!(
+                guest_reload(m)?["result"] == "applied",
+                "the reload with the slice's policy"
+            );
+            slice_wins("a reload that adds the slice's policy")?;
+            let s = guest_status(m)?;
+            ensure!(
+                attached_to(&s, web_key).is_empty()
+                    && covered(&s, web_key)
+                        .iter()
+                        .any(|(c, by)| c.ends_with("/pwt-other.service") && by == slice_key),
+                "the launcher's attachment covered: {}",
+                s["groups"]
+            );
+
+            // A restart that finds the pins.
+            m.sh(&format!("systemctl restart {}", testbed::installed::UNIT))?;
+            slice_wins("a restart with pins")?;
+
+            // Removed again: the application in place, the attachment
+            // `--pid` made not made again.
+            write_guest_config(m, &config(false))?;
+            ensure!(
+                guest_reload(m)?["result"] == "applied",
+                "the second reload without the slice's policy"
+            );
+            let s = app_in_place("the slice's policy removed again")?;
+            ensure!(
+                attached_to(&s, web_key).is_empty(),
+                "the launcher's attachment made again: {}",
+                s["groups"]
+            );
+            let got = probe_mark(m, "/home/alice/pwt-other")?;
+            ensure!(got == 0, "the formerly attached process after the removal: {got:#x}");
+            as_user(m, "alice", "systemctl --user stop pwt-other")?;
+            end_processes(m, "alice", "pwt-mark.py probe")?;
             Ok(())
         },
     );
