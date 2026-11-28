@@ -189,3 +189,200 @@ fn the_kill_switch_off_closes_and_an_unreadable_record_blocks() {
     open(&mut stopped, &c, 0);
     assert_eq!(stopped.stop().len(), 1);
 }
+
+#[test]
+fn an_expiry_lasts_until_the_overlay_can_start_or_a_window_opens() {
+    // FR-ROUTE-7's warning under the kill switch: the window closed at its
+    // bound while the overlay still waited, with the next opening's time.
+    let c = cfg(true, true);
+    let mut w = Windows::new(&c, "boot", Ok(Some(WindowRecord::default())), true, 0);
+    open(&mut w, &c, MIN);
+    assert!(w.expired().is_empty(), "open, not expired");
+    w.evaluate(&c, &seen(Need::Bootstrap), &ready(), MIN + LENGTH_MS, || 2);
+    let next = *w.expired().get("wg0").expect("expired while waiting");
+    let in_eight = SystemTime::now() + Duration::from_millis(ALLOWANCE_MS - LENGTH_MS);
+    let off = next.duration_since(in_eight).unwrap_or_else(|e| e.duration());
+    assert!(
+        off < Duration::from_secs(1),
+        "the next opening, 8 minutes after the expiry"
+    );
+    // Fixed at the expiry: a later pass keeps the same time (the clocks in
+    // step: the test's boottime does not move with the wall clock).
+    w.evaluate(&c, &seen(Need::Unknown), &ready(), MIN + LENGTH_MS, || 3);
+    assert_eq!(w.expired().get("wg0"), Some(&next));
+    // A window opening again ends it.
+    w.evaluate(&c, &seen(Need::Absent), &ready(), 11 * MIN, || 4);
+    open(&mut w, &c, 11 * MIN + 1);
+    assert!(w.expired().is_empty());
+    // An overlay that can start ends it, as does the kill switch turned off.
+    w.evaluate(&c, &seen(Need::Bootstrap), &ready(), 11 * MIN + 1 + LENGTH_MS, || 5);
+    assert!(!w.expired().is_empty());
+    w.evaluate(&c, &seen(Need::Ready), &ready(), 15 * MIN, || 6);
+    assert!(w.expired().is_empty());
+    let mut v = Windows::new(&c, "boot", Ok(Some(WindowRecord::default())), true, 0);
+    open(&mut v, &c, MIN);
+    v.evaluate(&c, &seen(Need::Bootstrap), &ready(), MIN + LENGTH_MS, || 2);
+    v.reload(&c, &cfg(true, false));
+    assert!(v.expired().is_empty());
+    // A window that completed is no expiry.
+    let mut u = Windows::new(&c, "boot", Ok(Some(WindowRecord::default())), true, 0);
+    open(&mut u, &c, MIN);
+    u.evaluate(&c, &seen(Need::Ready), &ready(), MIN + 1000, || 2);
+    u.evaluate(&c, &seen(Need::Bootstrap), &ready(), MIN + LENGTH_MS, || 3);
+    assert!(u.expired().is_empty());
+}
+
+#[test]
+fn a_restart_carries_no_expiry() {
+    // The record holds only the opening time, not how the window ended.
+    let c = cfg(true, true);
+    let record = WindowRecord {
+        boot_id: "boot".into(),
+        opened: [("wg0".to_owned(), MIN)].into(),
+    };
+    let mut w = Windows::new(&c, "boot", Ok(Some(record)), true, 5 * MIN);
+    w.evaluate(&c, &seen(Need::Bootstrap), &ready(), 5 * MIN, || 1);
+    assert!(w.expired().is_empty());
+}
+
+#[test]
+fn the_time_named_follows_a_wall_clock_step() {
+    let c = cfg(true, true);
+    let mut w = Windows::new(&c, "boot", Ok(Some(WindowRecord::default())), true, 0);
+    open(&mut w, &c, MIN);
+    w.evaluate(&c, &seen(Need::Bootstrap), &ready(), MIN + LENGTH_MS, || 2);
+    let named = w.expired()["wg0"];
+    // Within a second: kept, so that the warning's text stays the same.
+    w.expired.get_mut("wg0").unwrap().wall = named - Duration::from_millis(500);
+    // (The test's boottime stays put: the wall clock is what moves.)
+    w.evaluate(&c, &seen(Need::Bootstrap), &ready(), MIN + LENGTH_MS, || 3);
+    assert_eq!(w.expired()["wg0"], named - Duration::from_millis(500));
+    // The clock stepped by ten minutes since the expiry: the boottime
+    // deadline decides, the time named follows it.
+    w.expired.get_mut("wg0").unwrap().wall = named - Duration::from_secs(600);
+    w.evaluate(&c, &seen(Need::Bootstrap), &ready(), MIN + LENGTH_MS, || 4);
+    let now = w.expired()["wg0"];
+    let off = now.duration_since(named).unwrap_or_else(|e| e.duration());
+    assert!(off < Duration::from_secs(1), "{off:?}");
+    let status = &w.status(&c, MIN + LENGTH_MS)[0];
+    assert_eq!(status.next_allowed.as_deref(), Some(rfc3339(now).as_str()));
+}
+
+#[test]
+fn another_open_window_suspends_the_expiry() {
+    // The exception is host-wide: while wg1's window is open, wg0's lookups
+    // pass too, so wg0's expiry is not reported.
+    let c = crate::config::resolved(
+        "[routing]\noverlay_kill_switch = true\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n\
+         [[overlay]]\ninterface = \"wg0\"\nbootstrap_dns = true\n[[overlay]]\ninterface = \"wg1\"\nbootstrap_dns = true\n",
+    );
+    let both = |a: Need, b: Need| -> BTreeMap<String, Observed> {
+        [("wg0", a, 9), ("wg1", b, 10)]
+            .into_iter()
+            .map(|(i, need, x)| {
+                (
+                    i.to_owned(),
+                    Observed {
+                        ifindex: (need != Need::Absent).then_some(x),
+                        need,
+                    },
+                )
+            })
+            .collect()
+    };
+    let mut w = Windows::new(&c, "boot", Ok(Some(WindowRecord::default())), true, 0);
+    let (_, write) = w.evaluate(&c, &both(Need::Bootstrap, Need::Absent), &ready(), MIN, || 1);
+    let write = write.expect("wg0's opening");
+    w.written(
+        write.seq,
+        Ok(()),
+        &c,
+        &both(Need::Bootstrap, Need::Absent),
+        &ready(),
+        MIN + 5,
+    );
+    // wg1 appears and opens its window shortly before wg0's expires.
+    let (_, write) = w.evaluate(
+        &c,
+        &both(Need::Bootstrap, Need::Bootstrap),
+        &ready(),
+        MIN + LENGTH_MS - 1000,
+        || 2,
+    );
+    let write = write.expect("wg1's opening");
+    let at = MIN + LENGTH_MS - 1000;
+    w.written(
+        write.seq,
+        Ok(()),
+        &c,
+        &both(Need::Bootstrap, Need::Bootstrap),
+        &ready(),
+        at + 5,
+    );
+    w.evaluate(
+        &c,
+        &both(Need::Bootstrap, Need::Bootstrap),
+        &ready(),
+        MIN + LENGTH_MS,
+        || 3,
+    );
+    assert!(w.expired().is_empty(), "wg1's window open");
+    assert!(w.status(&c, MIN + LENGTH_MS)[0].next_allowed.is_some());
+    // wg1's window ends (it starts): wg0's expiry is reported.
+    w.evaluate(
+        &c,
+        &both(Need::Bootstrap, Need::Ready),
+        &ready(),
+        MIN + LENGTH_MS + 2000,
+        || 4,
+    );
+    assert_eq!(w.expired().keys().collect::<Vec<_>>(), ["wg0"]);
+}
+
+#[test]
+fn a_write_that_opens_nothing_moves_the_expirys_deadline() {
+    // The record is written (the allowance consumed) but the line was lost
+    // meanwhile: no window, and the expiry names the new deadline.
+    let c = cfg(true, true);
+    let mut w = Windows::new(&c, "boot", Ok(Some(WindowRecord::default())), true, 0);
+    open(&mut w, &c, MIN);
+    w.evaluate(&c, &seen(Need::Bootstrap), &ready(), MIN + LENGTH_MS, || 2);
+    let before = w.expired()["wg0"];
+    w.evaluate(&c, &seen(Need::Absent), &ready(), 11 * MIN, || 3);
+    let (_, write) = w.evaluate(&c, &seen(Need::Bootstrap), &ready(), 11 * MIN, || 4);
+    let write = write.expect("an opening to write");
+    let events = w.written(
+        write.seq,
+        Ok(()),
+        &c,
+        &seen(Need::Bootstrap),
+        &BTreeSet::new(),
+        11 * MIN,
+    );
+    assert!(events.is_empty(), "no window without a ready line");
+    // Ten minutes from the new write (written at the test's `now_ms`).
+    let after = w.expired()["wg0"];
+    assert_ne!(after, before);
+    let want = SystemTime::now() + Duration::from_millis(ALLOWANCE_MS);
+    let off = want.duration_since(after).unwrap_or_else(|e| e.duration());
+    assert!(off < Duration::from_secs(1), "{off:?} from the new deadline");
+    assert_eq!(
+        w.status(&c, 11 * MIN)[0].next_allowed.as_deref(),
+        Some(rfc3339(after).as_str())
+    );
+}
+
+#[test]
+fn the_status_names_no_next_window_once_the_allowance_is_over() {
+    let c = cfg(true, true);
+    let mut w = Windows::new(&c, "boot", Ok(Some(WindowRecord::default())), true, 0);
+    open(&mut w, &c, MIN);
+    w.evaluate(&c, &seen(Need::Bootstrap), &ready(), MIN + LENGTH_MS, || 2);
+    let next = MIN + ALLOWANCE_MS;
+    assert!(w.status(&c, next - 1)[0].next_allowed.is_some());
+    assert_eq!(w.status(&c, next)[0].next_allowed, None, "a window may open at once");
+    assert!(
+        !w.expired().is_empty(),
+        "the warning still names when it became possible"
+    );
+}

@@ -661,13 +661,17 @@ impl Tracker {
     }
 
     /// Updates what lasts across passes from the last derivation and the
-    /// transports whose elements the applied table holds (`authorised`);
-    /// returns the events of what changed, and whether the findings did.
+    /// transports whose elements the applied table holds (`authorised`)
+    /// and the overlays whose DNS bootstrap window expired while they
+    /// waited, with when the next may open (`expired`, FR-KS-10: under the
+    /// kill switch their wait is a warning naming that time); returns the
+    /// events of what changed, and whether the findings did.
     pub fn observe(
         &mut self,
         cfg: &Resolved,
         now: Instant,
         authorised: &BTreeSet<(u32, u32)>,
+        expired: &BTreeMap<String, SystemTime>,
     ) -> (Vec<NewEvent>, bool) {
         let kill_switch = cfg.routing.overlay_kill_switch;
         let configured: BTreeSet<&str> = cfg.overlays.iter().map(|o| o.interface.as_str()).collect();
@@ -748,7 +752,8 @@ impl Tracker {
                 self.derived.remove(i);
             }
             // FR-ROUTE-7: the wait for an endpoint, reported after 30 s; a
-            // warning while new connections may leave outside the VPN.
+            // warning while new connections may leave outside the VPN, or
+            // while the kill switch blocks the name's lookup for good.
             if o.waiting {
                 let (s, at) = *self.endpoint_since.entry(i.clone()).or_insert((now, wall));
                 if now.duration_since(s) >= ENDPOINT_GRACE {
@@ -756,20 +761,18 @@ impl Tracker {
                         .offers
                         .iter()
                         .any(|(f, offer)| cfg.manages(*f) && offer.coverage != Coverage::None);
-                    let report = if kill_switch {
-                        WaitReport::KillSwitch
-                    } else if covers {
-                        WaitReport::Outside
-                    } else {
-                        WaitReport::Specific
+                    let report = match (kill_switch, expired.get(i)) {
+                        (true, Some(next)) => WaitReport::Expired(*next),
+                        (true, None) => WaitReport::KillSwitch,
+                        (false, _) if covers => WaitReport::Outside,
+                        (false, _) => WaitReport::Specific,
                     };
                     let (summary, detail) = waiting_texts(i, report);
                     findings.extend(logged(Finding::new(
                         Code::OverlayWaitingForEndpoint,
-                        if report == WaitReport::Outside {
-                            Severity::Warning
-                        } else {
-                            Severity::Info
+                        match report {
+                            WaitReport::Outside | WaitReport::Expired(_) => Severity::Warning,
+                            WaitReport::KillSwitch | WaitReport::Specific => Severity::Info,
                         },
                         crate::doc::Object::new(ObjectKind::Overlay, i),
                         summary,
@@ -1092,6 +1095,10 @@ pub enum WaitReport {
     Outside,
     /// Information with the kill switch on.
     KillSwitch,
+    /// A warning with the kill switch on, once the overlay's DNS bootstrap
+    /// window has expired: the name's lookup stays blocked until another
+    /// window opens, no earlier than the time it holds.
+    Expired(SystemTime),
     /// Information with the kill switch off, the overlay covering nothing
     /// at the default stage.
     Specific,
@@ -1114,6 +1121,13 @@ pub fn waiting_texts(overlay: &str, report: WaitReport) -> (String, String) {
             format!("{o} has no server address yet and carries no traffic until it has one"),
             format!(
                 "If {o}'s server is given by name, give it as an IP address in Endpoint, or set bootstrap_dns = true in {o}'s [[overlay]] block if it is not set yet; {fine} {why}: connections to the networks routed specifically through {o} fail until it has one, and with the kill switch on, new connections that would use {o} as their default route are blocked or use your other VPNs meanwhile."
+            ),
+        ),
+        WaitReport::Expired(next) => (
+            format!("{o} still has no server address after its DNS bootstrap ended"),
+            format!(
+                "Restart {o} at {} or later, when the DNS bootstrap may open again: take it down and up again, so that its interface appears again and its server's name is looked up again (for a NetworkManager profile: nmcli connection down, then nmcli connection up, followed by the profile's name; nmcli connection up alone keeps the interface), or give the server as an IP address in Endpoint; {fine} {why}: the 2-minute DNS bootstrap ended before it had one, and with the kill switch on, the router's DNS queries that would leave through the lines are blocked until the bootstrap opens again, which happens only when {o} appears again, a line becomes ready or PolyWAN starts, at most once every 10 minutes; meanwhile new connections that would use {o} as their default route are blocked or use your other VPNs.",
+                crate::events::rfc3339(next)
             ),
         ),
         WaitReport::Specific => (

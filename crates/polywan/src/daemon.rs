@@ -10433,6 +10433,9 @@ impl Daemon {
         // repair below, it gives both the table's transports and the
         // planner's overlays.
         self.overlays.derive(&self.cfg, &self.system);
+        // The windows before the overlays' findings, which follow an
+        // expiry in the same pass (FR-ROUTE-7).
+        self.bootstrap_pass();
         self.observe_overlays();
         self.refresh_connect();
         // The observed escapes' selectors stay in the table (FR-REC-2).
@@ -10447,7 +10450,6 @@ impl Daemon {
         } else {
             BTreeMap::new()
         };
-        self.bootstrap_pass();
         let inputs = TableInputs {
             identified: self.table_names(),
             transports,
@@ -10968,7 +10970,12 @@ impl Daemon {
             Some((t, _)) if !self.nft_missing => t.transport_elements(),
             _ => BTreeSet::new(),
         };
-        let (events, changed) = self.overlays.observe(&self.cfg, std::time::Instant::now(), &authorised);
+        let (events, changed) = self.overlays.observe(
+            &self.cfg,
+            std::time::Instant::now(),
+            &authorised,
+            &self.windows.expired(),
+        );
         // Logged when emitted (E9).
         for e in events {
             self.pending_events.push(e);

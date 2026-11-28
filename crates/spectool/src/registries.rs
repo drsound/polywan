@@ -89,7 +89,7 @@ const SEVERITY_CELLS: &[(&str, &str, Words, Words, Words)] = &[
     ),
     (
         "overlay_waiting_for_endpoint",
-        "warning while the kill switch is off and the overlay's routes cover destinations of a managed family at the default stage; info otherwise",
+        "warning while the kill switch is off and the overlay's routes cover destinations of a managed family at the default stage, or while it is on once the overlay's DNS bootstrap window has expired with the overlay still waiting; info otherwise",
         &["warning", "info"],
         &[],
         &[],

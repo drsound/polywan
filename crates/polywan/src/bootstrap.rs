@@ -103,6 +103,21 @@ pub struct Windows {
     /// the triggers.
     present: BTreeMap<String, u32>,
     ready: BTreeSet<UplinkId>,
+    /// Overlays whose last window closed at its bound and that have not
+    /// been able to start since, with when the next window may open: the
+    /// kill switch blocks their name's lookup until another window opens
+    /// (FR-ROUTE-7's warning).
+    expired: BTreeMap<String, Expiry>,
+}
+
+/// When an expired overlay's next window may open: on `CLOCK_BOOTTIME`,
+/// which decides, and on the wall clock as the warning and the status
+/// name it (kept unless the clock moves by more than a second, so that
+/// the text does not change at every pass).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Expiry {
+    next_ms: u64,
+    wall: SystemTime,
 }
 
 /// An opted-in overlay's window as the status shows it (FR-API-6).
@@ -242,6 +257,7 @@ impl Windows {
             }
         }
         self.due.retain(|i| after.contains(i));
+        self.expired.retain(|i, _| after.contains(i));
         self.due
             .extend(after.iter().filter(|i| !before.contains(i.as_str())).cloned());
         events
@@ -272,7 +288,24 @@ impl Windows {
                 None
             };
             if let Some(r) = reason {
+                if r == BootstrapWindowReason::Expired {
+                    let next_ms = self.next_allowed(&i, now_ms).unwrap_or(now_ms);
+                    let wall = wall(next_ms, now_ms);
+                    self.expired.insert(i.clone(), Expiry { next_ms, wall });
+                }
                 self.close(&i, r, &mut events);
+            }
+        }
+        // An expiry lasts until the overlay can start or is no longer
+        // opted in (or a window opens again, at its write).
+        self.expired
+            .retain(|i, _| opted.contains_key(i.as_str()) && observed.get(i).is_some_and(|o| o.need != Need::Ready));
+        // The wall clock stepped: the time named follows.
+        for e in self.expired.values_mut() {
+            let now = wall(e.next_ms, now_ms);
+            let moved = now.duration_since(e.wall).unwrap_or_else(|d| d.duration());
+            if moved > Duration::from_secs(1) {
+                e.wall = now;
             }
         }
         // Triggers: an interface that appears, an uplink that becomes ready.
@@ -367,6 +400,12 @@ impl Windows {
             return Vec::new();
         }
         self.record = w.record;
+        // The allowance is consumed even if the window does not open: an
+        // expiry names the new deadline.
+        if let Some(e) = self.expired.get_mut(&w.interface) {
+            e.next_ms = w.opened_ms.saturating_add(ALLOWANCE_MS);
+            e.wall = wall(e.next_ms, now_ms);
+        }
         let id = opted(cfg).find(|o| o.interface == w.interface).map(|o| o.id);
         let still = observed
             .get(&w.interface)
@@ -384,6 +423,7 @@ impl Windows {
         }
         let end = rfc3339(wall(deadline_ms, now_ms));
         tracing::info!(overlay = w.interface, until = end, "DNS bootstrap window open");
+        self.expired.remove(&w.interface);
         self.open.insert(w.interface.clone(), Open { id, deadline_ms });
         vec![event(&w.interface, WindowState::Open, Some(end), None)]
     }
@@ -407,6 +447,17 @@ impl Windows {
                 deadline_ms: o.deadline_ms,
             })
             .collect()
+    }
+
+    /// The overlays whose last window expired while they could not start,
+    /// none open since, with when the next window may open (FR-ROUTE-7's
+    /// warning under the kill switch); none while another overlay's window
+    /// keeps the host-wide exception open, which lets their lookups out too.
+    pub fn expired(&self) -> BTreeMap<String, SystemTime> {
+        if !self.open.is_empty() {
+            return BTreeMap::new();
+        }
+        self.expired.iter().map(|(i, e)| (i.clone(), e.wall)).collect()
     }
 
     /// The overlays whose device is read once a second.
@@ -433,9 +484,14 @@ impl Windows {
                     overlay: o.interface.clone(),
                     state: "closed",
                     until: None,
-                    next_allowed: self
-                        .next_allowed(&o.interface, now_ms)
-                        .map(|at| rfc3339(wall(at, now_ms))),
+                    // After an expiry, the time its warning names.
+                    next_allowed: (self.expired.get(&o.interface))
+                        .filter(|e| now_ms < e.next_ms)
+                        .map(|e| rfc3339(e.wall))
+                        .or_else(|| {
+                            self.next_allowed(&o.interface, now_ms)
+                                .map(|at| rfc3339(wall(at, now_ms)))
+                        }),
                 },
             })
             .collect()

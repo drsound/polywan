@@ -136,7 +136,7 @@ fn only_the_finding_waits_for_the_grace() {
     t.completed(&job(j[0].seq), Ok(device(0, None)), now);
     t.derive(&c, &s);
     assert!(t.inputs()[0].derived.is_none(), "the refusal withdraws at once");
-    let (events, changed) = t.observe(&c, now, &BTreeSet::new());
+    let (events, changed) = t.observe(&c, now, &BTreeSet::new(), &BTreeMap::new());
     assert!(!changed && t.findings.is_empty());
     assert_eq!(
         (
@@ -147,7 +147,7 @@ fn only_the_finding_waits_for_the_grace() {
     );
     assert_eq!(events.len(), 1);
     assert_eq!(t.next_wake(), Some(now + GRACE));
-    let (events, changed) = t.observe(&c, now + GRACE, &BTreeSet::new());
+    let (events, changed) = t.observe(&c, now + GRACE, &BTreeSet::new(), &BTreeMap::new());
     assert!(changed);
     assert_eq!(t.findings[0].code(), Code::OverlayNotDerived);
     let p = t.published("wg0").unwrap();
@@ -163,7 +163,7 @@ fn only_the_finding_waits_for_the_grace() {
         "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n",
     );
     t.derive(&without, &s);
-    let (events, changed) = t.observe(&without, now + GRACE, &BTreeSet::new());
+    let (events, changed) = t.observe(&without, now + GRACE, &BTreeSet::new(), &BTreeMap::new());
     assert!(changed && t.findings.is_empty());
     assert_eq!(events.len(), 1, "{events:?}");
     assert!(matches!(events[0].body, EventBody::OverlayChanged { new: None, .. }));
@@ -171,7 +171,11 @@ fn only_the_finding_waits_for_the_grace() {
         (events[0].findings[0].code, events[0].findings[0].new),
         (Code::OverlayNotDerived, None)
     );
-    assert!(t.observe(&without, now + GRACE, &BTreeSet::new()).0.is_empty());
+    assert!(
+        t.observe(&without, now + GRACE, &BTreeSet::new(), &BTreeMap::new())
+            .0
+            .is_empty()
+    );
 }
 
 #[test]
@@ -192,20 +196,20 @@ fn the_default_route_is_present_withdrawn_or_never_present() {
     );
     let now = Instant::now();
     t.derive(&c, &system(false));
-    t.observe(&c, now, &BTreeSet::new());
+    t.observe(&c, now, &BTreeSet::new(), &BTreeMap::new());
     assert_eq!(
         t.published("wg0").unwrap().families["ipv4"].default_route,
         "never_present"
     );
     t.derive(&c, &system(true));
-    t.observe(&c, now, &BTreeSet::new());
+    t.observe(&c, now, &BTreeSet::new(), &BTreeMap::new());
     let f = &t.published("wg0").unwrap().families["ipv4"];
     assert_eq!((f.coverage, f.default_route), ("whole_family", "present"));
     t.derive(&c, &system(false));
-    let (events, _) = t.observe(&c, now, &BTreeSet::new());
+    let (events, _) = t.observe(&c, now, &BTreeSet::new(), &BTreeMap::new());
     assert_eq!(t.published("wg0").unwrap().families["ipv4"].default_route, "withdrawn");
     assert_eq!(events.len(), 1);
-    let (events, _) = t.observe(&c, now, &BTreeSet::new());
+    let (events, _) = t.observe(&c, now, &BTreeSet::new(), &BTreeMap::new());
     assert!(events.is_empty(), "nothing changed");
 }
 
@@ -229,13 +233,13 @@ fn under_the_kill_switch_an_overlay_waits_for_its_transport_then_its_tunnel() {
     };
     t.completed(&job(1), Ok(device(0xca6c, Some(vec![peer(None, 0)]))), now);
     t.derive(&c, &s);
-    t.observe(&c, now, &BTreeSet::new());
+    t.observe(&c, now, &BTreeSet::new(), &BTreeMap::new());
     assert_eq!(
         t.waiting(&c, "wg0"),
         Some("waiting_for_derivation"),
         "its element not applied yet"
     );
-    t.observe(&c, now, &t.transports());
+    t.observe(&c, now, &t.transports(), &BTreeMap::new());
     assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_tunnel"));
     // Polled every 5 s while it waits.
     assert_eq!(t.next_wake(), Some(now + TUNNEL_POLL));
@@ -243,7 +247,7 @@ fn under_the_kill_switch_an_overlay_waits_for_its_transport_then_its_tunnel() {
     assert_eq!(j.len(), 1);
     t.completed(&job(2), Ok(device(0xca6c, Some(vec![peer(None, 0)]))), now);
     assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_tunnel"));
-    t.observe(&c, now, &t.transports());
+    t.observe(&c, now, &t.transports(), &BTreeMap::new());
     let j = t.jobs(now + TUNNEL_POLL * 2, || 3);
     let later = SystemTime::now() + Duration::from_secs(1);
     t.completed(
@@ -359,7 +363,7 @@ fn traffic_is_a_growth_on_one_peer_and_authorisation_follows_the_element() {
     let now = Instant::now();
     t.derive(&c, &s);
     let applied = t.transports();
-    t.observe(&c, now, &applied);
+    t.observe(&c, now, &applied, &BTreeMap::new());
     assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_tunnel"));
     let peer = |key: u8, rx: u64| Peer {
         key: wireguard::PeerKey::for_tests(key),
@@ -384,9 +388,9 @@ fn traffic_is_a_growth_on_one_peer_and_authorisation_follows_the_element() {
     assert_eq!(t.waiting(&c, "wg0"), None, "peer 2 received traffic");
     // The element lost (a missing table): the evidence starts again
     // (PK9-R7).
-    t.observe(&c, now, &BTreeSet::new());
+    t.observe(&c, now, &BTreeSet::new(), &BTreeMap::new());
     assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_derivation"));
-    t.observe(&c, now, &applied);
+    t.observe(&c, now, &applied, &BTreeMap::new());
     assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_tunnel"));
 }
 
@@ -426,7 +430,7 @@ fn a_tunnel_poll_waits_for_a_failures_retry() {
     let now = Instant::now();
     t.derive(&c, &s);
     let applied = t.transports();
-    t.observe(&c, now, &applied);
+    t.observe(&c, now, &applied, &BTreeMap::new());
     // Failures until the backoff exceeds the poll's 5 s.
     let mut at = now;
     for n in 1..=4 {
@@ -434,7 +438,7 @@ fn a_tunnel_poll_waits_for_a_failures_retry() {
         t.completed(&j[0], Err(ReadError::TimedOut), at + TUNNEL_POLL);
         at += TUNNEL_POLL;
     }
-    t.observe(&c, at, &applied);
+    t.observe(&c, at, &applied, &BTreeMap::new());
     let wake = t.next_wake().unwrap();
     assert!(wake > at + TUNNEL_POLL, "the retry's time, not the poll's");
     assert!(t.jobs(at + TUNNEL_POLL, || 9).is_empty());
@@ -499,7 +503,7 @@ fn fr_ks_13_initiations_without_a_handshake_for_30_s() {
     let start = Instant::now();
     t.derive(&c, &s);
     let applied = t.transports();
-    t.observe(&c, start, &applied);
+    t.observe(&c, start, &applied, &BTreeMap::new());
     let peer = |tx: u64, handshake: Option<SystemTime>| Peer {
         key: test_key(),
         endpoint: None,
@@ -602,7 +606,7 @@ fn fr_ks_13_a_tunnel_up_before_the_authorisation_that_receives_is_not_failing() 
     let start = Instant::now();
     t.derive(&c, &s);
     let applied = t.transports();
-    t.observe(&c, start, &applied);
+    t.observe(&c, start, &applied, &BTreeMap::new());
     let peer = |rx: u64, tx: u64| Peer {
         key: test_key(),
         endpoint: None,
@@ -668,7 +672,7 @@ fn read_with(c: &Resolved, s: &System, peers: Vec<Peer>, now: Instant) -> Tracke
     assert!(j[0].peers);
     t.completed(&j[0], Ok(device(0xca6c, Some(peers))), now);
     t.derive(c, s);
-    t.observe(c, now, &t.transports());
+    t.observe(c, now, &t.transports(), &BTreeMap::new());
     t
 }
 
@@ -708,7 +712,7 @@ fn a_waiting_overlay_is_read_every_second_until_an_endpoint_appears() {
     assert!(t.completed(&j[0], Ok(device(0xca6c, Some(vec![peer(1, true)]))), now));
     t.derive(&c, &s);
     assert!(!t.current[0].waiting);
-    let (events, _) = t.observe(&c, now, &t.transports());
+    let (events, _) = t.observe(&c, now, &t.transports(), &BTreeMap::new());
     assert_eq!(events.len(), 1, "overlay_changed at the transition");
     assert!(t.next_read().is_none_or(|w| w > now + Duration::from_secs(5)));
 }
@@ -759,9 +763,14 @@ fn the_wait_is_reported_after_30_s_with_the_severity_of_the_kill_switch() {
             t.next_wake().is_some_and(|w| w <= now + ENDPOINT_GRACE),
             "the report's deadline at the latest"
         );
-        let (_, changed) = t.observe(&c, now + ENDPOINT_GRACE - Duration::from_millis(1), &t.transports());
+        let (_, changed) = t.observe(
+            &c,
+            now + ENDPOINT_GRACE - Duration::from_millis(1),
+            &t.transports(),
+            &BTreeMap::new(),
+        );
         assert!(!changed && t.findings.is_empty());
-        let (events, changed) = t.observe(&c, now + ENDPOINT_GRACE, &t.transports());
+        let (events, changed) = t.observe(&c, now + ENDPOINT_GRACE, &t.transports(), &BTreeMap::new());
         assert!(changed);
         assert_eq!(
             t.findings.iter().map(|f| (f.code(), f.severity())).collect::<Vec<_>>(),
@@ -774,7 +783,7 @@ fn the_wait_is_reported_after_30_s_with_the_severity_of_the_kill_switch() {
         let j = t.jobs(now + ENDPOINT_GRACE, || 9);
         t.completed(&j[0], Ok(device(0xca6c, Some(vec![peer(1, true)]))), now);
         t.derive(&c, &s);
-        let (_, changed) = t.observe(&c, now + ENDPOINT_GRACE, &t.transports());
+        let (_, changed) = t.observe(&c, now + ENDPOINT_GRACE, &t.transports(), &BTreeMap::new());
         assert!(changed && t.findings.is_empty());
     }
 }
@@ -787,10 +796,10 @@ fn under_the_kill_switch_the_derivation_comes_first_then_the_endpoint() {
     let j = t.jobs(now, || 1);
     t.completed(&j[0], Ok(device(0xca6c, Some(vec![peer(1, false)]))), now);
     t.derive(&c, &s);
-    t.observe(&c, now, &BTreeSet::new());
+    t.observe(&c, now, &BTreeSet::new(), &BTreeMap::new());
     assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_derivation"));
     assert!(t.waits_for_endpoint("wg0"), "whatever the status shows first");
-    t.observe(&c, now, &t.transports());
+    t.observe(&c, now, &t.transports(), &BTreeMap::new());
     assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_endpoint"));
 }
 
@@ -828,7 +837,7 @@ fn a_failed_read_keeps_the_last_peers_for_the_window_and_restarts_the_report() {
     let j = t.jobs(later, || 3);
     t.completed(&j[0], Ok(device(0xca6c, Some(vec![peer(1, false)]))), later);
     t.derive(&c, &s);
-    t.observe(&c, later, &t.transports());
+    t.observe(&c, later, &t.transports(), &BTreeMap::new());
     assert!(t.findings.is_empty(), "a new wait: its 30 s start again");
     // Settings alone (the peers failed, the header read): unknown too.
     let j = t.jobs(later + Duration::from_secs(1), || 4);
@@ -892,7 +901,7 @@ fn a_published_report_hides_no_other_deadline_and_a_tunnel_poll_no_read() {
     // the once-a-second read of a waiting overlay in place.
     let (c, s, now) = (cfg(true), system(true), Instant::now());
     let mut t = read_with(&c, &s, vec![peer(1, false)], now);
-    t.observe(&c, now + ENDPOINT_GRACE, &t.transports());
+    t.observe(&c, now + ENDPOINT_GRACE, &t.transports(), &BTreeMap::new());
     assert_eq!(t.findings.len(), 1);
     let j = t.jobs(now + ENDPOINT_GRACE, || 5);
     t.completed(
@@ -907,4 +916,34 @@ fn a_published_report_hides_no_other_deadline_and_a_tunnel_poll_no_read() {
         t.next_read(),
         Some((now + ENDPOINT_GRACE + Duration::from_secs(1)).max(Instant::now() + Duration::from_millis(100)))
     );
+}
+
+#[test]
+fn under_the_kill_switch_an_expired_bootstrap_makes_the_wait_a_warning() {
+    // FR-ROUTE-7: info under the kill switch, a warning naming the next
+    // opening once the overlay's DNS bootstrap window has expired.
+    let (c, s, now) = (cfg(true), system(true), Instant::now());
+    let mut t = read_with(&c, &s, vec![peer(1, false)], now);
+    t.observe(&c, now + ENDPOINT_GRACE, &t.transports(), &BTreeMap::new());
+    assert_eq!(t.findings[0].severity(), Severity::Info);
+    let next = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let expired = BTreeMap::from([("wg0".to_owned(), next)]);
+    let (events, changed) = t.observe(&c, now + ENDPOINT_GRACE, &t.transports(), &expired);
+    assert!(changed);
+    assert_eq!(events.len(), 1, "overlay_changed reports the new severity");
+    assert_eq!(
+        t.findings.iter().map(|f| (f.code(), f.severity())).collect::<Vec<_>>(),
+        [(Code::OverlayWaitingForEndpoint, Severity::Warning)]
+    );
+    let (_, detail) = waiting_texts("wg0", WaitReport::Expired(next));
+    assert!(
+        detail.starts_with("Restart wg0 at 2027-01-15T08:00:00.000Z or later"),
+        "{detail}"
+    );
+    // With the kill switch off the expiry no longer applies.
+    let off = cfg(false);
+    t.derive(&off, &s);
+    t.observe(&off, now + ENDPOINT_GRACE, &t.transports(), &expired);
+    let (_, d) = waiting_texts("wg0", WaitReport::Outside);
+    assert_eq!(t.findings[0].detail(), d);
 }
