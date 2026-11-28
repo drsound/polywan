@@ -662,8 +662,9 @@ impl Tracker {
 
     /// Updates what lasts across passes from the last derivation and the
     /// transports whose elements the applied table holds (`authorised`)
-    /// and the overlays whose DNS bootstrap window expired while they
-    /// waited, with when the next may open (`expired`, FR-KS-10: under the
+    /// and the overlays whose DNS bootstrap window expired, or whose
+    /// opening the 10-minute limit refused, while they waited, with when
+    /// the next may open (`expired`, FR-KS-10: under the
     /// kill switch their wait is a warning naming that time); returns the
     /// events of what changed, and whether the findings did.
     pub fn observe(
@@ -1096,8 +1097,9 @@ pub enum WaitReport {
     /// Information with the kill switch on.
     KillSwitch,
     /// A warning with the kill switch on, once the overlay's DNS bootstrap
-    /// window has expired: the name's lookup stays blocked until another
-    /// window opens, no earlier than the time it holds.
+    /// window has expired or the 10-minute limit refused one: the name's
+    /// lookup stays blocked until another window opens, no earlier than the
+    /// time it holds.
     Expired(SystemTime),
     /// Information with the kill switch off, the overlay covering nothing
     /// at the default stage.
@@ -1124,9 +1126,9 @@ pub fn waiting_texts(overlay: &str, report: WaitReport) -> (String, String) {
             ),
         ),
         WaitReport::Expired(next) => (
-            format!("{o} still has no server address after its DNS bootstrap ended"),
+            format!("{o} has no server address and its DNS bootstrap is closed"),
             format!(
-                "Restart {o} at {} or later, when the DNS bootstrap may open again: take it down and up again, so that its interface appears again and its server's name is looked up again (for a NetworkManager profile: nmcli connection down, then nmcli connection up, followed by the profile's name; nmcli connection up alone keeps the interface), or give the server as an IP address in Endpoint; {fine} {why}: the 2-minute DNS bootstrap ended before it had one, and with the kill switch on, the router's DNS queries that would leave through the lines are blocked until the bootstrap opens again, which happens only when {o} appears again, a line becomes ready or PolyWAN starts, at most once every 10 minutes; meanwhile new connections that would use {o} as their default route are blocked or use your other VPNs.",
+                "Restart {o} at {} or later, when the DNS bootstrap may open again: take it down and up again, so that its interface appears again and its server's name is looked up again (for a NetworkManager profile: nmcli connection down, then nmcli connection up, followed by the profile's name; nmcli connection up alone keeps the interface), or give the server as an IP address in Endpoint; {fine} {why}: its DNS bootstrap, which lasts 2 minutes, is closed, and with the kill switch on, the router's DNS queries that would leave through the lines are blocked until it opens again, which happens only when {o} appears again, a line becomes ready or PolyWAN starts, at most once every 10 minutes; meanwhile new connections that would use {o} as their default route are blocked or use your other VPNs.",
                 crate::events::rfc3339(next)
             ),
         ),

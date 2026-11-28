@@ -2583,7 +2583,8 @@ fn window_of<'a>(s: &'a serde_json::Value, overlay: &str) -> &'a serde_json::Val
 /// time; every uplink's readiness lost and regained neither ends nor
 /// extends it; an open TCP DNS connection loses the exception when the
 /// window closes (the peer given its endpoint: `complete`); after a
-/// restart within 10 minutes no window opens, and after the limit
+/// restart within 10 minutes no window opens and the wait is a warning
+/// naming the next allowed opening, and after the limit
 /// (`CLOCK_BOOTTIME` moved 11 minutes on) one opens again (FR-KS-10);
 /// with the record deleted, none opens and the status says why (IMPL-5).
 #[test]
@@ -2731,10 +2732,42 @@ fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
     f.start(&t)?;
     f.wait_installed(&t)?;
     t.wireguard_client_without_endpoint(&peer, &client)?;
+    t.wg_finish(&peer, &client)?;
     std::thread::sleep(Duration::from_secs(3));
     assert!(window_left(&t)?.is_none(), "within 10 minutes, restarts included");
     let s = f.status()?;
     assert!(window_of(&s, "wg0")["next_allowed"].is_string(), "{s}");
+    // Waiting meanwhile, with no window until then: the warning of an
+    // expiry, naming that time (FR-ROUTE-7).
+    let mut shown = serde_json::Value::Null;
+    f.wait_status(
+        &t,
+        "the warning after the refused opening",
+        Duration::from_secs(40),
+        |s| {
+            let found = has(s, Code::OverlayWaitingForEndpoint, "wg0");
+            if found {
+                shown = s.clone();
+            }
+            found
+        },
+    )?;
+    let entry = shown["findings"]["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| e["code"] == Code::OverlayWaitingForEndpoint.as_str())
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(entry["severity"], "warning", "{entry}");
+    // Its last window completed: the text claims no failed bootstrap.
+    let summary = entry["summary"].as_str().unwrap_or_default();
+    assert!(summary.contains("DNS bootstrap is closed"), "{entry}");
+    let next = window_of(&shown, "wg0")["next_allowed"]
+        .as_str()
+        .unwrap_or("?")
+        .to_owned();
+    assert!(entry.to_string().contains(&next), "names {next}: {entry}");
     // After the limit, a window opens again.
     f.stop()?;
     t.router().ip("link del wg0")?;

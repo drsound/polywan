@@ -103,14 +103,15 @@ pub struct Windows {
     /// the triggers.
     present: BTreeMap<String, u32>,
     ready: BTreeSet<UplinkId>,
-    /// Overlays whose last window closed at its bound and that have not
-    /// been able to start since, with when the next window may open: the
-    /// kill switch blocks their name's lookup until another window opens
-    /// (FR-ROUTE-7's warning).
+    /// Overlays whose last window closed at its bound, or that a trigger
+    /// found waiting when the 10-minute limit allowed no window (a restart
+    /// included), and that have not been able to start since, with when
+    /// the next window may open: the kill switch blocks their name's lookup
+    /// until another window opens (FR-ROUTE-7's warning).
     expired: BTreeMap<String, Expiry>,
 }
 
-/// When an expired overlay's next window may open: on `CLOCK_BOOTTIME`,
+/// When an expired (or refused) overlay's next window may open: on `CLOCK_BOOTTIME`,
 /// which decides, and on the wall clock as the warning and the status
 /// name it (kept unless the clock moves by more than a second, so that
 /// the text does not change at every pass).
@@ -341,7 +342,17 @@ impl Windows {
                 }
             }
             self.due.remove(&i);
-            if ready.is_empty() || self.open.contains_key(&i) || self.next_allowed(&i, now_ms).is_some() {
+            if ready.is_empty() || self.open.contains_key(&i) {
+                continue;
+            }
+            if let Some(next_ms) = self.next_allowed(&i, now_ms) {
+                // Refused by the limit while it waits (after a restart, an
+                // interface that appears again too early): no window until
+                // then, as after an expiry.
+                self.expired.entry(i.clone()).or_insert_with(|| Expiry {
+                    next_ms,
+                    wall: wall(next_ms, now_ms),
+                });
                 continue;
             }
             let Some(ifindex) = o.ifindex else { continue };
@@ -450,7 +461,8 @@ impl Windows {
     }
 
     /// The overlays whose last window expired while they could not start,
-    /// none open since, with when the next window may open (FR-ROUTE-7's
+    /// or whose opening the limit refused while they waited, none open
+    /// since, with when the next window may open (FR-ROUTE-7's
     /// warning under the kill switch); none while another overlay's window
     /// keeps the host-wide exception open, which lets their lookups out too.
     pub fn expired(&self) -> BTreeMap<String, SystemTime> {

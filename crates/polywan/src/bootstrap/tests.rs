@@ -233,15 +233,31 @@ fn an_expiry_lasts_until_the_overlay_can_start_or_a_window_opens() {
 }
 
 #[test]
-fn a_restart_carries_no_expiry() {
-    // The record holds only the opening time, not how the window ended.
+fn an_opening_refused_by_the_limit_warns_as_an_expiry() {
+    // A restart 4 minutes after the last opening finds wg0 waiting: no
+    // window before 11 minutes, so the warning names that time.
     let c = cfg(true, true);
     let record = WindowRecord {
         boot_id: "boot".into(),
         opened: [("wg0".to_owned(), MIN)].into(),
     };
-    let mut w = Windows::new(&c, "boot", Ok(Some(record)), true, 5 * MIN);
-    w.evaluate(&c, &seen(Need::Bootstrap), &ready(), 5 * MIN, || 1);
+    let mut w = Windows::new(&c, "boot", Ok(Some(record.clone())), true, 5 * MIN);
+    let (_, write) = w.evaluate(&c, &seen(Need::Bootstrap), &ready(), 5 * MIN, || 1);
+    assert!(write.is_none());
+    let next = *w.expired().get("wg0").expect("refused while waiting");
+    let in_six = SystemTime::now() + Duration::from_millis(6 * MIN);
+    let off = next.duration_since(in_six).unwrap_or_else(|e| e.duration());
+    assert!(off < Duration::from_secs(1), "{off:?}");
+    // One that finds it able to start, or not knowing yet, is none.
+    let mut ok = Windows::new(&c, "boot", Ok(Some(record.clone())), true, 5 * MIN);
+    ok.evaluate(&c, &seen(Need::Unknown), &ready(), 5 * MIN, || 1);
+    assert!(ok.expired().is_empty());
+    ok.evaluate(&c, &seen(Need::Ready), &ready(), 5 * MIN, || 2);
+    assert!(ok.expired().is_empty());
+    // After the limit, the interface appearing again opens a window, which
+    // ends it.
+    w.evaluate(&c, &seen(Need::Absent), &ready(), 11 * MIN, || 2);
+    open(&mut w, &c, 11 * MIN + 1);
     assert!(w.expired().is_empty());
 }
 
