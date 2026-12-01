@@ -127,6 +127,17 @@ fn each(case: &str, f: impl Fn(&mut Lease, &Capabilities) -> Result<()>) {
 /// [`each`] on the targets whose capabilities `keep` accepts (the others
 /// are named and skipped).
 fn each_where(case: &str, keep: impl Fn(&Capabilities) -> bool, f: impl Fn(&mut Lease, &Capabilities) -> Result<()>) {
+    each_named(case, |_, c| keep(c), f);
+}
+
+/// [`each_where`] with the target's name: only for a case whose targets are
+/// environments rather than capabilities (the resource regression check,
+/// whose baseline belongs to one machine on one host).
+fn each_named(
+    case: &str,
+    keep: impl Fn(&str, &Capabilities) -> bool,
+    f: impl Fn(&mut Lease, &Capabilities) -> Result<()>,
+) {
     let manifest = manifest();
     let mut failures = Vec::new();
     for t in targets() {
@@ -134,7 +145,7 @@ fn each_where(case: &str, keep: impl Fn(&Capabilities) -> bool, f: impl Fn(&mut 
             failures.push(format!("{t}: no entry in tests/vm/targets/capabilities.toml"));
             continue;
         };
-        if !keep(c) {
+        if !keep(&t, c) {
             eprintln!("{case}: {t} skipped");
             continue;
         }
@@ -9362,6 +9373,345 @@ const CANARY_TOOLS: &[&str] = &[
     "iptables-nft-save",
     "ip6tables-nft-save",
 ];
+
+/// The resource regression check's baseline (SPEC.md §14.1 item 5): for
+/// each target that measures it, the release whose revision recorded it,
+/// the environment's identity and every value.
+const PERF_BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/perf/baseline.toml");
+
+#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct PerfBaseline {
+    #[serde(default)]
+    targets: std::collections::BTreeMap<String, PerfEntry>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct PerfEntry {
+    /// The version of the release whose revision measured the values.
+    release: String,
+    /// The host's processor and kernel, the machine's image, kernel and
+    /// processors, and the workloads' parameters.
+    identity: std::collections::BTreeMap<String, String>,
+    /// Each run's or phase's value: CPU time and times in ms, memory in kB.
+    values: std::collections::BTreeMap<String, u64>,
+}
+
+fn perf_baseline() -> Result<PerfBaseline> {
+    let text = std::fs::read_to_string(PERF_BASELINE).with_context(|| format!("reading {PERF_BASELINE}"))?;
+    toml::from_str(&text).with_context(|| format!("parsing {PERF_BASELINE}"))
+}
+
+/// The targets `POLYWAN_PERF_RECORD` names (comma separated): measured
+/// without a baseline of their own, to record one.
+fn perf_recording() -> Vec<String> {
+    std::env::var("POLYWAN_PERF_RECORD")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The programs the workloads need in the guest besides a shell's.
+const PERF_TOOLS: &[&str] = &[
+    "ip",
+    "nft",
+    "python3",
+    "conntrack",
+    "systemd-run",
+    "sha256sum",
+    "getconf",
+];
+
+/// The local policies the IMPL-12 workload puts on units (on the 31
+/// groups), the rest on users: as in the design of the release validation.
+const PERF_UNIT_POLICIES: u32 = 31;
+
+/// The number in `line` that ends just before the first (or, with
+/// `last`, the last) occurrence of `marker`.
+fn number_before(line: &str, marker: &str, last: bool) -> Option<u64> {
+    let end = if last { line.rfind(marker)? } else { line.find(marker)? };
+    let token = line[..end].rsplit([' ', '(']).next()?;
+    token.parse().ok()
+}
+
+/// The line of `text` that starts with `prefix`.
+fn line_starting<'a>(text: &'a str, prefix: &str) -> Result<&'a str> {
+    text.lines()
+        .find(|l| l.starts_with(prefix))
+        .with_context(|| format!("no line \"{prefix}…\" in the report"))
+}
+
+/// IMPL-9's workload (tests/perf/impl9.sh: four uplinks, both families,
+/// default settings, 600 s after a 60 s warm-up) on the release's binary:
+/// CPU time over the window, end and peak resident memory.
+fn perf_impl9(m: &Machine, run: u32) -> Result<std::collections::BTreeMap<String, u64>> {
+    let out = m.ssh_bounded(
+        "cd /root/perf && ./impl9.sh /root/perf/polywan 600 2>&1",
+        Duration::from_secs(1200),
+    )?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    std::fs::write(m.results().join(format!("impl9-{run}.txt")), &text)?;
+    ensure!(out.status.success(), "impl9.sh, run {run}: {}\n{text}", out.status);
+    let measured = line_starting(&text, "measured:")?;
+    ensure!(
+        measured.ends_with("8 of 8 paths up and active at the end"),
+        "impl9.sh, run {run}: {measured}"
+    );
+    let cpu = line_starting(&text, "CPU:")?;
+    let memory = line_starting(&text, "memory:")?;
+    let parsed = (|| {
+        let ticks = number_before(cpu, " ticks at ", false)?;
+        let hz = number_before(cpu, " Hz)", false)?;
+        Some([
+            ("impl9_cpu_ms", ticks * 1000 / hz),
+            ("impl9_rss_kb", number_before(memory, " kB), peak", false)?),
+            ("impl9_hwm_kb", number_before(memory, " kB);", false)?),
+        ])
+    })()
+    .with_context(|| format!("impl9.sh, run {run}: unreadable report\n{text}"))?;
+    Ok(parsed.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+/// IMPL-12's workloads (tests/perf/watchdog.sh: the largest configuration,
+/// every phase) on the release's binary: the time from the launch to
+/// readiness, each phase's longest keep-alive gap (the bound of L), CPU
+/// time from readiness, end and peak resident memory. A run the script
+/// finds failed (L above 10 s, a start beyond 90 s) or invalid (the load
+/// did not happen as requested) is an error.
+fn perf_watchdog(m: &Machine, run: u32) -> Result<std::collections::BTreeMap<String, u64>> {
+    let out = m.ssh_bounded(
+        &format!("cd /root/perf && UNIT_POLICIES={PERF_UNIT_POLICIES} ./watchdog.sh /root/perf/polywan /root/perf/wd-{run} 2>&1"),
+        Duration::from_secs(2400),
+    )?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    std::fs::write(m.results().join(format!("watchdog-{run}.txt")), &text)?;
+    ensure!(
+        out.status.success(),
+        "watchdog.sh, run {run}: {} (1: failed, 2: invalid)\n{text}",
+        out.status
+    );
+    let mut values = std::collections::BTreeMap::new();
+    let start = line_starting(&text, "start: READY=1 ")?;
+    values.insert(
+        "wd_ready_ms".to_owned(),
+        number_before(start, " ms after the launch", false).with_context(|| format!("run {run}: {start}"))?,
+    );
+    // "PHASE: N s, K gaps, longest G ms (L at most that)", one per phase.
+    for l in text.lines().filter(|l| l.contains(" gaps, longest ")) {
+        let (phase, _) = l.split_once(':').context("a phase's line")?;
+        let gap = number_before(l, " ms (L at most that)", false).with_context(|| format!("run {run}: {l}"))?;
+        values.insert(format!("wd_{phase}_l_ms"), gap);
+    }
+    ensure!(
+        values.contains_key("wd_start_l_ms") && values.len() >= 3,
+        "watchdog.sh, run {run}: no phase read\n{text}"
+    );
+    let last = line_starting(&text, "CPU: ")?;
+    let parsed = (|| {
+        Some([
+            ("wd_cpu_ms", number_before(last, " ms after READY=1", false)?),
+            ("wd_rss_kb", number_before(last, " kB), peak", false)?),
+            ("wd_hwm_kb", number_before(last, " kB)", true)?),
+        ])
+    })()
+    .with_context(|| format!("watchdog.sh, run {run}: {last}"))?;
+    values.extend(parsed.into_iter().map(|(k, v)| (k.to_owned(), v)));
+    Ok(values)
+}
+
+/// The environment's identity: the host's processor and kernel (from the
+/// Proxmox node's status), the machine's configured processors and
+/// memory, its image and kernel as the guest sees them.
+fn perf_identity(m: &Machine) -> Result<std::collections::BTreeMap<String, String>> {
+    let cfg = config();
+    let Some(testbed::machine::Target::Proxmox(p)) = cfg.targets.get(m.name()) else {
+        bail!("{}: the regression check runs on a Proxmox target", m.name());
+    };
+    let pc = cfg.proxmox.as_ref().context("a [proxmox] section")?;
+    let api = testbed::machine::proxmox::Api::new(pc, Heartbeat::new(None))?;
+    let node = api.get(&format!("/nodes/{}/status", pc.node))?;
+    let vm = api.config(p.vmid)?;
+    let text = |v: Option<&serde_json::Value>| match v {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+        None => "(none)".to_owned(),
+    };
+    let guest = |c: &str| -> Result<String> { Ok(m.sh(c)?.trim().to_owned()) };
+    let mut id = std::collections::BTreeMap::new();
+    id.insert("host_cpu".into(), text(node.pointer("/cpuinfo/model")));
+    id.insert("host_cpus".into(), text(node.pointer("/cpuinfo/cpus")));
+    id.insert("host_kernel".into(), text(node.get("kversion")));
+    id.insert("vm_cpu_type".into(), text(vm.get("cpu")));
+    id.insert("vm_cores".into(), text(vm.get("cores")));
+    id.insert("vm_sockets".into(), text(vm.get("sockets")));
+    id.insert("vm_memory_mib".into(), text(vm.get("memory")));
+    id.insert("image".into(), guest(". /etc/os-release && echo \"$PRETTY_NAME\"")?);
+    id.insert("kernel".into(), guest("uname -r")?);
+    id.insert("cpus".into(), guest("nproc")?);
+    id.insert(
+        "cpu_model".into(),
+        guest("awk -F': ' '/^model name/ {print $2; exit}' /proc/cpuinfo")?,
+    );
+    id.insert(
+        "workloads".into(),
+        format!("impl9.sh 600 s; watchdog.sh UNIT_POLICIES={PERF_UNIT_POLICIES}, every phase"),
+    );
+    Ok(id)
+}
+
+/// The release's feature series: "2.1" of "2.1.0" or "2.1.3-rc.1".
+fn feature_series(version: &str) -> String {
+    version.split(['.', '-']).take(2).collect::<Vec<_>>().join(".")
+}
+
+/// The values of `now` above 125% of their baseline, compared unrounded.
+fn over_baseline(
+    now: &std::collections::BTreeMap<String, u64>,
+    base: &std::collections::BTreeMap<String, u64>,
+) -> Result<Vec<String>> {
+    let mut over = Vec::new();
+    for (k, &b) in base {
+        let &v = now
+            .get(k)
+            .with_context(|| format!("{k}: measured in the baseline, not now"))?;
+        if u128::from(v) * 4 > u128::from(b) * 5 {
+            over.push(k.clone());
+        }
+    }
+    Ok(over)
+}
+
+#[test]
+#[ignore = "vm level (POLYWAN_VM_CONFIG)"]
+fn vm_resource_regression() {
+    // SPEC.md §14.1 item 5's regression check: IMPL-9's and IMPL-12's
+    // workloads (tests/perf/impl9.sh, watchdog.sh) on the release's static
+    // binary in one machine under fixed conditions (one machine at a time
+    // on the host, the level's lock). Every release fails when IMPL-9's
+    // end VmRSS exceeds 30 MiB or L exceeds 10 s in a phase (watchdog.sh's
+    // verdict). A corrective release of the baseline's feature series also
+    // fails when a value exceeds 125% of its baseline on the first run and
+    // again on a second one; the baseline, in tests/perf/baseline.toml, is
+    // the feature release's, recorded after its one-time validation with
+    // the environment's identity, which must still match (a new
+    // environment records its own by running that release's revision).
+    // A target runs the check when the baseline has an entry for it or
+    // POLYWAN_PERF_RECORD names it; every run writes the entry it would
+    // record to the results (baseline-entry.toml).
+    let baseline = perf_baseline().unwrap_or_else(|e| panic!("{e:#}"));
+    let recording = perf_recording();
+    let eligible = |t: &str, c: &Capabilities| {
+        c.arch == Arch::X86_64 && (baseline.targets.contains_key(t) || recording.iter().any(|r| r == t))
+    };
+    // A release run that measures nothing proves nothing.
+    if std::env::var_os("POLYWAN_VM_TARGETS").is_none() {
+        let m = manifest();
+        assert!(
+            targets().iter().any(|t| m.target(t).is_ok_and(|c| eligible(t, c))),
+            "no target of the configuration has a baseline in {PERF_BASELINE} (or POLYWAN_PERF_RECORD)"
+        );
+    }
+    each_named("vm_resource_regression", eligible, |m, _| {
+        let missing = m.sh(&format!(
+            "for t in {}; do command -v $t >/dev/null || printf '%s ' $t; done",
+            PERF_TOOLS.join(" ")
+        ))?;
+        ensure!(
+            missing.trim().is_empty(),
+            "programs missing in the guest: {}",
+            missing.trim()
+        );
+        m.sh("rm -rf /root/perf && mkdir -p /root/perf")?;
+        let perf = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/perf"));
+        for script in ["impl9.sh", "watchdog.sh"] {
+            m.push(&perf.join(script), &format!("/root/perf/{script}"))?;
+        }
+        m.push(&testbed::polywan::daemon_bin()?, "/root/perf/polywan")?;
+        m.sh("chmod 0755 /root/perf/impl9.sh /root/perf/watchdog.sh /root/perf/polywan")?;
+        let version = m.sh("/root/perf/polywan --version")?;
+        let release = version
+            .split_whitespace()
+            .nth(1)
+            .with_context(|| format!("a version in {version:?}"))?
+            .to_owned();
+        let identity = perf_identity(m)?;
+        let mut values = perf_impl9(m, 1)?;
+        values.extend(perf_watchdog(m, 1)?);
+        let entry = PerfEntry {
+            release: release.clone(),
+            identity: identity.clone(),
+            values: values.clone(),
+        };
+        let mut record = PerfBaseline::default();
+        record.targets.insert(m.name().to_owned(), entry);
+        std::fs::write(m.results().join("baseline-entry.toml"), toml::to_string(&record)?)?;
+        eprintln!("vm_resource_regression: {} {release}: {values:?}", m.name());
+        let rss = values["impl9_rss_kb"];
+        ensure!(rss <= 30 * 1024, "IMPL-9's end VmRSS {rss} kB exceeds 30 MiB");
+        let Some(base) = baseline.targets.get(m.name()) else {
+            eprintln!(
+                "vm_resource_regression: {}: no baseline; to record this one, copy {} into {PERF_BASELINE}",
+                m.name(),
+                m.results().join("baseline-entry.toml").display()
+            );
+            return Ok(());
+        };
+        if feature_series(&base.release) != feature_series(&release) {
+            eprintln!(
+                "vm_resource_regression: {}: {release} is not of {}'s series: the limits only; \
+                 record this feature release's baseline after its one-time validation",
+                m.name(),
+                base.release
+            );
+            return Ok(());
+        }
+        let changed: Vec<String> = base
+            .identity
+            .iter()
+            .filter(|(k, v)| identity.get(*k) != Some(*v))
+            .map(|(k, v)| format!("{k}: {v:?} then, {:?} now", identity.get(k)))
+            .collect();
+        ensure!(
+            changed.is_empty() && base.identity.len() == identity.len(),
+            "the environment is not the baseline's ({}): a new environment records its baseline \
+             by running {}'s revision under the same conditions",
+            changed.join("; "),
+            base.release
+        );
+        let over = over_baseline(&values, &base.values)?;
+        if over.is_empty() {
+            return Ok(());
+        }
+        eprintln!("vm_resource_regression: above 125% of the baseline on the first run: {over:?}; a second run");
+        let mut second = std::collections::BTreeMap::new();
+        if over.iter().any(|k| k.starts_with("impl9_")) {
+            second.extend(perf_impl9(m, 2)?);
+        }
+        if over.iter().any(|k| k.starts_with("wd_")) {
+            second.extend(perf_watchdog(m, 2)?);
+        }
+        let again: Vec<String> = over
+            .iter()
+            .filter(|k| {
+                second
+                    .get(*k)
+                    .is_some_and(|&v| u128::from(v) * 4 > u128::from(base.values[*k]) * 5)
+            })
+            .map(|k| format!("{k}: {} and {} against {}", values[k], second[k], base.values[k]))
+            .collect();
+        ensure!(
+            again.is_empty(),
+            "above 125% of the baseline ({}) on both runs:\n{}",
+            base.release,
+            again.join("\n")
+        );
+        Ok(())
+    });
+}
 
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
