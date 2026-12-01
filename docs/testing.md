@@ -43,7 +43,8 @@ Each package's lifecycle is tested on its own: installation and its files, upgra
 
 - **Raspberry Pi 4** (Raspberry Pi OS, 64-bit and 32-bit packages): the daemon's processor and memory use with four uplinks in both families, the flow offload's effect on forwarding, the watchdog under load, and the namespace suite.
 - **A laptop** with built-in Ethernet, a USB Ethernet dock, a phone's USB tethering, Wi-Fi with a randomised address and a bridge: how each kind of interface is recognised and followed.
-- **A cabled bench** for flow offload: the Raspberry Pi as a router between two computers over gigabit links, measuring throughput and processor use with and without offload.
+- **A cabled bench** for flow offload: the Raspberry Pi as a router between two computers over gigabit links, measuring throughput and processor use with and without offload; then three lines from a provider computer, two of them PPPoE (one over a VLAN), with the Raspberry Pi and a laptop in turn as the router: every connection accelerated, every frame's checksum checked, and a PPPoE session ended by the provider under traffic.
+- **Tailscale's official service**, on the Raspberry Pi as a router with three lines, the kill switch and an exit node: a cold start, restarts, and the loss of the line carrying its control connection.
 
 ## Studies before the code
 

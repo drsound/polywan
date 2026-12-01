@@ -2,7 +2,7 @@
 
 A router or a laptop whose traffic goes through a WireGuard VPN, started by wg-quick or by NetworkManager, or through a Tailscale exit node, with the kill switch keeping it from leaving through the lines when the VPN is down. How overlays and the kill switch work, and what they cannot cover, is in [VPNs and the kill switch](../vpns-and-kill-switch.md).
 
-What was tested: the configurations of this page are validated by the test suite; WireGuard started by wg-quick, and Tailscale with a self-hosted control server and an exit node, run in the namespace scenarios; WireGuard profiles of NetworkManager run on the virtual machine targets; Tailscale's official service, with an exit node and a cold start, was tested in a study before the code ([VPN coexistence](../../spikes/s11-vpn-coexistence/README.md)).
+What was tested: the configurations of this page are validated by the test suite; WireGuard started by wg-quick, and Tailscale with a self-hosted control server and an exit node, run in the namespace scenarios; WireGuard profiles of NetworkManager run on the virtual machine targets; Tailscale's official service (Tailscale 1.104.7) ran on a Raspberry Pi 4 router with three real lines, the kill switch on and an exit node: a cold start, restarts of `tailscaled` and of PolyWAN, and the loss of the line that carried its connection to the control server (it connected again through another line within about a second); no traffic was lost during PolyWAN's restart nor during the line's loss, and nothing but Tailscale's own connections and PolyWAN's probes left the lines. A study measured the official service before the code was written ([VPN coexistence](../../spikes/s11-vpn-coexistence/README.md)).
 
 ## WireGuard with wg-quick
 

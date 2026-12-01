@@ -4864,9 +4864,15 @@ fn use_internet_resolver(m: &Machine, c: &Capabilities, name: &str, address: std
 }
 
 /// The address the system resolver gives `name` (libc, as a program sees
-/// it; `None` when the lookup fails or takes more than 30 s: with the kill
-/// switch on and no VPN up, systemd-resolved on Fedora 44 kept one lookup
-/// going for more than 120 s, 2026-11-28; the callers print the time).
+/// it; `None` when the lookup fails or takes more than 30 s: after the VPN
+/// went down under the kill switch, systemd-resolved on Fedora 44 kept one
+/// lookup going for more than 120 s (2026-11-28): with the kill switch on,
+/// its interface-bound UDP queries are rejected and it sends each query over
+/// TCP, which the tunnel carried on a connection resolved keeps open; after
+/// the down it keeps writing into that dead connection;
+/// `resolvectl reset-server-features` closes it, and lookups work at once
+/// when the tunnel is back (measured 2026-11-29 and 2026-11-30); the callers
+/// print the time).
 fn resolves(m: &Machine, name: &str) -> Result<Option<std::net::IpAddr>> {
     let out = m.sh(&format!("timeout 30 getent ahostsv4 {name} || true"))?;
     Ok(out.split_whitespace().next().and_then(|a| a.parse().ok()))
