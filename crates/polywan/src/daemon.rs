@@ -8860,7 +8860,10 @@ impl Daemon {
         let mut restored = Vec::new();
         for (key, raw) in discovered {
             let previous = self.paths.get(&key).and_then(|p| p.discovered.as_ref());
-            let unchanged = previous == Some(&raw);
+            // A refreshed or re-read expiry of the default route is no change
+            // (FR-DISC-7): with Router Advertisements every few seconds, each
+            // one logged a change and retried a failed installation.
+            let unchanged = previous.is_some_and(|p| p.same_values(&raw));
             if !unchanged {
                 // FR-DISC-7: installation is retried at each discovery change.
                 self.route_failed.remove(&key);

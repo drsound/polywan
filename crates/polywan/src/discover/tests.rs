@@ -552,6 +552,35 @@ fn system6() -> System {
 }
 
 #[test]
+fn a_refreshed_expiry_is_no_change_of_values() {
+    use std::time::{Duration, Instant};
+    let cfg = config::resolved(CONFIG_V6);
+    let mut s = system6();
+    let expiry = |s: &mut System, left: Duration| {
+        let route = s.routes.values_mut().find(|r| r.nexthops[0].ifindex == 5).unwrap();
+        route.expires_at = Some(Instant::now() + left);
+    };
+    expiry(&mut s, Duration::from_secs(1800));
+    let before = run(&cfg, &s).remove(&key6(1)).unwrap();
+    assert!(
+        before.route.is_some_and(|r| r.advertised && r.expires_at.is_some()),
+        "{before:?}"
+    );
+    // A Router Advertisement refreshed the lifetime.
+    expiry(&mut s, Duration::from_secs(1804));
+    let refreshed = run(&cfg, &s).remove(&key6(1)).unwrap();
+    assert_ne!(before, refreshed);
+    assert!(before.same_values(&refreshed));
+    // Another value is a change.
+    let mut other = refreshed.clone();
+    other.route = other.route.map(|r| ChosenRoute { advertised: false, ..r });
+    assert!(!before.same_values(&other));
+    let mut other = refreshed;
+    other.local_addresses.clear();
+    assert!(!before.same_values(&other));
+}
+
+#[test]
 fn identical_link_local_gateways_on_two_uplinks_are_distinct() {
     let cfg = config::resolved(CONFIG_V6);
     let d = run(&cfg, &system6());

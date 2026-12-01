@@ -68,6 +68,22 @@ pub struct Discovered {
     pub carrier_alone: bool,
 }
 
+impl Discovered {
+    /// The same values but for the default route's expiry: a Router
+    /// Advertisement that refreshes its lifetime, or a re-read that
+    /// computes it again from the kernel's remaining ticks, changes nothing
+    /// discovery found (FR-DISC-7). The expiry itself is read where it is
+    /// used: by [`last_gateway`] at every pass, by the route expiry timer
+    /// from the view.
+    pub fn same_values(&self, other: &Discovered) -> bool {
+        let without_expiry = |d: &Discovered| Discovered {
+            route: d.route.map(|r| ChosenRoute { expires_at: None, ..r }),
+            ..d.clone()
+        };
+        without_expiry(self) == without_expiry(other)
+    }
+}
+
 /// The route a path's gateway rests on (FR-HEALTH-3): the default route it
 /// was found in, by table, metric and nexthop object (Codex PK12B-C19:
 /// two objects can give the same gateway), or a static gateway's covering

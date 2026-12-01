@@ -151,6 +151,46 @@ fn issue29_link_notifications_without_a_change_keep_the_paths_ready() -> Result<
     Ok(())
 }
 
+/// Regression case of the log noise of the 2.1 hardware session: with
+/// every path's values unchanged, the Router Advertisements that refresh
+/// the lifetime of the IPv6 default routes (every 4 s on each line here,
+/// as at the bench), and the re-reads that compute it again, log no
+/// `path discovery changed`: that line marks a change of what discovery
+/// found (FR-DISC-7). Before the fix, all three lines logged it every
+/// second or two, the expiry being the only difference.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn refreshed_router_lifetimes_change_no_path_discovery() -> Result<()> {
+    let t = build();
+    let f = t.start_polywan(&polywan::family(&abc(), Family::V6))?;
+    f.wait_installed(&t)?;
+    for u in ["a", "b", "c"] {
+        f.wait_path_where(&t, u, Family::V6, "up and ready", Duration::from_secs(20), |p| {
+            p["state"] == "up" && p["ready"] == true
+        })?;
+    }
+    f.wait_settled(&t)?;
+    let changed = |log: &str| {
+        log.lines()
+            .filter(|l| l.contains("path discovery changed"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let before = changed(&f.log()).len();
+    // Three advertisement periods of every line.
+    std::thread::sleep(Duration::from_secs(13));
+    let after = changed(&f.log());
+    let new = &after[before..];
+    assert!(
+        new.is_empty(),
+        "{} changes with nothing changed:\n{}",
+        new.len(),
+        new.join("\n")
+    );
+    f.ensure_running()?;
+    Ok(())
+}
+
 per_family!(as14_no_uplink_rejects_without_leaking);
 
 /// AS-14: every uplink loses carrier; new connections are rejected and no
