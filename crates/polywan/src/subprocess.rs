@@ -350,7 +350,7 @@ pub fn descriptor_errors(config: &crate::config::Config, inherited: &[i32]) -> V
         return Vec::new();
     }
     vec![format!(
-        "the daemon inherited descriptors {inherited:?} without close-on-exec; hooks and sendmail would inherit them (FR-HOOK-3): start it without them (a systemd unit passes none)"
+        "the daemon inherited descriptors {inherited:?} without close-on-exec; hooks and sendmail would inherit them: start it without them (a systemd unit passes none)"
     )]
 }
 

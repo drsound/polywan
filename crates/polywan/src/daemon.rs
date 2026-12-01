@@ -2113,7 +2113,7 @@ pub async fn run(opts: Options) -> Result<()> {
         && h.connected_within(Duration::from_secs(30)).await != Some(crate::groups::manager::Link::Connected)
     {
         bail!(
-            "{} the system manager did not answer through the system bus within 30 s, and terminal policies on {} need groups (FR-CFG-15); check that D-Bus runs (systemctl status dbus), then start PolyWAN again",
+            "{} the system manager did not answer through the system bus within 30 s, and terminal policies on {} need groups; check that D-Bus runs (systemctl status dbus), then start PolyWAN again",
             Code::GroupsUnavailable.as_str(),
             c.terminal_slices.join(", ")
         );
@@ -4610,7 +4610,7 @@ impl Daemon {
             o.trial = Trial::Waiting(now);
             warn!(
                 kind = kind.as_str(),
-                "artifacts removed by a third party more than 3 times in 5 minutes: immediate repairs stop (FR-COEX-4)"
+                "artifacts removed by a third party more than 3 times in 5 minutes: immediate repairs stop"
             );
             self.conflict_changed(kind, true);
         }
@@ -4673,10 +4673,7 @@ impl Daemon {
             .filter(|k| self.held(*k))
             .collect();
         for kind in due {
-            info!(
-                kind = kind.as_str(),
-                "trial repair during an ownership conflict (FR-COEX-4)"
-            );
+            info!(kind = kind.as_str(), "trial repair during an ownership conflict");
             let released: Vec<Removed> = match kind {
                 RepairedKind::Rule => self.held_rules.drain(..).map(|r| Removed::rule(&r)).collect(),
                 RepairedKind::Route => std::mem::take(&mut self.held_routes)
@@ -4728,7 +4725,7 @@ impl Daemon {
         debug!(
             clean,
             removals = self.removals_seen.saturating_sub(round.removals),
-            "full reconciliation round complete (FR-COEX-4)"
+            "full reconciliation round complete"
         );
         self.full_round = None;
         // FR-OFL-9: `offload_retirement_failed` and `offload_install_failed`
@@ -6035,7 +6032,7 @@ impl Daemon {
                 let _ = reply.send(Answer::error(
                     ErrorCode::LastCandidate,
                     format!(
-                        "{name} is the last {} candidate of the lines with a priority; draining it needs force (FR-SEL-4)",
+                        "{name} is the last {} candidate of the lines with a priority; draining it needs force",
                         last.join(" and ")
                     ),
                 ));
@@ -7196,7 +7193,7 @@ impl Daemon {
             ),
             Err(Refusal::External) => Answer::error(
                 ErrorCode::KillSwitchExternal,
-                "the kill switch is on in external firewall mode: the firewall you manage must authorise the line's direct traffic, so PolyWAN opens no portal-login window (FR-FW-2)",
+                "the kill switch is on in external firewall mode: the firewall you manage must authorise the line's direct traffic, so PolyWAN opens no portal-login window",
             ),
             Err(Refusal::WindowOpen(other)) => Answer::error(
                 ErrorCode::WindowOpen,
@@ -9382,7 +9379,7 @@ impl Daemon {
             Ok(s) => {
                 if !s.deleted.is_empty() {
                     info!(
-                        "deleted the cached IPv6 routes to {} that bypassed PolyWAN's routing (FR-KS-6, FR-ROUTE-4)",
+                        "deleted the cached IPv6 routes to {} that bypassed PolyWAN's routing",
                         crate::exceptions::few(&s.deleted)
                     );
                 }
@@ -10615,7 +10612,7 @@ impl Daemon {
         if ops.len() != count {
             debug!(
                 held = count - ops.len(),
-                "repairs held until the next full reconciliation (FR-COEX-4)"
+                "repairs held until the next full reconciliation"
             );
         }
         // FR-REC-5: an operation in its backoff is skipped; a rule's also

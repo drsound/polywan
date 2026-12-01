@@ -32,7 +32,7 @@ const NFT_PATH: &str = "# nft_path ";
 /// The script for a daemon whose `nft` is `nft_path`.
 pub fn script(nft_path: &Path) -> String {
     format!(
-        "# PolyWAN: the removal of the offload objects (FR-OFL-9), applied by `polywan remove-offload`\n{NFT_PATH}{}\n{}",
+        "# PolyWAN: the removal of the offload objects, applied by `polywan remove-offload`\n{NFT_PATH}{}\n{}",
         nft_path.display(),
         nft::offload_removal()
     )
@@ -191,13 +191,13 @@ async fn remove(lock: &Path) -> anyhow::Result<()> {
     let nft = match prepared.as_ref().and_then(|p| p.nft_path.clone()) {
         Some(p) if trusted(&p) => p,
         Some(p) => {
-            warn!("{}: not trusted (FR-CFG-5); {DEFAULT_NFT} is used instead", p.display());
+            warn!("{}: not trusted; {DEFAULT_NFT} is used instead", p.display());
             PathBuf::from(DEFAULT_NFT)
         }
         None => PathBuf::from(DEFAULT_NFT),
     };
     if !trusted(&nft) {
-        anyhow::bail!("{}: not a trusted executable (FR-CFG-5)", nft.display());
+        anyhow::bail!("{}: not a trusted executable", nft.display());
     }
     let text = prepared.map_or_else(nft::offload_removal, |p| p.text);
     match apply(&nft, &text).await {

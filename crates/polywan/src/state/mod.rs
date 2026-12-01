@@ -186,7 +186,7 @@ pub fn clean_start(path: &Path) -> String {
 /// The rest of the procedure, which is the whole of it when the manifest
 /// is missing (IMPL-6).
 pub fn clean_start_without_manifest() -> &'static str {
-    "run `polywan cleanup`, which without a manifest removes PolyWAN's tagged rules and routes in the configured ranges, the `inet polywan` table (in managed firewall mode) and PolyWAN's pinned group links (it cannot remove objects of other ranges or with another route protocol, left by a configuration whose structural settings differed, nor restore sysctls; a reboot clears all of these); then start PolyWAN (IMPL-6)"
+    "run `polywan cleanup`, which without a manifest removes PolyWAN's tagged rules and routes in the configured ranges, the `inet polywan` table (in managed firewall mode) and PolyWAN's pinned group links (it cannot remove objects of other ranges or with another route protocol, left by a configuration whose structural settings differed, nor restore sysctls; a reboot clears all of these); then start PolyWAN"
 }
 
 /// The runtime directory: the instance lock's (IMPL-10).
@@ -266,7 +266,7 @@ impl InstanceLock {
         let m = file.metadata()?;
         if !m.is_file() || m.uid() != nix::unistd::geteuid().as_raw() || m.mode() & 0o077 != 0 {
             return Err(io::Error::other(format!(
-                "{}: the instance lock must be a regular file owned by root with mode 0600 (IMPL-6)",
+                "{}: the instance lock must be a regular file owned by root with mode 0600",
                 path.display()
             )));
         }

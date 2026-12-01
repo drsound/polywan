@@ -251,7 +251,7 @@ pub fn validate(text: &str, raw: raw::Config) -> Result<Checked, Vec<Diagnostic>
                     cx.err(
                         Some(&span),
                         format!("{key}.source"),
-                        format!("static source {a} is also used by uplink {other:?} (FR-DISC-2)"),
+                        format!("static source {a} is also used by uplink {other:?}"),
                     );
                 }
                 static_sources.push((a, u.name.clone()));
@@ -387,7 +387,7 @@ fn across(cx: &mut Ctx, c: &Config, routing: Option<&Range<usize>>, firewall: Op
         cx.err(
             routing.or(firewall),
             "routing.flow_offload",
-            "set flow_offload = \"auto\" or \"off\", or firewall.mode = \"managed\": \"on\" needs the managed firewall mode, since PolyWAN installs the offload in its own nftables table (FR-OFL-1)",
+            "set flow_offload = \"auto\" or \"off\", or firewall.mode = \"managed\": \"on\" needs the managed firewall mode, since PolyWAN installs the offload in its own nftables table",
         );
     } else if r.flow_offload == FlowOffload::On && c.host_mode() {
         cx.push(
@@ -405,7 +405,7 @@ fn across(cx: &mut Ctx, c: &Config, routing: Option<&Range<usize>>, firewall: Op
         cx.err(
             routing,
             "routing.overlay_kill_switch",
-            "declare the VPN interface with an [[overlay]] block, or remove overlay_kill_switch: the kill switch keeps traffic inside a declared overlay and needs at least one (FR-CFG-16)",
+            "declare the VPN interface with an [[overlay]] block, or remove overlay_kill_switch: the kill switch keeps traffic inside a declared overlay and needs at least one",
         );
     }
     let inactive = |cx: &mut Ctx, span: Option<&Range<usize>>, key: &str| {
@@ -427,7 +427,7 @@ fn across(cx: &mut Ctx, c: &Config, routing: Option<&Range<usize>>, firewall: Op
             cx.err(
                 routing.or(firewall),
                 local,
-                "set firewall.mode = \"managed\", or remove overlay_kill_switch_allow_local_network: PolyWAN keeps the local networks in its own nftables table, which the external mode does not have (FR-FW-2)",
+                "set firewall.mode = \"managed\", or remove overlay_kill_switch_allow_local_network: PolyWAN keeps the local networks in its own nftables table, which the external mode does not have",
             );
         } else if !r.overlay_kill_switch {
             inactive(cx, routing, local);
@@ -442,7 +442,7 @@ fn across(cx: &mut Ctx, c: &Config, routing: Option<&Range<usize>>, firewall: Op
             cx.err(
                 firewall.or(routing),
                 &key,
-                "set firewall.mode = \"managed\", or remove bootstrap_dns: the bootstrap window is opened in PolyWAN's own nftables table, which the external mode does not have (FR-FW-2)",
+                "set firewall.mode = \"managed\", or remove bootstrap_dns: the bootstrap window is opened in PolyWAN's own nftables table, which the external mode does not have",
             );
         } else if !r.overlay_kill_switch {
             inactive(cx, None, &key);
@@ -497,7 +497,7 @@ fn across(cx: &mut Ctx, c: &Config, routing: Option<&Range<usize>>, firewall: Op
                     None,
                     "policy",
                     format!(
-                        "unit {b}.slice is inside {a}.slice: two groups whose control groups are nested cannot both be selected; keep the policy for one of them (FR-CFG-15)"
+                        "unit {b}.slice is inside {a}.slice: two groups whose control groups are nested cannot both be selected; keep the policy for one of them"
                     ),
                 );
             }
@@ -727,7 +727,7 @@ fn firewall(cx: &mut Ctx, raw: Option<Spanned<raw::Firewall>>) -> Firewall {
 /// `permanent_mac`: six colon-separated pairs of hexadecimal digits,
 /// case-insensitive, not all zero (FR-CFG-12).
 pub fn parse_mac(text: &str) -> Result<MacAddr, String> {
-    let bad = || format!("{text:?} is not a hardware address such as 3c:ec:ef:10:20:30 (FR-CFG-12)");
+    let bad = || format!("{text:?} is not a hardware address such as 3c:ec:ef:10:20:30");
     let mut out = [0u8; 6];
     let mut parts = text.split(':');
     for b in &mut out {
@@ -742,7 +742,7 @@ pub fn parse_mac(text: &str) -> Result<MacAddr, String> {
     }
     if out == [0; 6] {
         return Err(format!(
-            "{text:?} is all zero, which no device has as its permanent address: identify the device with interface (FR-CFG-12)"
+            "{text:?} is all zero, which no device has as its permanent address: identify the device with interface"
         ));
     }
     Ok(MacAddr(out))
@@ -760,18 +760,14 @@ fn identity(
 ) -> Option<Identity> {
     let identity = match (interface, permanent_mac) {
         (Some(_), Some(_)) => {
-            cx.err(
-                Some(span),
-                key,
-                "write either interface or permanent_mac, not both (FR-CFG-12)",
-            );
+            cx.err(Some(span), key, "write either interface or permanent_mac, not both");
             return None;
         }
         (None, None) => {
             cx.err(
                 Some(span),
                 key,
-                "add interface = \"NAME\", or permanent_mac = \"ADDRESS\" for a device with a permanent hardware address (FR-CFG-12)",
+                "add interface = \"NAME\", or permanent_mac = \"ADDRESS\" for a device with a permanent hardware address",
             );
             return None;
         }
@@ -840,7 +836,7 @@ fn path(cx: &mut Ctx, raw: Spanned<raw::Path>, family: Family, key: &str, host_m
         cx.err(
             Some(&span),
             format!("{key}.gateway_onlink"),
-            "requires a static gateway (FR-DISC-4)",
+            "requires a static gateway",
         );
     }
     let nat = match (p.nat, family) {
@@ -848,7 +844,7 @@ fn path(cx: &mut Ctx, raw: Spanned<raw::Path>, family: Family, key: &str, host_m
             cx.err(
                 Some(&span),
                 format!("{key}.nat"),
-                "remove nat: without [[downlink]] (host mode) PolyWAN routes only this machine's own connections and translates nothing; declare a [[downlink]] to forward and translate a network's traffic (FR-CFG-11)",
+                "remove nat: without [[downlink]] (host mode) PolyWAN routes only this machine's own connections and translates nothing; declare a [[downlink]] to forward and translate a network's traffic",
             );
             None
         }
@@ -859,7 +855,7 @@ fn path(cx: &mut Ctx, raw: Spanned<raw::Path>, family: Family, key: &str, host_m
             cx.err(
                 Some(&span),
                 format!("{key}.nat"),
-                "must be set explicitly for IPv6 (\"masquerade\", \"snat\" or \"none\", FR-NAT-1)",
+                "must be set explicitly for IPv6 (\"masquerade\", \"snat\" or \"none\")",
             );
             None
         }
@@ -951,7 +947,7 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
             span,
             k("timeout"),
             format!(
-                "timeout × attempts ({} × {attempts}) must be shorter than interval ({}) (FR-PROBE-4)",
+                "timeout × attempts ({} × {attempts}) must be shorter than interval ({})",
                 duration::format(timeout),
                 duration::format(interval)
             ),
@@ -980,11 +976,9 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
                 Ok(t) if Family::of(t.addr()) != family => {
                     cx.err(span, &key, format!("{text:?} is not an {family} target"))
                 }
-                Ok(t) if !is_global_unicast(t.addr()) => cx.err(
-                    span,
-                    &key,
-                    format!("{text:?}: the address is not global unicast (FR-PROBE-2)"),
-                ),
+                Ok(t) if !is_global_unicast(t.addr()) => {
+                    cx.err(span, &key, format!("{text:?}: the address is not global unicast"))
+                }
                 Ok(t) if out.contains(&t) => cx.err(span, &key, format!("{text:?} is listed more than once")),
                 Ok(t) => {
                     out.push(t);
@@ -1017,7 +1011,7 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
             cx.err(
                 span,
                 k("required_reachable"),
-                format!("{required_reachable} exceeds the {n} distinct {f} targets (FR-PROBE-4)"),
+                format!("{required_reachable} exceeds the {n} distinct {f} targets"),
             );
         }
     }
@@ -1051,7 +1045,7 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
                 span,
                 k("quality_min_samples"),
                 format!(
-                    "{quality_min_samples} exceeds the {n} distinct {family} targets × quality_window ({capacity}), which a loss gate needs (FR-PROBE-5)"
+                    "{quality_min_samples} exceeds the {n} distinct {family} targets × quality_window ({capacity}), which a loss gate needs"
                 ),
             );
         }
@@ -1118,7 +1112,7 @@ fn overlays(cx: &mut Ctx, raw: Vec<Spanned<raw::Overlay>>, seen: &mut Identities
             cx.err(
                 Some(&span),
                 &key,
-                format!("{e}: an overlay is a VPN interface of its own, never an uplink's or a downlink's (FR-CFG-16)"),
+                format!("{e}: an overlay is a VPN interface of its own, never an uplink's or a downlink's"),
             );
             continue;
         }
@@ -1190,7 +1184,7 @@ fn strategies(
                         Some(&span),
                         &tiers_key,
                         format!(
-                            "{name:?} is an overlay's interface: a VPN cannot be a tier of a strategy, whose tiers are uplinks; the default stage uses the overlays (FR-CFG-14)"
+                            "{name:?} is an overlay's interface: a VPN cannot be a tier of a strategy, whose tiers are uplinks; the default stage uses the overlays"
                         ),
                     );
                 } else {
@@ -1273,7 +1267,7 @@ fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) ->
                 cx.err(
                     s,
                     k("scope"),
-                    "write scope = \"local\": without [[downlink]] (host mode) no traffic is forwarded, so a forwarded policy could match nothing; a local policy selects this machine's own connections (FR-CFG-11)",
+                    "write scope = \"local\": without [[downlink]] (host mode) no traffic is forwarded, so a forwarded policy could match nothing; a local policy selects this machine's own connections",
                 );
             }
             if let Some((name, _)) = whos.first() {
@@ -1281,7 +1275,7 @@ fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) ->
                     s,
                     k(name),
                     format!(
-                        "add scope = \"local\": {name} selects this machine's own connections, and a policy without scope is a forwarded one (FR-CFG-15)"
+                        "add scope = \"local\": {name} selects this machine's own connections, and a policy without scope is a forwarded one"
                     ),
                 );
             }
@@ -1297,7 +1291,7 @@ fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) ->
                         s,
                         k(what),
                         format!(
-                            "remove {what}: it selects forwarded connections, and a local policy selects by user, unit, application or launcher (FR-CFG-15)"
+                            "remove {what}: it selects forwarded connections, and a local policy selects by user, unit, application or launcher"
                         ),
                     );
                 }
@@ -1307,7 +1301,7 @@ fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) ->
                     cx.err(
                         s,
                         &key,
-                        "add one of user, unit, application or launcher: a local policy selects whose connections it routes (FR-CFG-15)",
+                        "add one of user, unit, application or launcher: a local policy selects whose connections it routes",
                     );
                     None
                 }
@@ -1318,7 +1312,7 @@ fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) ->
                         s,
                         &key,
                         format!(
-                            "keep one of {}: a local policy has exactly one of user, unit, application and launcher; write one policy per selector (FR-CFG-15)",
+                            "keep one of {}: a local policy has exactly one of user, unit, application and launcher; write one policy per selector",
                             names.join(", ")
                         ),
                     );
@@ -1401,7 +1395,7 @@ fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) ->
                     s,
                     &key,
                     format!(
-                        "{why} is {f} but {theirs} is {g}: a policy's selectors must agree on one family; write two policies, one per family (FR-CFG-13)"
+                        "{why} is {f} but {theirs} is {g}: a policy's selectors must agree on one family; write two policies, one per family"
                     ),
                 );
                 break;
@@ -1447,7 +1441,7 @@ fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) ->
             cx.err(
                 s,
                 &key,
-                "keep one of uplink and strategy: a policy sends its connections to one selection (FR-CFG-14)",
+                "keep one of uplink and strategy: a policy sends its connections to one selection",
             );
             None
         }
@@ -1455,7 +1449,7 @@ fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) ->
             cx.err(
                 s,
                 &key,
-                "add uplink = \"NAME\" or strategy = \"NAME\": a policy says where its connections go (FR-CFG-14)",
+                "add uplink = \"NAME\" or strategy = \"NAME\": a policy says where its connections go",
             );
             None
         }
@@ -1480,7 +1474,7 @@ fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) ->
                 cx.err(
                     s,
                     k("fallback"),
-                    "remove fallback, which applies only with uplink: a strategy's last_resort says what its connections get when no tier is healthy (FR-CFG-14)",
+                    "remove fallback, which applies only with uplink: a strategy's last_resort says what its connections get when no tier is healthy",
                 );
             }
             if env.strategies.iter().any(|x| x.name == name) {
@@ -1504,7 +1498,7 @@ fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) ->
                 s,
                 k("family"),
                 format!(
-                    "no uplink of the policy's selection enables {f}: add [uplink.{f}] to one of them, or change family (FR-CFG-13)"
+                    "no uplink of the policy's selection enables {f}: add [uplink.{f}] to one of them, or change family"
                 ),
             );
         }
@@ -1535,7 +1529,7 @@ fn policy(cx: &mut Ctx, raw: Spanned<raw::Policy>, i: usize, env: &PolicyEnv) ->
 pub fn check_unit(name: &str) -> Result<(), String> {
     if name.contains(['*', '?', '[', ']']) {
         return Err(format!(
-            "{name:?} is a pattern: name one unit, and write one policy per unit (FR-CFG-15)"
+            "{name:?} is a pattern: name one unit, and write one policy per unit"
         ));
     }
     let ok_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '-' | '@' | '\\');
@@ -1543,13 +1537,12 @@ pub fn check_unit(name: &str) -> Result<(), String> {
         return Err(format!("{name:?} is not a systemd unit name"));
     }
     if name == OWN_UNIT {
-        return Err("PolyWAN's own unit cannot be selected: its connections are PolyWAN's probes and need no policy (FR-CFG-15)".into());
+        return Err(
+            "PolyWAN's own unit cannot be selected: its connections are PolyWAN's probes and need no policy".into(),
+        );
     }
     if name == "-.slice" {
-        return Err(
-            "-.slice is the root slice, which holds every unit: select a service or a narrower slice (FR-CFG-15)"
-                .into(),
-        );
+        return Err("-.slice is the root slice, which holds every unit: select a service or a narrower slice".into());
     }
     if let Some(base) = name.strip_suffix(".service") {
         if base.is_empty() || base.starts_with('@') {
@@ -1557,7 +1550,7 @@ pub fn check_unit(name: &str) -> Result<(), String> {
         }
         if base.ends_with('@') {
             return Err(format!(
-                "{name:?} is a template: name an instance, such as {}INSTANCE.service (FR-CFG-15)",
+                "{name:?} is a template: name an instance, such as {}INSTANCE.service",
                 base
             ));
         }
@@ -1570,7 +1563,7 @@ pub fn check_unit(name: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{name:?} is neither a service nor a slice: unit selects a system service (NAME.service) or a slice (NAME.slice); user units are selected with application or launcher (FR-CFG-15)"
+        "{name:?} is neither a service nor a slice: unit selects a system service (NAME.service) or a slice (NAME.slice); user units are selected with application or launcher"
     ))
 }
 
@@ -1711,7 +1704,7 @@ fn api(cx: &mut Ctx, raw: Option<Spanned<raw::Api>>) -> Api {
         if let Err(m) = check_socket_path(p) {
             cx.err(span, "api.status_socket", m);
         } else if *p == socket {
-            cx.err(span, "api.status_socket", "must be distinct from api.socket (FR-API-1)");
+            cx.err(span, "api.status_socket", "must be distinct from api.socket");
         }
     }
     let group = a.group.unwrap_or_else(|| "polywan".into());

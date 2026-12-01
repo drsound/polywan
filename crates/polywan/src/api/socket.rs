@@ -210,7 +210,7 @@ fn identified(path: &Path, known: &[Published]) -> io::Result<Option<Published>>
                 io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!(
-                        "{} is occupied by an object PolyWAN cannot identify as its own; remove it if it is a stale socket (FR-API-1)",
+                        "{} is occupied by an object PolyWAN cannot identify as its own; remove it if it is a stale socket",
                         path.display()
                     ),
                 )
@@ -363,7 +363,7 @@ pub fn traversal(dir: &Path, access: Access) -> Traversal {
             Search::Allowed => {}
             Search::Refused => {
                 return Traversal::Refused(format!(
-                    "Allow the search of {} (chmod o+x {}), or choose a socket path in another directory. Why: {} cannot reach the socket, since the directory's mode {:o} does not let them search it (FR-API-1)",
+                    "Allow the search of {} (chmod o+x {}), or choose a socket path in another directory. Why: {} cannot reach the socket, since the directory's mode {:o} does not let them search it",
                     d.display(),
                     d.display(),
                     who(),

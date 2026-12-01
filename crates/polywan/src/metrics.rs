@@ -378,13 +378,13 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
     family(
         "polywan_outage_active",
         "gauge",
-        "1 during an outage: no path of any uplink up (FR-MAIL-5).",
+        "1 during an outage: no path of any uplink up.",
         vec![(String::new(), flag(status.notifications.outage.is_some()))],
     );
     family(
         "polywan_notifications_delayed",
         "gauge",
-        "The number of delayed email messages, combined into one backlog retried until accepted (FR-MAIL-3).",
+        "The number of delayed email messages, combined into one backlog retried until accepted.",
         vec![(
             String::new(),
             status.notifications.email.as_ref().map_or(0, |e| e.delayed).to_string(),
@@ -393,13 +393,13 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
     family(
         "polywan_offload_active",
         "gauge",
-        "1 while flow offload is active (FR-OFL-1).",
+        "1 while flow offload is active.",
         vec![(String::new(), flag(status.offload.state == "active"))],
     );
     family(
         "polywan_portal_login_active",
         "gauge",
-        "1 while the uplink's portal-login window is open (FR-PORTAL-1).",
+        "1 while the uplink's portal-login window is open.",
         status
             .uplinks
             .iter()
@@ -412,7 +412,7 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
     family(
         "polywan_offload_retirements_total",
         "counter",
-        "Completed retirements of the accelerated connections, by the cause of their batch (FR-OFL-5).",
+        "Completed retirements of the accelerated connections, by the cause of their batch.",
         crate::offload::retire::Cause::ALL
             .iter()
             .map(|c| {
@@ -430,7 +430,7 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
     family(
         "polywan_group_cgroups",
         "gauge",
-        "The control groups attached for the group (FR-GRP-1).",
+        "The control groups attached for the group.",
         status
             .groups
             .groups
@@ -441,7 +441,7 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
     family(
         "polywan_offload_evidence_update_failures_total",
         "counter",
-        "Evidence updates a full set refused: those connections stayed on the slow path (FR-OFL-4).",
+        "Evidence updates a full set refused: those connections stayed on the slow path.",
         vec![(String::new(), status.offload.evidence.failed_updates.to_string())],
     );
     let names: BTreeMap<UplinkId, &str> = status
@@ -462,7 +462,7 @@ pub fn render(status: &Status, totals: &Mutex<Totals>, failures: &Failures) -> S
         family(
             "polywan_group_attachment_failures_total",
             "counter",
-            "Failed attachments of the group's control groups (FR-GRP-1).",
+            "Failed attachments of the group's control groups.",
             status
                 .groups
                 .groups

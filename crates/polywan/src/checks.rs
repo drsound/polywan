@@ -1394,7 +1394,7 @@ pub fn identification(config: &Resolved, identification: &Identification) -> Fin
                     object,
                     format!("{what} is not used: the devices {} both have its permanent address {address}", devices(ds)),
                     format!(
-                        "Remove one of the devices or give it another address, or identify the right device with interface = \"NAME\". Why: two devices with one permanent address cannot be told apart, so PolyWAN uses neither (FR-DISC-1).{said}"
+                        "Remove one of the devices or give it another address, or identify the right device with interface = \"NAME\". Why: two devices with one permanent address cannot be told apart, so PolyWAN uses neither.{said}"
                     ),
                 );
                 if let Some(d) = f.items.last_mut() {
@@ -1412,7 +1412,7 @@ pub fn identification(config: &Resolved, identification: &Identification) -> Fin
                         object,
                         format!("{what} is not used: the device {} is named by {}", device.name, names.join(" and ")),
                         format!(
-                            "Name the device in one block only. Why: one block names it by interface, another by its permanent address, and PolyWAN uses it for neither (FR-DISC-1).{said}"
+                            "Name the device in one block only. Why: one block names it by interface, another by its permanent address, and PolyWAN uses it for neither.{said}"
                         ),
                     );
                     if let Some(d) = f.items.last_mut() {
@@ -1435,7 +1435,7 @@ pub fn identification(config: &Resolved, identification: &Identification) -> Fin
                     CheckSeverity::Info,
                     device_object(device),
                     format!("the device {} has the address {address} that {what} identifies, as its current address only", device.name),
-                    format!("To use {} for {what}, write interface = \"{}\" instead of permanent_mac. Why: a bond, bridge or VLAN inherits an adapter's address, which is not its own permanent address; PolyWAN matches permanent addresses only (FR-DISC-1)", device.name, device.name),
+                    format!("To use {} for {what}, write interface = \"{}\" instead of permanent_mac. Why: a bond, bridge or VLAN inherits an adapter's address, which is not its own permanent address; PolyWAN matches permanent addresses only", device.name, device.name),
                 );
             }
             Hint::Replaced { block: b, device } => {
@@ -1446,7 +1446,7 @@ pub fn identification(config: &Resolved, identification: &Identification) -> Fin
                     CheckSeverity::Info,
                     object,
                     format!("{what} has no device; {} has its last name, with the permanent address {address}", device.name),
-                    format!("If {} replaced the old adapter, write permanent_mac = \"{address}\" for {what}. Why: PolyWAN identifies the device by its permanent address, never by its name (FR-DISC-1)", device.name),
+                    format!("If {} replaced the old adapter, write permanent_mac = \"{address}\" for {what}. Why: PolyWAN identifies the device by its permanent address, never by its name", device.name),
                 );
             }
         }
@@ -1466,7 +1466,7 @@ pub fn identification(config: &Resolved, identification: &Identification) -> Fin
             object,
             format!("{what} names {}, which is a port of {}", device.name, port.master),
             format!(
-                "{advice}: write {line} for {what} in the PolyWAN configuration, replacing its interface or permanent_mac line. Why: a port's traffic goes through the device it belongs to, which carries the line's addresses and routes, so PolyWAN's routes and rules on {} would not be the line's (FR-CFG-12)",
+                "{advice}: write {line} for {what} in the PolyWAN configuration, replacing its interface or permanent_mac line. Why: a port's traffic goes through the device it belongs to, which carries the line's addresses and routes, so PolyWAN's routes and rules on {} would not be the line's",
                 device.name
             ),
         );
@@ -1545,7 +1545,7 @@ pub fn flowtables(
                     CheckSeverity::Error,
                     Object::new(ObjectKind::Flowtable, &ft),
                     format!("PolyWAN's flowtable {ft} is left over from an earlier run in managed firewall mode"),
-                    "Stop PolyWAN, run `polywan remove-offload` (or `polywan cleanup`) to remove it, then start PolyWAN again; while PolyWAN runs, `remove-offload` does nothing. Why: in external firewall mode PolyWAN installs no flowtable, and this one, left by a run in managed mode whose removal did not complete, still accelerates connections past PolyWAN's line choice and kill switch (FR-CT-2)".to_owned(),
+                    "Stop PolyWAN, run `polywan remove-offload` (or `polywan cleanup`) to remove it, then start PolyWAN again; while PolyWAN runs, `remove-offload` does nothing. Why: in external firewall mode PolyWAN installs no flowtable, and this one, left by a run in managed mode whose removal did not complete, still accelerates connections past PolyWAN's line choice and kill switch".to_owned(),
                 );
             }
             continue;

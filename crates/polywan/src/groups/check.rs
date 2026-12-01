@@ -80,7 +80,7 @@ impl Checked {
     }
 
     fn refusal(&self, reload: bool) -> Option<Refusal> {
-        let who = |names: &[String]| format!("terminal policies on {} need groups (FR-CFG-15)", names.join(", "));
+        let who = |names: &[String]| format!("terminal policies on {} need groups", names.join(", "));
         if self.setup.bus_missing && !self.terminal_slices.is_empty() {
             return Some(Refusal::Missing(format!(
                 "groups selected by unit need the system message bus, whose socket {} does not exist; {}: install and enable D-Bus, then restart PolyWAN",
