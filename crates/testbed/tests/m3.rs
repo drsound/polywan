@@ -4047,13 +4047,27 @@ fn as100_an_unmanaged_family_is_blocked_on_undeclared_interfaces() -> Result<()>
     // Router and forwarded IPv6 traffic runs continuously while ppp0's
     // preferred default arrives (a lower metric: the main table would then
     // choose it for every IPv6 destination), under capture.
-    let during = std::thread::scope(|sc| -> Result<Vec<testbed::traffic::ConnResult>> {
-        let traffic = sc.spawn(|| -> Result<Vec<testbed::traffic::ConnResult>> {
+    // The ICMPv6 counters that tell a late rejection's cause apart (an
+    // error rate-limited, or dropped while the client's socket was busy):
+    // a rare late rejection under two parallel suites (cur's gate, the
+    // Pi) did not recur alone nor in 20 runs under CPU load (19j).
+    let counters = |node: Node| {
+        t.ns(node)
+            .sh("nstat -az Icmp6OutDestUnreachs Icmp6InDestUnreachs Icmp6OutRateLimitHost TcpExtLockDroppedIcmps | tail -n +2 | awk '{printf \"%s=%s \", $1, $2}'")
+            .unwrap_or_default()
+    };
+    let before = [counters(Node::Router), counters(Node::Client)];
+    let start = Instant::now();
+    let during = std::thread::scope(|sc| -> Result<Vec<(Node, u128, testbed::traffic::ConnResult)>> {
+        let traffic = sc.spawn(|| -> Result<Vec<(Node, u128, testbed::traffic::ConnResult)>> {
             let mut seen = Vec::new();
             let end = Instant::now() + Duration::from_secs(3);
             while Instant::now() < end {
-                seen.extend(t.connect_to(Node::Client, &dsts, 3, false, Duration::from_millis(500))?);
-                seen.extend(t.connect_to(Node::Router, &dsts, 3, false, Duration::from_millis(500))?);
+                for node in [Node::Client, Node::Router] {
+                    let at = start.elapsed().as_millis();
+                    let c = t.connect_to(node, &dsts, 3, false, Duration::from_millis(500))?;
+                    seen.extend(c.into_iter().map(|c| (node, at, c)));
+                }
             }
             Ok(seen)
         });
@@ -4061,7 +4075,25 @@ fn as100_an_unmanaged_family_is_blocked_on_undeclared_interfaces() -> Result<()>
         r.ip("-6 route add default dev ppp0 metric 1")?;
         traffic.join().expect("the traffic thread")
     })?;
-    assert!(all_blocked(&during), "while ppp0's default arrives: {during:?}");
+    let results: Vec<_> = during.iter().map(|(_, _, c)| c.clone()).collect();
+    if !all_blocked(&results) {
+        // Whether the late one left through a line first, then why.
+        std::thread::sleep(Duration::from_millis(300));
+        no_server_traffic(&egress.since(&mark)?, "while ppp0's default arrives");
+        let late: Vec<_> = during
+            .iter()
+            .filter(|(_, _, c)| !all_blocked(std::slice::from_ref(c)))
+            .collect();
+        anyhow::bail!(
+            "while ppp0's default arrives (route added at 500 ms), {} of {} not rejected at once: {late:?}\ncounters before: router {}, client {}\nafter: router {}, client {}",
+            late.len(),
+            during.len(),
+            before[0],
+            before[1],
+            counters(Node::Router),
+            counters(Node::Client)
+        );
+    }
     let blocked = |what: &str| -> Result<()> {
         let forwarded = t.connect_to(Node::Client, &dsts, 3, false, timeout)?;
         let router = t.connect_to(Node::Router, &dsts, 3, false, timeout)?;
