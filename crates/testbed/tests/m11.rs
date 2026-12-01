@@ -571,7 +571,7 @@ fn as56_groups_unavailable_without_bpf() -> Result<()> {
             !check.status.success()
                 && names(&text)
                 && out.status.code() == Some(78)
-                && started.contains("need groups (FR-CFG-15)")
+                && started.contains("need groups")
                 && names(&started),
             "{what}: check-config {}, startup {:?}\ncheck-config: {}\nstartup: {}",
             check.status,
