@@ -481,6 +481,27 @@ fn across(cx: &mut Ctx, c: &Config, routing: Option<&Range<usize>>, firewall: Op
             );
         }
     }
+    // FR-CFG-12: an uplink named by the name systemd gives a USB device
+    // after its address, an address the device chose itself (a phone's
+    // tethering): the name changes when the address does.
+    for u in &c.uplinks {
+        if let Identity::Interface(name) = &u.identity
+            && follows_chosen_address(name)
+        {
+            cx.push(
+                None,
+                format!("uplink {:?}", u.name),
+                format!(
+                    "uplink {} is identified by the name {name}, which follows the device's address",
+                    u.name
+                ),
+                "Give the device a fixed name and write that name: \"polywan interfaces\" shows how while the device is plugged in. Why: the name contains an address the device chose itself, as a phone's USB tethering does; such a device may change its address when it restarts, and its name with it.",
+                Code::InterfaceNameFollowsAddress,
+                CheckSeverity::Info,
+                Object::new(ObjectKind::Uplink, &u.name),
+            );
+        }
+    }
     // FR-CFG-15: groups nested by their slices' names.
     let groups = c.groups();
     let slice_names: Vec<&str> = groups
@@ -1820,6 +1841,17 @@ pub fn check_interface_name(name: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Whether `name` is `enx` and twelve hexadecimal digits whose address is
+/// locally administered: the name systemd gives a USB device after an
+/// address the device chose itself (`73-usb-net-by-mac.link`).
+fn follows_chosen_address(name: &str) -> bool {
+    name.strip_prefix("enx").is_some_and(|hex| {
+        hex.len() == 12
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+            && u8::from_str_radix(&hex[..2], 16).is_ok_and(|first| first & 0x02 != 0)
+    })
 }
 
 /// Global unicast in the sense of FR-PROBE-2: excludes unspecified,

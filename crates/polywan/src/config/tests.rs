@@ -1303,6 +1303,27 @@ fn as55_path_and_overlay_capacity() {
 }
 
 /// FR-CFG-14: no uplink with a `priority` is accepted with `no_default_lines`.
+/// FR-CFG-12: an uplink named enx and a locally administered address (a
+/// phone's tethering named after the address it chose) gets the
+/// information; a manufacturer's address, another name or a downlink
+/// none.
+#[test]
+fn an_interface_named_after_a_chosen_address_is_an_information() {
+    let named = |name: &str| MINIMAL.replacen("interface = \"wana\"", &format!("interface = \"{name}\""), 1);
+    let w = warnings(&named("enx1ecdaf847d3f"));
+    assert_eq!(codes(&w), [Code::InterfaceNameFollowsAddress]);
+    assert_eq!(w[0].severity, CheckSeverity::Info);
+    assert!(
+        w[0].detail.starts_with("Give the device a fixed name"),
+        "{}",
+        w[0].detail
+    );
+    crate::doc::testing::expect_code(&findings(&w), Code::InterfaceNameFollowsAddress);
+    for other in ["enxd037450a1b2c", "enx1ecdaf847d3", "phone0", "enx1ecdaf847d3g"] {
+        assert!(warnings(&named(other)).is_empty(), "{other}");
+    }
+}
+
 #[test]
 fn no_default_lines_is_a_warning() {
     let w = warnings(&MINIMAL.replace("priority = 1\n", ""));

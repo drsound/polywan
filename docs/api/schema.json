@@ -417,6 +417,7 @@
         "identity_hint_inherited_address",
         "identity_hint_replaced_device",
         "interface_is_port",
+        "interface_name_follows_address",
         "gateway_hidden_by_vpn",
         "ra_observation_unavailable",
         "gateway_nexthop_group",
@@ -2351,6 +2352,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "interface_name_follows_address": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "ipv6_gateway_missing": {
               "format": "uint64",
               "minimum": 0,
@@ -2927,6 +2933,29 @@
       ],
       "type": "string"
     },
+    "FixedName": {
+      "description": "A fixed name for a device whose name follows the address it chose: the\nname, then `interface = \"NAME\"` in the configuration.",
+      "properties": {
+        "contents": {
+          "description": "Its contents: the device matched by its USB serial number, or by its\nvendor when the serial number is missing or not plain letters and\ndigits; never by the product, which a phone changes with its USB\nmode.",
+          "type": "string"
+        },
+        "file": {
+          "description": "The systemd link file to create, which sorts before the\ndistribution's own (`73-usb-net-by-mac.link` names a USB device by\nits address).",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name to give (`phone0`, or the first free number).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "file",
+        "contents"
+      ],
+      "type": "object"
+    },
     "FlowtableCounters": {
       "description": "The connections the flowtable held at the last sample (FR-OFL-11),\nfrom conntrack: approximate, since connections enter and leave it all\nthe time.",
       "properties": {
@@ -3498,6 +3527,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "interface_name_follows_address": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
             "ipv6_gateway_missing": {
               "format": "uint64",
               "minimum": 0,
@@ -3947,7 +3981,7 @@
           ]
         },
         "address_note": {
-          "description": "`no_permanent_address`, `differs_from_permanent` or\n`locally_administered_differs_from_permanent`; absent when the\ncurrent address is the permanent one or the device has none.",
+          "description": "`no_permanent_address`, `differs_from_permanent`,\n`locally_administered_differs_from_permanent` or\n`chosen_by_device` (a USB device whose permanent address is locally\nadministered: it chose the address itself, as a phone's tethering\ndoes, and may change it when it restarts); absent when the current\naddress is the permanent one or the device has none.",
           "type": [
             "string",
             "null"
@@ -3966,6 +4000,17 @@
             "$ref": "#/$defs/DefaultRoute"
           },
           "type": "array"
+        },
+        "fixed_name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FixedName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a USB device that chose its own address and whose name follows\nthat address (`enx` and the address), the fixed name to give it\nfirst, with the systemd link file that gives it."
         },
         "identify_instead": {
           "description": "For a port, the devices to identify instead: the first up its chain\nof masters that is not a port, then the VLAN devices over it that\nhave an address of broader scope than link-local; empty for a port of\nOpen vSwitch, whose bridge the kernel does not name.",
@@ -3991,7 +4036,7 @@
           "type": "string"
         },
         "line": {
-          "description": "The line that identifies it in the configuration; absent when no\nline can (a name the configuration does not accept, no permanent\naddress of its own) or should (a port).",
+          "description": "The line that identifies it in the configuration; absent when no\nline can (a name the configuration does not accept, no permanent\naddress of its own) or should (a port, a device whose name follows\nthe address it chose: [`Interface::fixed_name`]).",
           "type": [
             "string",
             "null"

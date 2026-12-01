@@ -2,7 +2,7 @@
 
 A laptop or a desktop with Ethernet at the desk, Wi-Fi and a phone's tethering. There is no `[[downlink]]`, so PolyWAN runs in **host mode**: it routes only the machine's own connections and never changes IP forwarding ([host mode](../configuration.md#host-mode)). NetworkManager keeps configuring the connections as usual; how PolyWAN follows it is in [living with NetworkManager](../how-it-works.md#living-with-networkmanager).
 
-What was tested: the configuration is validated by the test suite; host mode, applications and launchers run on the desktop virtual machine targets (GNOME, Fedora Workstation, Omarchy); on a real laptop, the identification of a USB Ethernet dock without its cable, of Wi-Fi while its address was randomised, and of a phone's tethering across repeated toggles and an unplug and replug.
+What was tested: the configuration is validated by the test suite; host mode, applications and launchers run on the desktop virtual machine targets (GNOME, Fedora Workstation, Omarchy); on a real laptop, the identification of a USB Ethernet dock without its cable, of Wi-Fi while its address was randomised, and of a phone's tethering, given the fixed name `polywan interfaces` shows, across repeated toggles, an unplug and replug, another USB port, and a restart in which the phone chose another address.
 
 ```toml host-mode
 # Ethernet at the desk, preferred while it works.
@@ -29,14 +29,15 @@ priority = 2
 
 [uplink.ipv6]
 
-# The phone's USB tethering, metered. A phone may change its address from
-# one connection to the next: if yours does, identify it by its interface's
-# name, as here, with the name "polywan interfaces" shows on your laptop. Without
-# a priority it carries only what a strategy or policy sends to it.
+# The phone's USB tethering, metered. A phone may change its address when
+# it restarts, and on some systems its interface's name with it: where
+# that is so, "polywan interfaces" says it and shows how to give the phone
+# a fixed name, here phone0. Without a priority it carries only what a
+# strategy or policy sends to it.
 [[uplink]]
 name = "phone"
 description = "Phone, USB tethering (metered)"
-interface = "usb0"
+interface = "phone0"
 
 [uplink.ipv4]
 

@@ -50,9 +50,12 @@ pub struct Interface {
     pub address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub permanent_address: Option<String>,
-    /// `no_permanent_address`, `differs_from_permanent` or
-    /// `locally_administered_differs_from_permanent`; absent when the
-    /// current address is the permanent one or the device has none.
+    /// `no_permanent_address`, `differs_from_permanent`,
+    /// `locally_administered_differs_from_permanent` or
+    /// `chosen_by_device` (a USB device whose permanent address is locally
+    /// administered: it chose the address itself, as a phone's tethering
+    /// does, and may change it when it restarts); absent when the current
+    /// address is the permanent one or the device has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address_note: Option<&'static str>,
     /// The IP addresses with their prefix lengths.
@@ -65,9 +68,15 @@ pub struct Interface {
     pub role: Option<String>,
     /// The line that identifies it in the configuration; absent when no
     /// line can (a name the configuration does not accept, no permanent
-    /// address of its own) or should (a port).
+    /// address of its own) or should (a port, a device whose name follows
+    /// the address it chose: [`Interface::fixed_name`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+    /// For a USB device that chose its own address and whose name follows
+    /// that address (`enx` and the address), the fixed name to give it
+    /// first, with the systemd link file that gives it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed_name: Option<FixedName>,
     /// A port's immediate master: the bridge, bond, team or Open vSwitch
     /// datapath it belongs to (§9).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,6 +91,32 @@ pub struct Interface {
     #[serde(skip)]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub port: Option<identify::Port>,
+}
+
+/// A fixed name for a device whose name follows the address it chose: the
+/// name, then `interface = "NAME"` in the configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FixedName {
+    /// The name to give (`phone0`, or the first free number).
+    pub name: String,
+    /// The systemd link file to create, which sorts before the
+    /// distribution's own (`73-usb-net-by-mac.link` names a USB device by
+    /// its address).
+    pub file: String,
+    /// Its contents: the device matched by its USB serial number, or by its
+    /// vendor when the serial number is missing or not plain letters and
+    /// digits; never by the product, which a phone changes with its USB
+    /// mode.
+    pub contents: String,
+}
+
+/// What sysfs says of a USB network device: its USB device's serial number
+/// and vendor id, as udev's `ID_SERIAL_SHORT` and `ID_VENDOR_ID` give them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Usb {
+    pub serial: Option<String>,
+    pub vendor_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -122,8 +157,14 @@ pub struct Observed<'a> {
 }
 
 /// The interfaces of `seen`; `wifi` says whether a device is a wireless
-/// one; the roles from `config` when given.
-pub fn list(seen: &Observed<'_>, wifi: impl Fn(&str) -> bool, config: Option<&Config>) -> Vec<Interface> {
+/// one, `usb` what sysfs says of a USB device; the roles from `config`
+/// when given.
+pub fn list(
+    seen: &Observed<'_>,
+    wifi: impl Fn(&str) -> bool,
+    usb: impl Fn(&str) -> Option<Usb>,
+    config: Option<&Config>,
+) -> Vec<Interface> {
     // The roles, by the matcher the daemon uses.
     let mut roles: BTreeMap<u32, String> = BTreeMap::new();
     if let Some(c) = config {
@@ -157,8 +198,19 @@ pub fn list(seen: &Observed<'_>, wifi: impl Fn(&str) -> bool, config: Option<&Co
             let current = (!l.stack.address.is_empty())
                 .then(|| tunnel.map_or_else(|| address_text(&l.stack.address), |a| a.to_string()));
             let permanent = l.permanent_address.as_deref().map(address_text);
+            // A USB device whose permanent address is locally administered
+            // chose it itself (a phone's tethering: Android draws one,
+            // possibly again at each restart): never offered as its
+            // identity.
+            let chosen = l
+                .permanent_address
+                .as_deref()
+                .is_some_and(|p| p.len() == 6 && p[0] & 0x02 != 0)
+                .then(|| usb(&l.name))
+                .flatten();
             let address_note = match (&l.permanent_address, current.is_some()) {
                 _ if tunnel.is_some() => None,
+                (Some(p), true) if chosen.is_some() && *p == l.stack.address => Some("chosen_by_device"),
                 (None, true) => Some("no_permanent_address"),
                 (Some(p), true) if *p != l.stack.address => Some(if l.stack.address[0] & 0x02 != 0 {
                     "locally_administered_differs_from_permanent"
@@ -185,6 +237,10 @@ pub fn list(seen: &Observed<'_>, wifi: impl Fn(&str) -> bool, config: Option<&Co
                 })
                 .collect();
             default_routes.sort_by_key(|r| (r.family, r.metric));
+            let fixed_name = chosen
+                .as_ref()
+                .filter(|_| port.is_none() && follows_address(l))
+                .and_then(|u| fixed_name(u, seen.links));
             Interface {
                 name: shown(&l.name),
                 index: l.index,
@@ -200,7 +256,12 @@ pub fn list(seen: &Observed<'_>, wifi: impl Fn(&str) -> bool, config: Option<&Co
                     .collect(),
                 default_routes,
                 role: roles.get(&l.index).cloned(),
-                line: if port.is_some() { None } else { line_for(l, seen.links) },
+                line: if port.is_some() || fixed_name.is_some() {
+                    None
+                } else {
+                    line_for(l, seen.links, chosen.is_some())
+                },
+                fixed_name,
                 identify_instead: port
                     .as_ref()
                     .map_or_else(Vec::new, |p| p.names().into_iter().map(shown).collect()),
@@ -229,10 +290,11 @@ fn kind_of(l: &ObservedLink, wifi: impl Fn(&str) -> bool) -> &'static str {
 }
 
 /// `permanent_mac = "…"` when the matcher would match this device alone by
-/// its permanent address, `interface = "…"` otherwise, when the
-/// configuration accepts its name (C11; such a name needs no quoting).
-fn line_for(l: &ObservedLink, links: &BTreeMap<u32, ObservedLink>) -> Option<String> {
-    if let Some(Ok(mac)) = l.permanent_address.as_deref().map(<[u8; 6]>::try_from) {
+/// its permanent address and the device did not choose that address
+/// (`chosen`), `interface = "…"` otherwise, when the configuration
+/// accepts its name (C11; such a name needs no quoting).
+fn line_for(l: &ObservedLink, links: &BTreeMap<u32, ObservedLink>, chosen: bool) -> Option<String> {
+    if !chosen && let Some(Ok(mac)) = l.permanent_address.as_deref().map(<[u8; 6]>::try_from) {
         let identity = Identity::PermanentMac(MacAddr(mac));
         let (matched, _) = identify::matches([(Block::Downlink(0), &identity)], links);
         if matches!(matched.get(&Block::Downlink(0)), Some(Match::Device(d)) if d.index == l.index) {
@@ -242,6 +304,62 @@ fn line_for(l: &ObservedLink, links: &BTreeMap<u32, ObservedLink>) -> Option<Str
     crate::config::check_interface_name(&l.name)
         .is_ok()
         .then(|| format!("interface = \"{}\"", l.name))
+}
+
+/// Whether the device's name is `enx` and its permanent address, as
+/// systemd names a USB device by its address (`73-usb-net-by-mac.link`):
+/// the name changes when the address does.
+fn follows_address(l: &ObservedLink) -> bool {
+    l.permanent_address.as_deref().is_some_and(|p| {
+        let hex: String = p.iter().map(|b| format!("{b:02x}")).collect();
+        l.name.strip_prefix("enx") == Some(hex.as_str())
+    })
+}
+
+/// Whether `s` is plain letters and digits, as a match on a udev property
+/// needs no quoting.
+fn plain(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// The fixed name for a USB device: `phone0`, or the first number no
+/// device has, matched by its serial number, or by its vendor; none when
+/// sysfs gives neither in a plain form.
+fn fixed_name(u: &Usb, links: &BTreeMap<u32, ObservedLink>) -> Option<FixedName> {
+    let matcher = match (&u.serial, &u.vendor_id) {
+        (Some(s), _) if plain(s) => format!("ID_SERIAL_SHORT={s}"),
+        (_, Some(v)) if plain(v) => format!("ID_VENDOR_ID={v}"),
+        _ => return None,
+    };
+    let name = (0..)
+        .map(|n| format!("phone{n}"))
+        .find(|n| links.values().all(|l| l.name != *n))?;
+    Some(FixedName {
+        file: format!("/etc/systemd/network/10-{name}.link"),
+        contents: format!("[Match]\nProperty={matcher}\n[Link]\nName={name}\n"),
+        name,
+    })
+}
+
+/// What sysfs says of `name` when it is a USB device: the interface's
+/// device is a USB interface, whose parent is the USB device.
+fn usb_of(name: &str) -> Option<Usb> {
+    let device = Path::new("/sys/class/net").join(name).join("device");
+    let subsystem = std::fs::read_link(device.join("subsystem")).ok()?;
+    if subsystem.file_name()? != "usb" {
+        return None;
+    }
+    let parent = std::fs::canonicalize(&device).ok()?.parent()?.to_path_buf();
+    let read = |f: &str| {
+        std::fs::read_to_string(parent.join(f))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    Some(Usb {
+        serial: read("serial"),
+        vendor_id: read("idVendor"),
+    })
 }
 
 /// The human listing.
@@ -267,6 +385,7 @@ pub fn text(l: &Listing) -> String {
                     " (differs from its permanent address {})",
                     i.permanent_address.as_deref().unwrap_or("")
                 ),
+                Some("chosen_by_device") => " (chosen by the device; may change when it restarts)".to_owned(),
                 Some(_) => format!(
                     " (locally administered; differs from its permanent address {})",
                     i.permanent_address.as_deref().unwrap_or("")
@@ -294,15 +413,28 @@ pub fn text(l: &Listing) -> String {
         if let Some(r) = &i.role {
             out += &format!("  in the configuration: {r}\n");
         }
-        match (&i.line, &i.port) {
-            (_, Some(port)) => {
+        match (&i.line, &i.port, &i.fixed_name) {
+            (_, Some(port), _) => {
                 out += &format!(
                     "  a port of {}: {} (a port's traffic goes through the device it belongs to)\n",
                     shown(&port.master),
                     shown(&port.advice(&i.name))
                 );
             }
-            (Some(line), _) => out += &format!("  to identify it: {line}\n"),
+            (Some(line), _, _) => out += &format!("  to identify it: {line}\n"),
+            (None, None, Some(f)) => {
+                out += &format!(
+                    "  to identify it: give it a fixed name, then write interface = \"{}\". Create {} with the four lines below, then unplug the device and plug it in again.\n",
+                    f.name, f.file
+                );
+                for l in f.contents.lines() {
+                    out += &format!("      {l}\n");
+                }
+                out += &format!(
+                    "    Why: this USB device, probably a phone's tethering, chooses its own address and may change it when it restarts, and here its name follows its address. If its address never changes, permanent_mac = \"{}\" works too.\n",
+                    i.permanent_address.as_deref().unwrap_or("")
+                );
+            }
             _ => {
                 out += "  to identify it: no line can (rename the device: the configuration accepts names of 1 to 15 characters among A-Z a-z 0-9 _ - . : +)\n"
             }
@@ -447,7 +579,7 @@ fn assemble(sys: &crate::system::System, cfg: Option<&Config>, state: ConfigRead
         d.join("wireless").exists() || d.join("phy80211").exists()
     };
     Listing {
-        interfaces: list(&seen, wifi, cfg),
+        interfaces: list(&seen, wifi, usb_of, cfg),
         config: state,
     }
 }
@@ -536,7 +668,7 @@ mod tests {
             addresses: Vec::new(),
             routes: vec![&route],
         };
-        let l = list(&seen, |n| n == "wlan0", Some(&config));
+        let l = list(&seen, |n| n == "wlan0", |_| None, Some(&config));
         let by = |n: &str| l.iter().find(|i| i.name == n).unwrap();
         assert!(l.iter().all(|i| i.name != "lo"));
         let wana = by("wana");
@@ -632,7 +764,7 @@ mod tests {
             addresses: vec![&on_vlan],
             routes: Vec::new(),
         };
-        let l = list(&seen, |_| false, Some(&config));
+        let l = list(&seen, |_| false, |_| None, Some(&config));
         let by = |n: &str| l.iter().find(|i| i.name == n).unwrap();
         let eno1 = by("eno1");
         assert_eq!(
@@ -685,7 +817,7 @@ mod tests {
             routes: Vec::new(),
         };
         let l = Listing {
-            interfaces: list(&seen, |_| false, None),
+            interfaces: list(&seen, |_| false, |_| None, None),
             config: ConfigRead::Read,
         };
         let by = |n: &str| l.interfaces.iter().find(|i| i.name == n).unwrap();
@@ -700,5 +832,111 @@ mod tests {
             !shown.contains("95:70:70:70") && !shown.contains("hardware address"),
             "{shown}"
         );
+    }
+
+    /// A phone's USB tethering (H2, AS-99): a USB device whose permanent
+    /// address is locally administered is never offered `permanent_mac`;
+    /// named `enx` and that address, it gets the fixed-name advice (by its
+    /// serial number, by its vendor without a plain one, phone1 when phone0
+    /// exists) and no line; named otherwise, its name. A USB dock with its
+    /// manufacturer's address keeps `permanent_mac`.
+    #[test]
+    fn as99_a_device_that_chose_its_address_gets_a_fixed_name() {
+        let phone = [0x1e, 0xcd, 0xaf, 0x84, 0x7d, 0x3f];
+        let other = [0x2a, 0x01, 0x02, 0x03, 0x04, 0x05];
+        let dock = [0xd0, 0x37, 0x45, 0x0a, 0x1b, 0x2c];
+        let mut links = BTreeMap::new();
+        for l in [
+            link(2, "enx1ecdaf847d3f", None, &phone, Some(&phone)),
+            link(3, "usb0", None, &other, Some(&other)),
+            link(4, "enxd037450a1b2c", None, &dock, Some(&dock)),
+            link(
+                5,
+                "enx2a0102030406",
+                None,
+                &[0x2a, 1, 2, 3, 4, 6],
+                Some(&[0x2a, 1, 2, 3, 4, 6]),
+            ),
+            link(
+                6,
+                "phone0",
+                None,
+                &[0x52, 0x54, 0, 0, 0, 9],
+                Some(&[0x52, 0x54, 0, 0, 0, 9]),
+            ),
+        ] {
+            links.insert(l.index, l);
+        }
+        let seen = Observed {
+            links: &links,
+            addresses: Vec::new(),
+            routes: Vec::new(),
+        };
+        let usb = |n: &str| match n {
+            "enx1ecdaf847d3f" | "usb0" | "enxd037450a1b2c" => Some(Usb {
+                serial: Some("4A161FDAQ000XY".into()),
+                vendor_id: Some("18d1".into()),
+            }),
+            "enx2a0102030406" => Some(Usb {
+                serial: Some("serial with spaces".into()),
+                vendor_id: Some("18d1".into()),
+            }),
+            _ => None,
+        };
+        let l = list(&seen, |_| false, usb, None);
+        let by = |n: &str| l.iter().find(|i| i.name == n).unwrap();
+        let p = by("enx1ecdaf847d3f");
+        assert_eq!((p.address_note, p.line.as_deref()), (Some("chosen_by_device"), None));
+        let f = p.fixed_name.as_ref().unwrap();
+        assert_eq!(
+            (f.name.as_str(), f.file.as_str(), f.contents.as_str()),
+            (
+                "phone1",
+                "/etc/systemd/network/10-phone1.link",
+                "[Match]\nProperty=ID_SERIAL_SHORT=4A161FDAQ000XY\n[Link]\nName=phone1\n"
+            ),
+            "phone0 is taken"
+        );
+        let u = by("usb0");
+        assert_eq!(
+            (u.address_note, u.line.as_deref(), u.fixed_name.is_none()),
+            (Some("chosen_by_device"), Some("interface = \"usb0\""), true),
+            "a name that does not follow the address"
+        );
+        let d = by("enxd037450a1b2c");
+        assert_eq!(
+            (d.address_note, d.line.as_deref(), d.fixed_name.is_none()),
+            (None, Some("permanent_mac = \"d0:37:45:0a:1b:2c\""), true),
+            "a manufacturer's address"
+        );
+        assert!(
+            by("enx2a0102030406")
+                .fixed_name
+                .as_ref()
+                .unwrap()
+                .contents
+                .contains("Property=ID_VENDOR_ID=18d1\n"),
+            "a serial number that is not plain"
+        );
+        let json = serde_json::to_value(p).unwrap();
+        assert!(json.get("line").is_none(), "{json}");
+        assert_eq!(json["fixed_name"]["name"], "phone1");
+        let t = text(&Listing {
+            interfaces: l.clone(),
+            config: ConfigRead::Read,
+        });
+        assert!(
+            t.contains("  hardware address 1e:cd:af:84:7d:3f (chosen by the device; may change when it restarts)\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("  to identify it: give it a fixed name, then write interface = \"phone1\". Create /etc/systemd/network/10-phone1.link with the four lines below, then unplug the device and plug it in again.\n      [Match]\n      Property=ID_SERIAL_SHORT=4A161FDAQ000XY\n      [Link]\n      Name=phone1\n    Why: this USB device"),
+            "{t}"
+        );
+        assert!(
+            t.contains("If its address never changes, permanent_mac = \"1e:cd:af:84:7d:3f\" works too.\n"),
+            "{t}"
+        );
+        assert!(!t.contains("1e:cd:af:84:7d:3f (permanent)"), "{t}");
     }
 }

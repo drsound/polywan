@@ -358,6 +358,14 @@ An uplink or downlink names a device that is a port of another one: it has a mas
 
 **Remedy:** Identify the device the finding names instead, with `interface = "NAME"`: the bridge or bond at the top (the bridge over a bond, not the bond), or the VLAN device over it that carries the line's addresses. For a port of Open vSwitch, name the internal interface of its bridge that carries the line's addresses, often the bridge's own; `ovs-vsctl iface-to-br PORT` names the bridge. `polywan interfaces` shows the same advice for every port.
 
+#### `interface_name_follows_address`
+
+*Severity:* info. *Reported in:* check-config, the startup log.
+
+An uplink is identified by a name of the form `enx` followed by twelve hexadecimal digits, the name systemd gives a USB network device after its hardware address, and that address is locally administered: the device chose it itself, as a phone's USB tethering does. Such a device may choose another address when it restarts, and then gets another name, which the configuration no longer matches. PolyWAN uses the device as configured while the name stays.
+
+**Remedy:** Give the device a fixed name and write that name in `interface`. `polywan interfaces` shows how while the device is plugged in: a systemd link file that matches the device by its USB serial number (or its vendor) and names it, for example `phone0`; then unplug the device and plug it in again.
+
 #### `gateway_hidden_by_vpn`
 
 *Severity:* warning. *Reported in:* the status, check-config.

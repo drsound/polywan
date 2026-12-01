@@ -4,7 +4,7 @@ PolyWAN changes a machine's routing, firewall and system settings while other so
 
 ## Acceptance scenarios in network namespaces
 
-The [specification](../SPEC.md) lists 101 acceptance scenarios, and every one has a test; each of the 132 finding codes PolyWAN can report is expected by at least one test. The tests run the real daemon in a topology of network namespaces: a router, clients on its downlinks, three dual-stack providers (DHCP, a provider behind carrier-grade NAT, and PPPoE) and an internet with the probe targets, VPN servers and a Tailscale control server. They fail lines by carrier loss, silent loss of the upstream, packet loss and delay, one family only, and flapping, and check what reaches the providers packet by packet.
+The [specification](../SPEC.md) lists 101 acceptance scenarios, and every one has a test; each of the 133 finding codes PolyWAN can report is expected by at least one test. The tests run the real daemon in a topology of network namespaces: a router, clients on its downlinks, three dual-stack providers (DHCP, a provider behind carrier-grade NAT, and PPPoE) and an internet with the probe targets, VPN servers and a Tailscale control server. They fail lines by carrier loss, silent loss of the upstream, packet loss and delay, one family only, and flapping, and check what reaches the providers packet by packet.
 
 A run on one machine first executes 53 tests of the harness and of the kernel interfaces; then the 378 scenario tests three times, once for each of three placements of PolyWAN's bits in the packet mark, so that no test passes because of where the bits happen to be; then, for each placement, 26 timing tests one at a time, on an otherwise idle machine: 1,265 tests in all. The suite runs on the current kernels (Debian 13 with Linux 7.1, Ubuntu 26.04 with Linux 7.0) and on the minimum supported system (Debian 12 with Linux 6.1 and nftables 1.0.6). On Debian 13 and Ubuntu 26.04 the scenarios also run with the daemon under the packaged systemd unit, together with the tests that need the unit.
 
@@ -16,7 +16,7 @@ The test harness is described in [crates/testbed/README.md](../crates/testbed/RE
 
 ## Distributions in virtual machines
 
-Some behaviour depends on the whole system: the network manager, the service manager, SELinux, Secure Boot, the desktop, the packages. A second level of tests installs PolyWAN's packages on ten virtual machine targets, each restored to a clean snapshot before a run, and checks 44 cases across them, each on the machines whose capabilities it needs:
+Some behaviour depends on the whole system: the network manager, the service manager, SELinux, Secure Boot, the desktop, the packages. A second level of tests installs PolyWAN's packages on ten virtual machine targets, each restored to a clean snapshot before a run, and checks 45 cases across them, each on the machines whose capabilities it needs:
 
 | Machine | Kernel | Role |
 |---|---|---|
@@ -32,6 +32,8 @@ Some behaviour depends on the whole system: the network manager, the service man
 | Debian 13 on 32-bit ARM (emulated) | 6.12 | router |
 
 The cases cover the lines as each distribution configures them (systemd-networkd, NetworkManager, ifupdown, pppd), Wi-Fi through a simulated radio, suspend and resume, power loss, WireGuard VPNs started by NetworkManager, tailscaled's service started and queried before its login, the packages' installation, upgrade and removal for `.deb`, `.rpm` and the AUR, and desktop applications under local policies.
+
+Before every release, the processor and memory workloads measured on the Raspberry Pi also run on the Debian 13 server machine: the daemon with four lines for ten minutes, and the largest configuration under reloads, route floods, line flaps and offloaded traffic. A release fails if the daemon's memory with four lines exceeds 30 MiB or its watchdog keep-alives fall more than 10 seconds behind, and a corrective release also fails if a value exceeds 125% of what 2.1 measured on the same machine, twice in a row.
 
 A kernel canary runs the tests that depend most on the kernel's interfaces on a release candidate of the next Linux release, so that a change of behaviour is found before users meet it; for 2.1 it passed on Linux 7.4-rc3.
 

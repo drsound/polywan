@@ -316,6 +316,20 @@ fn hook_arguments_are_whole_tokens_of_any_length() {
     assert_eq!(c.text("xs3cr3t-T0ken"), "xs3cr3t-T0ken");
 }
 
+/// A USB serial number of the interfaces' fixed-name advice is redacted,
+/// also when the addresses are kept.
+#[test]
+fn serial_numbers_are_redacted() {
+    for keep in [false, true] {
+        let mut c = Redactor::new(keep);
+        c.serial("4A161FDAQ000XY");
+        assert_eq!(
+            c.text("Property=ID_SERIAL_SHORT=4A161FDAQ000XY\nName=phone0"),
+            "Property=ID_SERIAL_SHORT=<serial number>\nName=phone0"
+        );
+    }
+}
+
 #[test]
 fn overlapping_matches_remove_the_union() {
     let mut c = r();

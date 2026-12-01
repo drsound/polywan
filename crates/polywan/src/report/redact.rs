@@ -21,6 +21,8 @@ pub const PRIVATE_KEY: &str = "<private key removed>";
 pub const ARGUMENT: &str = "<argument removed>";
 /// The placeholder of a host name.
 pub const HOSTNAME: &str = "<hostname>";
+/// The placeholder of a USB device's serial number.
+pub const SERIAL: &str = "<serial number>";
 
 /// The labels whose value is a credential (case-insensitive).
 const LABELS: [&str; 8] = [
@@ -75,6 +77,9 @@ enum Kind {
     /// named like the same address elsewhere (Mythos I3).
     Eui64(Ipv6Addr),
     Mac([u8; 20], usize),
+    /// A USB device's serial number (the fixed-name advice of
+    /// `interfaces`): a hardware identifier, like a hardware address.
+    Serial,
 }
 
 impl Kind {
@@ -89,7 +94,7 @@ impl Kind {
             Kind::Host => 5,
             Kind::V4(_) | Kind::Mapped(_) | Kind::V6(_) => 6,
             // A hardware address: redacted also with --keep-addresses.
-            Kind::Eui64(_) | Kind::Mac(..) => 7,
+            Kind::Eui64(_) | Kind::Mac(..) | Kind::Serial => 7,
         }
     }
 }
@@ -121,6 +126,8 @@ pub struct Redactor {
     emails: Vec<String>,
     /// The hook arguments, as configured.
     arguments: Vec<String>,
+    /// The USB serial numbers the interfaces' advice shows.
+    serials: Vec<String>,
     places: Places,
 }
 
@@ -197,6 +204,14 @@ impl Redactor {
         }
     }
 
+    /// Adds a USB device's serial number: redacted like a hardware
+    /// address, also with --keep-addresses.
+    pub fn serial(&mut self, serial: &str) {
+        if !serial.is_empty() && !self.serials.iter().any(|s| s == serial) {
+            self.serials.push(serial.to_owned());
+        }
+    }
+
     pub fn keeps_addresses(&self) -> bool {
         self.keep_addresses
     }
@@ -235,6 +250,9 @@ impl Redactor {
         }
         for h in &self.hosts {
             names(text, h, Kind::Host, true, &mut hits);
+        }
+        for s in &self.serials {
+            occurrences(text, s, |_, _| true, Kind::Serial, &mut hits);
         }
         addresses(text, self.keep_addresses, &mut hits);
         self.apply(text, hits)
@@ -277,6 +295,7 @@ impl Redactor {
             Kind::PrivateKey => PRIVATE_KEY.to_owned(),
             Kind::Credential => CREDENTIAL.to_owned(),
             Kind::Argument => ARGUMENT.to_owned(),
+            Kind::Serial => SERIAL.to_owned(),
             Kind::Host => HOSTNAME.to_owned(),
             Kind::Email(e) => format!("<email-{}>", number(&mut p.email, e.clone())),
             Kind::Server(s) => format!("<name-{}>", number(&mut p.name, s.clone())),

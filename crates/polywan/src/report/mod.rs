@@ -193,6 +193,16 @@ fn context(c: &Collected, keep_addresses: bool) -> Redactor {
     for s in &c.servers {
         r.server(s);
     }
+    // The serial numbers in the interfaces' fixed-name advice.
+    for f in c.interfaces.0.interfaces.iter().filter_map(|i| i.fixed_name.as_ref()) {
+        if let Some(s) = f
+            .contents
+            .lines()
+            .find_map(|l| l.strip_prefix("Property=ID_SERIAL_SHORT="))
+        {
+            r.serial(s);
+        }
+    }
     r
 }
 
