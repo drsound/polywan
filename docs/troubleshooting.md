@@ -24,7 +24,7 @@ What PolyWAN installed can be read with `ip rule show`, `ip -6 rule show`, `ip r
 - A local policy on groups that cannot work as configured: a service PolyWAN itself starts after ([`service_ordering_cycle`](limits.md#service_ordering_cycle)), two names of one service in two policies ([`group_conflict`](limits.md#group_conflict)), a `unit` slice that holds PolyWAN ([`config_invalid`](limits.md#config_invalid)), or groups definitively unavailable while a terminal policy names an `application` or a slice ([`groups_unavailable`](limits.md#groups_unavailable); a transient failure of the group check exits with status 1 instead).
 - A socket path (`api.socket`, `api.status_socket`) is occupied by something PolyWAN cannot identify as its own ([`listener_failed`](limits.md#listener_failed)): if it is a socket left by an earlier run that PolyWAN's record no longer names, remove it by hand.
 
-**Exit status 1**: other failures that end startup. The common ones:
+**Exit status 1**: other failures that end startup. systemd starts the daemon again 5 seconds later, without limit, so `systemctl status polywan` shows it restarting and the log repeats the same message until the cause is gone: `systemctl stop polywan` while you fix it, then start it again. The common ones:
 
 - Linux older than 6.1, or nftables older than 1.0.6 in managed firewall mode ([`platform_unsupported`](limits.md#platform_unsupported)).
 - systemd-networkd runs with `ManageForeignRoutingPolicyRules` or `ManageForeignRoutes` enabled (the default): it would delete PolyWAN's rules and routes. The message gives the fix, a drop-in `/etc/systemd/networkd.conf.d/polywan.conf` with both set to `no` in `[Network]`, followed by a restart of systemd-networkd ([`networkd_manages_foreign`](limits.md#networkd_manages_foreign)).
@@ -34,7 +34,7 @@ What PolyWAN installed can be read with `ip rule show`, `ip -6 rule show`, `ip r
 - The routing rule at priority 0 that looks up the `local` table is missing ([`local_rule_missing`](limits.md#local_rule_missing)): `ip rule add priority 0 lookup local` (`ip -6 rule` for IPv6).
 - The instance lock is held: another `polywan run`, or a `cleanup`, an offline `forget` or `notify-test --offline`, is running.
 - The group check fails transiently while local policies need groups ([`groups_unavailable`](limits.md#groups_unavailable)): start again; if it keeps failing, see its entry.
-- The drain state in `/var/lib/polywan` cannot be read (one of another format is discarded at startup, with a line in the log, and does not stop it). `polywan run --reset-state` discards the drain state and the health checkpoint, never the manifest ([run](api.md#run)).
+- The drain state in `/var/lib/polywan` cannot be read (one of another format is discarded at startup, with a line in the log, and does not stop it). `polywan run --reset-state` discards the drain state and the health checkpoint, never the manifest; [run](api.md#run) gives the steps under the packaged unit.
 - A socket's clients could not reach it (`listener_failed`): a directory on its path does not let them search it. The message names the directory and the command to run (for example `chmod o+x /srv/run`), or choose a socket path elsewhere; see [socket paths](api.md#socket-paths).
 - The metrics address cannot be bound (`listener_failed` for `metrics.listen`): another program uses it, or the address is not on this machine.
 
@@ -42,7 +42,7 @@ What PolyWAN installed can be read with `ip rule show`, `ip -6 rule show`, `ip r
 
 Start with `polywan status`.
 
-**The active set is empty** (`active ipv4: none`): new connections are rejected with ICMP unreachable (clients usually report "network unreachable"). With the default `all_down_policy = "ready"`, an empty active set means that no uplink with a `priority` is both ready and not drained. Look at the paths:
+**The active set is empty** (`active ipv4: none`): new connections that no policy, portal-login window or VPN routes are rejected with ICMP unreachable (clients usually report "network unreachable"). With the default `all_down_policy = "ready"`, an empty active set means that no uplink with a `priority` is both ready and not drained. Look at the paths:
 
 - `carrier_lost`, `interface_removed`: the interface is down or missing.
 - `address_lost`: no usable global address; for a DHCP or PPP uplink, the client has no lease yet, or lost it (see [DHCP](#dhcp-leases-not-renewed-or-not-acquired)).
@@ -55,19 +55,19 @@ Start with `polywan status`.
 
 - Your firewall drops the traffic: PolyWAN never accepts anything on your behalf. With a `forward` chain whose policy is `drop`, accept the traffic between the downlinks and the uplinks there; with Docker, in its `DOCKER-USER` chain. When PolyWAN suspects this, the status shows [`forwarding_blocked`](limits.md#forwarding_blocked) for the downlink and family, naming the chains whose policy is `drop`.
 - `nat = "none"` on a path whose provider does not route your LAN prefix, or a second source NAT in your own tables (see [NAT](how-it-works.md#nat)).
-- The destination is covered by a route of the main table, for example a VPN or a static route, and does not use PolyWAN at all (the [main bypass](how-it-works.md#the-main-bypass)).
+- The destination is covered by a route of the main table longer than /1 (/7 for IPv6), for example a VPN's or a static route, and does not use PolyWAN at all (the [main bypass](how-it-works.md#the-main-bypass)).
 - A foreign rule with a priority below `rule_priority_base` matches the traffic: `check-config` lists them.
 - A path is `up` and active but its uplink does not carry traffic beyond what the probes reach: see [an uplink is up although it does not work](#an-uplink-is-up-although-it-does-not-work).
 
 ## Services of the router stop working when every uplink is down
 
-DNS resolution, time synchronisation, package downloads and VPN clients of the router open connections that are not bound to an uplink. Like the LAN's, they use the active set, and they are rejected while it is empty. This is intended: no default route of the operating system is ever used behind PolyWAN's back. They work again as soon as a path is usable. A program that must reach a host through a given uplink whatever its health can bind to that uplink's address (for example `ping -I 203.0.113.10`): such traffic follows that uplink while it is ready, also when drained.
+DNS resolution, time synchronisation, package downloads and VPN clients of the router open connections that are not bound to an uplink. Like the LAN's, they use the active set unless a local policy, a portal-login window or a VPN routes them, and those that reach an empty active set are rejected (the kernel can retry an IPv6 connection from another address: [IPv6 traffic of the router leaves through a drained line](#ipv6-traffic-of-the-router-leaves-through-a-drained-line)). This is intended: no default route of the operating system is ever used behind PolyWAN's back. They work again as soon as a path is usable. A program that must reach a host through a given uplink whatever its health can bind to that uplink's address (for example `ping -I 203.0.113.10`): such traffic follows that uplink while it is ready, also when drained.
 
 Traffic bound to an interface instead of an address (`ping -I wan0`, `SO_BINDTODEVICE`) behaves differently: PolyWAN only guarantees that it does not leave through another interface. When the uplink's table has no usable route, the kernel sends IPv4 traffic bound to the interface on-link, as if the destination were on the local network (so ARP requests for an internet address appear on the uplink and the packets are lost), and IPv6 traffic fails with "network unreachable" or picks a source address of another interface; see [traffic of the router itself](how-it-works.md#traffic-of-the-router-itself).
 
 ## An uplink goes down although it works
 
-The path is `down` with reason `probe_failed` (fewer than `required_reachable` targets answered in `fall` rounds in a row) or `degraded` (a quality gate was violated). Look at its statistics in `polywan status`, and at `polywan_probe_samples_total` by target if metrics are enabled.
+The path is `down` with reason `probe_failed` (fewer than `required_reachable` targets answered in `fall` rounds in a row) or `quality_degraded` (a quality gate was violated). Look at its statistics in `polywan status`, and at `polywan_probe_samples_total` by target if metrics are enabled.
 
 - The provider filters ICMP, or the targets drop it from your addresses: use TCP targets, such as `tcp:1.1.1.1:443`. When every ping of a path that is down goes unanswered, PolyWAN tries TCP connections to port 443 of the same targets, 30 seconds after the path went down and every 10 minutes after that, without changing its health; if enough of them succeed, the status shows [`ping_unanswered`](limits.md#ping_unanswered) with the TCP targets to configure. A network with a login page can also answer TCP connections to any address, which is why the default targets stay ICMP: run `polywan portal-login` with the line's name in that case instead.
 - One target is unreachable through this provider: replace it, or keep more targets than `required_reachable`.
@@ -84,7 +84,7 @@ The path is `down` with reason `probe_failed` (fewer than `required_reachable` t
 
 ## An uplink flaps up and down
 
-Look at the transitions in `polywan events`. Raise `fall` and `rise`, or `required_reachable` with more targets; if `degraded` alternates with `probes_recovered`, the gate is close to the link's normal behaviour. Carrier flaps (`carrier_lost`) come from the link itself, its cable or the modem.
+Look at the transitions in `polywan events`. Raise `fall` and `rise`, or add targets so that more of them than `required_reachable` remain; if `quality_degraded` alternates with `probes_recovered`, the gate is close to the link's normal behaviour. Carrier flaps (`carrier_lost`) come from the link itself, its cable or the modem.
 
 ## An IPv6 path never becomes ready
 
@@ -121,7 +121,34 @@ The path is `down` and not ready with reason `gateway_lost` or `address_lost`. P
 
 ## Flow offload is suspended
 
-`polywan status --details` shows flow offload's state; while it is `suspended`, every reason with its code and since when, and `check-config` reports the same causes for a candidate configuration, as causes that would suspend it. Each finding names the rule, interface or route and its remedy. With `flow_offload = "auto"` (the default) every cause suspends offload until it is gone, and offload resumes by itself; with `"on"`, only the causes whose entry says "also with `on`" suspend it (confirmed incompatibilities, PolyWAN's own failures and an ownership conflict), and the others are warnings. What each code means and what to do is in its entry: [`offload_established_rule`](limits.md#offload_established_rule), [`offload_iptables_legacy`](limits.md#offload_iptables_legacy), [`offload_nfqueue`](limits.md#offload_nfqueue), [`offload_chain_priority`](limits.md#offload_chain_priority), [`offload_tc_mark_filter`](limits.md#offload_tc_mark_filter), [`offload_foreign_routing`](limits.md#offload_foreign_routing), [`offload_conntrack_zone`](limits.md#offload_conntrack_zone), [`offload_bridge_filter`](limits.md#offload_bridge_filter), [`foreign_flowtable`](limits.md#foreign_flowtable), [`offload_retirement_storm`](limits.md#offload_retirement_storm), [`offload_udp_timeout`](limits.md#offload_udp_timeout), [`offload_retirement_failed`](limits.md#offload_retirement_failed), [`offload_install_failed`](limits.md#offload_install_failed), [`offload_resync`](limits.md#offload_resync), and [`ownership_conflict`](limits.md#ownership_conflict). These only warn, and never suspend: [`offload_fwmark_rule`](limits.md#offload_fwmark_rule), [`offload_mark_write`](limits.md#offload_mark_write), [`offload_inspection_incomplete`](limits.md#offload_inspection_incomplete), [`offload_evidence_pressure`](limits.md#offload_evidence_pressure), [`offload_neighbour_overflow`](limits.md#offload_neighbour_overflow), [`offload_ipsec_unfollowed`](limits.md#offload_ipsec_unfollowed). The list of [flow offload codes](limits.md#flow-offload-codes) says which suspend also with `"on"`.
+`polywan status --details` shows flow offload's state; while it is `suspended`, every reason with its code and since when, and `check-config` reports the same causes for a candidate configuration, as causes that would suspend it. Each finding names the rule, interface or route and its remedy. With `flow_offload = "auto"` (the default) every cause suspends offload until it is gone, and offload resumes by itself; with `"on"`, only the causes whose entry says "also with `on`" suspend it (confirmed incompatibilities, PolyWAN's own failures and an ownership conflict), and the others are warnings. What each code means and what to do is in its entry. The list of [flow offload codes](limits.md#flow-offload-codes) says which suspend also with `"on"`.
+
+These suspend offload:
+
+- [`offload_established_rule`](limits.md#offload_established_rule)
+- [`offload_iptables_legacy`](limits.md#offload_iptables_legacy)
+- [`offload_nfqueue`](limits.md#offload_nfqueue)
+- [`offload_chain_priority`](limits.md#offload_chain_priority)
+- [`offload_tc_mark_filter`](limits.md#offload_tc_mark_filter)
+- [`offload_foreign_routing`](limits.md#offload_foreign_routing)
+- [`offload_conntrack_zone`](limits.md#offload_conntrack_zone)
+- [`offload_bridge_filter`](limits.md#offload_bridge_filter)
+- [`foreign_flowtable`](limits.md#foreign_flowtable)
+- [`offload_retirement_storm`](limits.md#offload_retirement_storm)
+- [`offload_udp_timeout`](limits.md#offload_udp_timeout)
+- [`offload_retirement_failed`](limits.md#offload_retirement_failed)
+- [`offload_install_failed`](limits.md#offload_install_failed)
+- [`offload_resync`](limits.md#offload_resync)
+- [`ownership_conflict`](limits.md#ownership_conflict)
+
+These only warn, and never suspend:
+
+- [`offload_fwmark_rule`](limits.md#offload_fwmark_rule)
+- [`offload_mark_write`](limits.md#offload_mark_write)
+- [`offload_inspection_incomplete`](limits.md#offload_inspection_incomplete)
+- [`offload_evidence_pressure`](limits.md#offload_evidence_pressure)
+- [`offload_neighbour_overflow`](limits.md#offload_neighbour_overflow)
+- [`offload_ipsec_unfollowed`](limits.md#offload_ipsec_unfollowed)
 
 ## A line or a downlink is not accelerated
 
@@ -141,12 +168,12 @@ While offload is active, an interface that is not eligible keeps its connections
 
 - **At failover**: connections pinned to an uplink that stops being ready are rejected, not moved, and break; clients reconnect through another uplink. Connections pinned to an uplink that is only `down` (probes failing, link still ready) keep using it.
 - **On a reload that removes an uplink**: its connections are rejected until they expire; forwarded UDP flows are moved at once by [UDP recovery](flow-offload.md#udp-recovery) when another line can carry them.
-- **UDP flows on a failed line**: they are moved 15 s after the failure by [UDP recovery](flow-offload.md#udp-recovery), unless they started before PolyWAN's label rules (`udp_unlabelled_flows`: run `polywan reset-udp-flows`), come from an interface that is not a downlink (`udp_undeclared_flows`: declare it as a `[[downlink]]`) or use a conntrack helper (`sip_helper`).
+- **UDP flows on a failed line**: they are moved 15 s after the failure by [UDP recovery](flow-offload.md#udp-recovery), unless they started before PolyWAN's label rules (`udp_unlabelled_flows`: run `polywan reset-udp-flows`), come from an interface that is not a downlink (`udp_undeclared_flows`: declare it as a `[[downlink]]`) or use a conntrack helper (`sip_helper`: turn the helper off unless a device needs it).
 - **When the uplink's address changes** (a new DHCP lease, a PPP reconnection): with masquerade, the connections' translated source address is gone, and they break.
 - **Conntrack**: a flushed or expired conntrack entry forgets the connection's uplink, and its next packet may be balanced to another uplink, which breaks it. A full conntrack table (the kernel logs `nf_conntrack: table full, dropping packet`) makes the kernel drop packets; raise `net.netfilter.nf_conntrack_max`. Packets conntrack considers invalid are not marked. `notrack` rules in your ruleset for data traffic disable pinning for it, and `check-config` warns about them.
 - **The nftables table was flushed**: a `flush ruleset` deletes PolyWAN's table too: Debian's default `/etc/nftables.conf` starts with one, so reloading `nftables.service` with it, or stopping the service, removes PolyWAN's marking. PolyWAN notices the deletion and restores its table within a second; connections that start in that second are not kept on their line. After more than 3 removals in 5 minutes, PolyWAN restores it only at each full reconciliation (every `reconcile_interval`, 60 s by default) and once 5 s after the last removal, and the status shows [`ownership_conflict`](limits.md#ownership_conflict); with the kill switch on, it is always restored at once. Delete only your own tables in your ruleset file instead of flushing everything.
 - **Another program's flow offload**: a flowtable of another program (a firewall manager's, OpenWrt's software offloading) accelerates connections past PolyWAN's line choice and kill switch; the status shows [`foreign_flowtable`](limits.md#foreign_flowtable). PolyWAN's own flow offload keeps each connection on its line.
-- **Local-network connections when PolyWAN starts or reloads, with the kill switch on, on recent kernels**: Linux 6.18.50, 7.0 and 7.1 (measured) briefly treat a newly created interval set as empty while they commit a ruleset (fixed upstream by commit 1e3b9e1c77fe, "netfilter: nf_tables: call set ops .commit when building new ruleset blob", in no release yet). PolyWAN creates its table again at each start, restart or upgrade and at each reload that changes its structure, so a packet of a connection to an uplink's local network (the modem, a NAS behind it) that leaves during those few microseconds is rejected as if it were not local, and a TCP connection is reset. Nothing leaves outside the VPN: the error is on the blocking side. A connection with traffic in flight at that instant (a large copy to the modem's network) breaks and must be started again; interactive sessions are rarely affected. Linux 6.1 and 6.12 (Debian 12 and 13) are not affected; the releases between 6.12 and 6.18 were not measured, and later releases are affected until they carry the fix.
+- **Local-network connections when PolyWAN starts or reloads, with the kill switch on, on recent kernels**: Linux 6.18.50, 7.0 and 7.1 (measured) briefly treat a newly created interval set as empty while they commit a ruleset (fixed upstream by commit 1e3b9e1c77fe, "netfilter: nf_tables: call set ops .commit when building new ruleset blob", in no release when PolyWAN 2.1 was published). PolyWAN creates its table again at each start, restart or upgrade and at each reload that changes its structure, so a packet of a connection to an uplink's local network (the modem, a NAS behind it) that leaves during those few microseconds is rejected as if it were not local, and a TCP connection is reset. Nothing leaves outside the VPN: the error is on the blocking side. A connection with traffic in flight at that instant (a large copy to the modem's network) breaks and must be started again; interactive sessions are rarely affected. Linux 6.1 and 6.12 (Debian 12 and 13) are not affected; the releases between 6.12 and 6.18 were not measured, and later releases are affected until they carry the fix.
 
 ## A rejected connection waits for its timeout
 
@@ -166,11 +193,19 @@ The router's own IPv6 connections that are not bound to an address normally foll
 - DNAT must run after PolyWAN's prerouting chain (priority −150): the usual `dstnat` priority −100 does.
 - `src_valid_mark` must be 1 on the uplink (PolyWAN sets it with `manage_sysctls = true`); otherwise the reverse-path check drops inbound forwarded packets.
 - `check-config` warns when a downlink's prefix is not in the main table: replies towards that network would then follow an uplink instead.
-- An nftables `fib`-based reverse-path filter must include the mark and run after PolyWAN's prerouting chain.
+- An nftables `fib`-based reverse-path filter must include the mark and run after PolyWAN's prerouting chain, and on Linux 7.1 it needs a main table without IPv6 default routes: see the [reverse-path filtering recipe](recipes/reverse-path-filtering.md).
 
 ## DHCP leases not renewed or not acquired
 
-PolyWAN does not need any exception for DHCP, DHCPv6, Router Advertisements, neighbour discovery or PPP: discovery, requests and rebinding of DHCPv4 use packet sockets, link-local and on-link traffic is routed by the main bypass, IPv6 multicast by the local table, and PPP control traffic is not routed. This was tested with systemd-networkd, NetworkManager, ISC dhclient, dhcpcd, the kernel's SLAAC, pppd and Kea, with an empty active set. Two cases of unicast traffic to a server that is not on the link are exceptions.
+**Symptoms:** the client's log shows repeated Renew or Request messages without answers, then Rebind, or an interface that never gets its DHCPv6 address or prefix while another uplink is active.
+
+**DHCPv4 through a provider relay:** nothing is needed where the provider answers the broadcast rebind at T2, which the client falls back to. To keep renewals on their line, use a client that binds the renewal to the leased address: systemd-networkd and NetworkManager do, ISC dhclient and dhcpcd do not.
+
+**DHCPv6 with the Server Unicast option:** configure the DHCPv6 server without the option, if it is yours or your provider can change it; or use a client or mode that ignores the option, as NetworkManager 1.52.1's internal client and dhcpcd outside manager mode (one dhcpcd per interface, for example `dhcpcd wan0`) were observed to do. ISC dhclient avoids the acquisition problem, but keeps the renewal limitation described below.
+
+Why, and which clients are affected:
+
+PolyWAN does not need any exception for DHCP, DHCPv6, Router Advertisements, neighbour discovery or PPP: discovery, requests and rebinding of DHCPv4 use packet sockets, link-local and on-link traffic is routed by the main bypass, IPv6 multicast by the local table, and PPP control traffic is not routed. This was tested with systemd-networkd, NetworkManager, ISC dhclient, dhcpcd, the kernel's SLAAC and pppd as clients, and Kea as the DHCPv6 server, with an empty active set. Two cases of unicast traffic to a server that is not on the link are exceptions.
 
 **DHCPv4 renewal through a provider relay.** When the DHCP server is not on the link (the provider uses a relay), the renewal at T1 is a unicast message to it. ISC dhclient and dhcpcd send it without binding it to the leased address, so for PolyWAN it is a new connection of the router: it is rejected while the active set is empty, and balanced over the active set otherwise, possibly through another uplink, where the server does not answer. The client then falls back to the broadcast rebind at T2, which succeeds if the provider answers rebinds. With very short leases a client may let the lease expire before rebinding; this was observed with ISC dhclient and 2-minute leases, also without PolyWAN. systemd-networkd and NetworkManager bind the renewal to the leased address: it then follows the uplink's `from` rule and is not affected.
 
@@ -181,17 +216,13 @@ PolyWAN does not need any exception for DHCP, DHCPv6, Router Advertisements, nei
 - After a failed renewal, the tested clients send a multicast Rebind at T2; addresses and prefixes are then kept only if the server answers before they expire.
 - NetworkManager 1.52.1's internal client ignored the option in our tests. systemd-networkd's handling of it was not tested.
 
-Remedies: configure the DHCPv6 server without the Server Unicast option, if it is yours or your provider can change it; or use a client or mode that ignores the option, as NetworkManager 1.52.1's internal client and dhcpcd outside manager mode (one dhcpcd per interface, for example `dhcpcd wan0`) were observed to do. ISC dhclient avoids the acquisition problem, but keeps the renewal limitation described above.
-
-Symptoms: the client's log shows repeated Renew or Request messages without answers, then Rebind, or an interface that never gets its DHCPv6 address or prefix while another uplink is active.
-
 ## systemctl reload fails
 
 `systemctl reload polywan` runs `polywan reload`, which succeeds only when the new configuration is applied. `journalctl -u polywan` shows its message:
 
 - The configuration is invalid: the errors are listed, and the running configuration is kept. `polywan check-config` shows the same errors before you reload.
 - A step failed while applying: PolyWAN keeps retrying it, and the status is `degraded` (`apply_failed`) meanwhile. Nothing is rolled back.
-- `reload: unknown`: the daemon took the reload but could not confirm it within 8 seconds, and keeps applying it, or the reload changed the control socket's path or access, which closes the connection that asked for it. `polywan events` shows the outcome: `config_reloaded` (its `reason` is `applied`, `partial` or `superseded`) or `reload_failed`. For changes of the control socket, restart the daemon instead.
+- `reload: unknown`: the command could not confirm the outcome. The daemon was busy and may or may not have taken the reload; or it took it, could not confirm it within 8 seconds and keeps applying it; or the reload changed the control socket's path or access, which closes the connection that asked for it. `polywan events --json` shows the outcome: a `config_reloaded` event whose `new` is the file's digest (its `reason` is `applied`, `partial` or `superseded`), or a `reload_failed` event with that digest; `polywan status --json` shows the digest the daemon runs (`daemon.config_digest`). Check both before you run the reload again. For changes of the control socket, restart the daemon instead.
 - A structural setting or `state_dir` changed: they cannot change on reload (see [the daemon does not start](#the-daemon-does-not-start) for structural settings, and [state directory](configuration.md#state-directory) for moving it).
 
 With a non-default `api.socket`, the unit's `ExecReload=` needs a drop-in with `--socket`, as described in [changing the unit](installation.md#changing-the-unit).
@@ -214,7 +245,7 @@ If a cleanup was interrupted (the unit's stop timeout of 30 s expired, the syste
 
 See [email](email.md): run `polywan notify-test`, which tests through the daemon, inside its sandbox, and prints the mail program's exit status and error output.
 
-While the mail program fails, nothing is lost: PolyWAN keeps the notifications and sends them as one `PolyWAN delayed notifications` message once it is accepted ([retries until accepted](email.md#retries-until-accepted)). The status shows [`email_failing`](limits.md#email_failing) while sending fails, [`email_state_not_persisted`](limits.md#email_state_not_persisted) when the waiting notifications cannot be saved, and [`email_state_unreadable`](limits.md#email_state_unreadable) when the saved ones could not be read at startup.
+While the mail program fails, PolyWAN keeps the notifications and sends them as one `PolyWAN delayed notifications` message once it is accepted; the oldest changes are dropped, and counted, only beyond the sizes [retries until accepted](email.md#retries-until-accepted) gives. The status shows [`email_failing`](limits.md#email_failing) while sending fails, [`email_state_not_persisted`](limits.md#email_state_not_persisted) when the waiting notifications cannot be saved, and [`email_state_unreadable`](limits.md#email_state_unreadable) when the saved ones could not be read at startup.
 
 ## Hooks do not run
 
@@ -229,19 +260,24 @@ Under the packaged unit, hooks and the mail program run inside the service's san
 
 What the sandbox forbids hooks, and what to do:
 
-- Writing outside PolyWAN's own directories, the rest of the file system being read-only: give hooks an account of their own rather than `nobody`, which other software shares (a directory `nobody` can write is writable by all of them), create a directory that account can write, and allow it with a drop-in (`systemctl edit polywan`, then `systemctl restart polywan`):
+- Writing outside PolyWAN's own directories, the rest of the file system being read-only: give hooks an account of their own rather than `nobody`, which other software shares (a directory `nobody` can write is writable by all of them), and a directory that account can write.
 
-  ```sh
-  useradd --system --user-group --no-create-home --shell /usr/sbin/nologin polywan-hook
-  install -d -o polywan-hook -g polywan-hook -m 0700 /var/lib/myhook
-  ```
+  1. Create the account and the directory:
 
-  Set `notify.hook_user = "polywan-hook"` in the configuration (then `polywan reload`).
+     ```sh
+     useradd --system --user-group --no-create-home --shell /usr/sbin/nologin polywan-hook
+     install -d -o polywan-hook -g polywan-hook -m 0700 /var/lib/myhook
+     ```
 
-  ```ini
-  [Service]
-  ReadWritePaths=/var/lib/myhook
-  ```
+  2. Allow the directory with a drop-in (`systemctl edit polywan`):
+
+     ```ini
+     [Service]
+     ReadWritePaths=/var/lib/myhook
+     ```
+
+  3. Set `notify.hook_user = "polywan-hook"` in the configuration.
+  4. Restart the service, which applies both: `systemctl restart polywan`.
 
   Use that directory instead of `/tmp`, which is private to the service, to leave files for other programs.
 - Runtimes with a just-in-time compiler (Node.js, Java, .NET, LuaJIT), which need memory both writable and executable; shell and Python scripts are not affected. The drop-in:
@@ -379,7 +415,8 @@ sudo polywan bug-report
 - the names of the WireGuard overlays' servers and of tailscaled's control server: `<name-1>`… (Tailscale's own `controlplane.tailscale.com` and `login.tailscale.com` stay);
 - the machine's host name, its short form and the names `/etc/hosts` gives it: `<hostname>`, as whole words in any case, also as the first part of a dotted name (`myhost.lan`) and inside interface or object names that the report otherwise keeps;
 - public IP addresses: `<ipv4-1>`, `<ipv6-1>`…, with their port, prefix length and zone kept; `--keep-addresses` keeps them;
-- hardware addresses: `<mac-1>`…, also with `--keep-addresses`, and the hardware address that a link-local or private IPv6 address is formed from (`fe80::<mac-1>`).
+- hardware addresses: `<mac-1>`…, also with `--keep-addresses`, and the hardware address that a link-local or private IPv6 address is formed from (`fe80::<mac-1>`);
+- the USB serial number that the fixed-name advice of `polywan interfaces` shows (the value after `ID_SERIAL_SHORT=`): `<serial number>`, also with `--keep-addresses`.
 
 **What it keeps**: interface names, private and link-local addresses (apart from that hardware address), the names of your lines, overlays, policies and groups, user ids, unit names and process names. It does not attempt to recognise other domain names, user names, mail addresses without a dotted domain that the configuration does not name, nor secrets that other programs write without one of the labels above: read the report before you share it.
 

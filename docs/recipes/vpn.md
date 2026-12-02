@@ -2,8 +2,6 @@
 
 A router or a laptop whose traffic goes through a WireGuard VPN, started by wg-quick or by NetworkManager, or through a Tailscale exit node, with the kill switch keeping it from leaving through the lines when the VPN is down. How overlays and the kill switch work, and what they cannot cover, is in [VPNs and the kill switch](../vpns-and-kill-switch.md).
 
-What was tested: the configurations of this page are validated by the test suite; WireGuard started by wg-quick, and Tailscale with a self-hosted control server and an exit node, run in the namespace scenarios; WireGuard profiles of NetworkManager run on the virtual machine targets; Tailscale's official service (Tailscale 1.104.7) ran on a Raspberry Pi 4 router with three real lines, the kill switch on and an exit node: a cold start, restarts of `tailscaled` and of PolyWAN, and the loss of the line that carried its connection to the control server (it connected again through another line within about a second); no traffic was lost during PolyWAN's restart nor during the line's loss, and nothing but Tailscale's own connections and PolyWAN's probes left the lines. A study measured the official service before the code was written ([VPN coexistence](../../spikes/s11-vpn-coexistence/README.md)).
-
 ## WireGuard with wg-quick
 
 PolyWAN reads the VPN's routing from two lines of its file: a firewall mark and a routing table of its own. Add them under `[Interface]` in `/etc/wireguard/wg0.conf`, next to your keys, addresses and peers:
@@ -149,3 +147,7 @@ The kill switch lets out the replies of connections that arrive on a line, so th
 ## Checking
 
 `polywan status` shows the overlay and whether it is in use; `polywan status --details` shows the kill switch's state and what it blocked recently. It lists the destinations the kill switch blocked recently, up to 64, with the program when PolyWAN can tell it ([what the kill switch tells you](../vpns-and-kill-switch.md#what-the-kill-switch-tells-you)).
+
+## What was tested
+
+The configurations of this page are validated by the test suite; WireGuard started by wg-quick, and Tailscale with a self-hosted control server and an exit node, run in the namespace scenarios; WireGuard profiles of NetworkManager run on the virtual machine targets; Tailscale's official service (Tailscale 1.104.7) ran on a Raspberry Pi 4 router with three real lines, the kill switch on and an exit node: a cold start, restarts of `tailscaled` and of PolyWAN, and the loss of the line that carried its connection to the control server (it connected again through another line within about a second); a probe of the payload every 0.2 s recorded no failure during PolyWAN's restart nor during the line's loss, and the captures showed nothing but Tailscale's own connections and PolyWAN's probes on the lines. A study measured the official service before the code was written ([VPN coexistence](../../spikes/s11-vpn-coexistence/README.md)).

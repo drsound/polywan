@@ -11,7 +11,7 @@
 - [Email notifications](email.md): the supported msmtp configuration and how sending works.
 - [Troubleshooting](troubleshooting.md): by symptom.
 - [Limits and compatibility](limits.md): what PolyWAN does not do, or does only under conditions, and every finding's code (what `polywan status`, `check-config` and the log report), each with what it means and what to do.
-- [How PolyWAN is tested](testing.md): the test levels, the distributions, kernels and hardware covered, the studies behind the features, fuzzing and CI.
+- [How PolyWAN is tested](testing.md): the specification and its checks, the studies behind the features, the test levels with the distributions, kernels and hardware covered, intermittent failures, reviews, fuzzing and CI.
 - [Security model](security.md): what runs with which privileges, the unit's sandbox and its score, what PolyWAN reads and changes in other software, inputs from outside and their bounds, stops, crashes and hangs.
 
 The specification the code is built and tested against is [SPEC.md](../SPEC.md); the changes of each release are in [CHANGELOG.md](../CHANGELOG.md).

@@ -11,7 +11,7 @@
 - For local policies on services and slices (`unit`): cgroup v2, the kernel's BPF support and the system message bus (D-Bus); for the launcher and applications, also the user's systemd instance and the user's message bus. See [groups](limits.md#groups).
 - The router's interfaces, addresses, DHCP, PPP and Router Advertisement clients configured by the operating system (systemd-networkd, NetworkManager, ifupdown, pppd): PolyWAN observes them, it does not configure them. The [recipes](recipes/) show how for common setups.
 
-PolyWAN 2.1 is tested on Debian 12 (Linux 6.1, nftables 1.0.6, systemd 252), Debian 13 and Ubuntu 26.04, where the acceptance suite also runs under the packaged unit; its packages are installed, upgraded and removed in virtual machines of Debian 12 and 13, Ubuntu 24.04 and 26.04, Fedora 44 and AlmaLinux 10 (both with SELinux enforcing) and Arch Linux, and it runs on a Raspberry Pi 4 with Debian 13.
+PolyWAN 2.1 is tested on Debian 12 (Linux 6.1, nftables 1.0.6, systemd 252), Debian 13 and Ubuntu 26.04; on the last two the acceptance suite also runs under the packaged unit. Its packages run in virtual machines of Debian 12 and 13, Ubuntu 24.04 and 26.04, Fedora 44 and AlmaLinux 10 (both with SELinux enforcing) and Arch Linux, where the installation, upgrade and removal of each package format are tested too, and on a Raspberry Pi 4 with Raspberry Pi OS (based on Debian 13). [How PolyWAN is tested](testing.md) lists the machines and what runs on each.
 
 ## Release files
 
@@ -21,7 +21,7 @@ Every release on the [releases page](https://github.com/drsound/polywan/releases
 |---|---|
 | `polywan_2.1.0-1_amd64.deb`, `_arm64.deb`, `_armhf.deb` | packages for Debian, Ubuntu and Raspberry Pi OS |
 | `polywan-2.1.0-1.x86_64.rpm`, `polywan-2.1.0-1.aarch64.rpm` | packages for Fedora, and for RHEL 10 and its derivatives (AlmaLinux, Rocky Linux) |
-| `polywan-bin-2.1.0.aur.tar.gz` | the files of the AUR package `polywan-bin`, as published in the Arch User Repository |
+| `polywan-bin-2.1.0.aur.tar.gz` | the files of the AUR package `polywan-bin` for Arch Linux (its `PKGBUILD`, its install script and its `.SRCINFO`), to [build the package from](#from-the-aur-package) |
 | `polywan-x86_64-unknown-linux-musl`, `polywan-aarch64-unknown-linux-musl`, `polywan-armv7-unknown-linux-musleabihf` | static binaries, for any distribution; the packages contain these same files |
 | `polywan-x86_64-unknown-linux-musl.debug` and the same for each binary | its debugging symbols, for reading a core dump (see [debugging a crash or a hang](#debugging-a-crash-or-a-hang)) |
 | `polywan.service`, `polywan.sysusers.conf` | the systemd unit and the `sysusers.d` file that creates the `polywan` group, for an installation from the static binary; the packages contain these same files |
@@ -91,21 +91,26 @@ A system whose rpm policy itself requires signed packages refuses it all the sam
 
 **Remove** with `dnf remove polywan`, which also runs `polywan cleanup` (see [removing PolyWAN](#removing-polywan)). There is no purge: once the cleanup succeeded, delete `/var/lib/polywan` yourself if you no longer need it.
 
-## From the AUR
+## From the AUR package
 
-For Arch Linux and its derivatives, on x86_64, aarch64 and armv7, the package `polywan-bin` in the Arch User Repository installs the release's Debian package for your architecture, after checking its checksum, at Arch Linux's paths: the same files as the other packages. With an AUR helper (`yay -S polywan-bin`, `paru -S polywan-bin`), or by hand:
+For Arch Linux and its derivatives, on x86_64, aarch64 and armv7. The package `polywan-bin` installs the release's Debian package for your architecture, after checking its checksum, at Arch Linux's paths: the same files as the other packages. Every release carries the package's own files (its `PKGBUILD`, its install script and its `.SRCINFO`) as `polywan-bin-2.1.0.aur.tar.gz`. Download it with `SHA256SUMS`, [verify it](#verifying-a-download), then build and install the package from it:
 
 ```sh
-git clone https://aur.archlinux.org/polywan-bin.git
+# The archive holds the three files without a directory of their own.
+mkdir polywan-bin
+tar -xzf polywan-bin-2.1.0.aur.tar.gz -C polywan-bin
 cd polywan-bin
 # Read the PKGBUILD first: it downloads the release's .deb from GitHub and
-# checks it against the checksum it carries.
+# checks it against the checksum it carries. Run makepkg as your own user:
+# it refuses to run as root.
 makepkg -si
 ```
 
+The same files are meant for the Arch User Repository, which admitted no new accounts while 2.1 was prepared; a release is published there once the AUR admits the account that maintains the package. Where the AUR lists [polywan-bin](https://aur.archlinux.org/packages/polywan-bin), an AUR helper installs and upgrades it (`yay -S polywan-bin`, `paru -S polywan-bin`), and so does `git clone https://aur.archlinux.org/polywan-bin.git` followed by `makepkg -si` in its directory.
+
 It depends on `nftables` and `systemd`, and lists `msmtp` as optional. The `polywan` group and the reload of systemd come from pacman's own hooks. Then [configure and start it](#configuring-and-starting).
 
-**Upgrade** as any AUR package (your helper, or `git pull` and `makepkg -si` again). Following Arch Linux's convention, the upgrade **leaves a running daemon running the earlier version** and says so: run `systemctl restart polywan` to use the new one. Until then, registered services that start run the new handshake, which works with the earlier daemon.
+**Upgrade** by building the newer release's files the same way, or from the AUR as any AUR package (your helper, or `git pull` and `makepkg -si` again). Following Arch Linux's convention, the upgrade **leaves a running daemon running the earlier version** and says so: run `systemctl restart polywan` to use the new one. Until then, registered services that start run the new handshake, which works with the earlier daemon.
 
 **Remove** with `pacman -R polywan-bin`, which also runs `polywan cleanup` (see [removing PolyWAN](#removing-polywan)). There is no purge: once the cleanup succeeded, delete `/var/lib/polywan` yourself if you no longer need it.
 

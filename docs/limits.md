@@ -16,12 +16,12 @@ Which interfaces and connections offload accelerates, what it changes for you, I
 | Before 6.14 | A retirement can end the connection tracking of a TCP connection that is closing at that moment, once both sides have sent their FIN: on 6.1 any connection that closed in about the previous second and still waits for its last acknowledgement, on 6.6 and 6.12 only one whose closing packets cross the retirement itself. The connection's remaining packets, usually the last acknowledgement or a repeated FIN, are then invalid: they take the normal routing without the connection's path, and with NAT those from the internet are not translated back and reach the router itself, whose TCP stack answers with a reset. Usually only the end of the connection changes: the remote side ends it with that reset instead of the acknowledgement. Data still waiting to be repeated at that moment, for example after a loss just before the close, is lost with the reset. | Usually none. Where that loss matters, a kernel from 6.14, which keeps such a connection's tracking, or `flow_offload = "off"`. |
 | Before 6.19 | A VLAN-aware bridge with a port that sends the bridge's own VLAN tagged is not eligible (`kernel_tagged_vlan`): the kernel would send the accelerated packets out of that port without the tag. Bridges whose ports send their own VLAN untagged, as Proxmox VE's VLAN-aware bridges and Incus's bridges do, are eligible on every kernel. | A kernel from 6.19, or the bridge's own VLAN untagged on that port. |
 | 6.19 to 7.0, Ubuntu 26.04's kernel among them | A PPPoE line is not eligible (`kernel_pppoe`): the kernel sends its accelerated packets with an empty destination hardware address, which the provider discards. | Linux 7.1 or later. |
-| 6.1.0 to 6.1.31, every 6.2.y, 6.3.0 to 6.3.5 | The kernel refuses to delete an accelerated conntrack entry. PolyWAN's own offload is inactive on these kernels, so such entries can only come from another program's flowtable; UDP recovery and `reset-udp-flows` count them as refused and try again. | A kernel at or above offload's floor. |
+| 6.1.0 to 6.1.31, every 6.2.y, 6.3.0 to 6.3.5 | The kernel refuses to delete an accelerated conntrack entry. PolyWAN's own offload is inactive on these kernels, so such entries can only come from another program's flowtable; UDP recovery counts them as refused and tries again at the path's next evaluation; `reset-udp-flows` reports them as refused and does not try again by itself: run it again later. | A kernel at or above offload's floor. |
 | Every supported kernel, up to at least 7.3-rc7 | A defect can make a connection accelerated again after a route change lose its conntrack entry about a day later; PolyWAN avoids it by retiring in two steps, and two rare paths remain. See [a kernel defect and its workaround](flow-offload.md#a-kernel-defect-and-its-workaround). | None needed; the status's count of accelerated connections is approximate. |
 
 ### Many lines
 
-Each retirement destroys the flowtable and creates it again, which takes longer the more interfaces it lists: with 62 lines and one downlink, about 2 s on a server (Intel Xeon Gold 6138, Linux 7.1) and about 3 s on a Raspberry Pi 4. In a test with that configuration where every reload moved every policy to another strategy, the replacement of PolyWAN's table, which is itself a retirement, was followed by two more. Those reloads were answered in 4 to 6 s on the server, against about 1 s there with `flow_offload = "off"`; on the Raspberry Pi 4 they took about 6 s to apply, longer when a periodic full reconciliation coincided, and 4 of 24 consecutive reloads were not confirmed in time. When the daemon cannot confirm a reload within 8 s of the request, `polywan reload` and `systemctl reload polywan` fail and report that the outcome is unknown, while the daemon goes on applying it. **Remedy:** after such a report, look in `polywan events` for the `config_reloaded` event whose `new` digest is the configuration's: its `reason` says whether the reload was applied, partially applied, or superseded by a later one; where reloads must be confirmed in time with that many lines on a small board, set `flow_offload = "off"`.
+Each retirement destroys the flowtable and creates it again, which takes longer the more interfaces it lists: with 62 lines and one downlink, about 2 s on an x86 server (Linux 7.1) and about 3 s on a Raspberry Pi 4. In a test with that configuration where every reload moved every policy to another strategy, the replacement of PolyWAN's table, which is itself a retirement, was followed by two more. Those reloads were answered in 4 to 6 s on the server, against about 1 s there with `flow_offload = "off"`; on the Raspberry Pi 4 they took about 6 s to apply, longer when a periodic full reconciliation coincided, and 4 of 24 consecutive reloads were not confirmed in time. When the daemon cannot confirm a reload within 8 s of the request, `polywan reload` and `systemctl reload polywan` fail and report that the outcome is unknown: the daemon goes on applying a reload it has taken, and the same report covers a busy daemon that did not take it. **Remedy:** after such a report, look in `polywan events --json` for the `config_reloaded` event whose `new` digest is the configuration's: its `reason` says whether the reload was applied, partially applied, or superseded by a later one; where reloads must be confirmed in time with that many lines on a small board, set `flow_offload = "off"`.
 
 ## Kill switch
 
@@ -36,14 +36,14 @@ How the kill switch works is in [VPNs and the kill switch](vpns-and-kill-switch.
 
 With the kill switch off, anyone who can send the router an ICMPv6 Packet Too Big on a line (any internet host can) can make the kernel cache a route for one destination under that line's default route in `main`. That destination's traffic, the router's and your devices', then leaves through that line, whatever policies, balancing and a VPN say, and connections opened meanwhile stay there. Such a route lasts up to 10 minutes, renewed by each new message. PolyWAN does not delete it with the kill switch off: it cannot be told from a real path MTU, and deleting the real ones too would slow every IPv6 connection behind a smaller MTU. Nothing is reported, for the same reason.
 
-**Remedy:** turn the kill switch on (the cached route then lands in the line's own table, where it changes nothing but the packet size), or drop in your firewall the ICMPv6 Packet Too Big and redirect messages that belong to no connection (`ct state invalid`), which stops the plain form. It stays this way with the kill switch off because NetworkManager's VPNs depend on the rule that makes it possible: NetworkManager reaches a VPN server through a line only when the main table answers for it.
+**Remedy:** where a WireGuard or Tailscale overlay is declared, turn the kill switch on: the cached route then lands in the line's own table, where it changes nothing but the packet size. The kill switch needs a declared overlay, so on a router without a VPN this remedy does not exist. In every case, your firewall can drop, on the lines, the ICMPv6 Packet Too Big and redirect messages that connection tracking classifies as invalid (`ct state invalid`). A message that connection tracking takes as related to an existing connection still passes, and for redirects that depends on the kernel. It stays this way with the kill switch off because NetworkManager's VPNs depend on the rule that makes it possible: NetworkManager reaches a VPN server through a line only when the main table answers for it.
 
 ## Groups
 
 How local policies select services, slices, programs and applications, and the cases they do not cover, are in [local policies](local-policies.md) (see [limits of local policies](local-policies.md#limits-of-local-policies)). Here: what groups need, and their bounds.
 
 - Groups need cgroup v2 (the only hierarchy at `/sys/fs/cgroup`), the kernel's BPF support, and the `bpf` system call and `CAP_BPF` in the unit's sandbox, which the packaged unit grants (`SystemCallFilter=@system-service bpf`, `CapabilityBoundingSet=` with `CAP_BPF`). Without them, PolyWAN reports `groups_unavailable` with what is missing; a terminal policy on an `application` or a slice then makes startup exit with status 78.
-- **Raspberry Pi OS**: groups are unavailable. The BPF loader this release uses (aya 0.14.0) misreads Raspberry Pi OS's kernel version (its Debian epoch, `1:6.12…`) as a kernel older than 5.7, which cannot pin the links PolyWAN needs; PolyWAN detects it and reports `groups_unavailable`, saying that the loader of this release cannot create pinnable links there. Kernels whose version carries no such epoch are not affected.
+- **Raspberry Pi OS**: groups are unavailable. The BPF loader this release uses (aya 0.14.0) misreads Raspberry Pi OS's kernel version (its Debian epoch, `1:6.12…`) as a kernel older than 5.7, which cannot pin the links PolyWAN needs; PolyWAN detects it and reports `groups_unavailable`, saying that the loader of this release cannot create pinnable links there. Kernels whose version carries no such epoch are not affected. Local policies by `user` need no groups and work there.
 - Groups selected by `unit` need the system message bus (`dbus` or `dbus-broker`); without it they are unavailable, with the remedy: install and enable D-Bus, then restart PolyWAN.
 - `unit` selects system services and slices, not the units of a user's own manager (`systemctl --user`).
 - `polywan launch` needs the user's session message bus (`dbus-user-session` on Debian and Ubuntu servers) and a user manager; a launched program ends with the user manager when its user logs out of the last session, unless lingering is on (`loginctl enable-linger USER`).
@@ -136,7 +136,7 @@ The configuration changes a structural setting (`fwmark_mask`, `table_base`, `ru
 
 The manifest in the state directory cannot be used: it is unreadable or corrupt, was written by another major version of PolyWAN, or by a later release (a downgrade). The same code covers PolyWAN's own objects (tagged rules and routes in its ranges, its pinned group links, or in managed firewall mode the `inet polywan` table) found without any manifest: PolyWAN never adopts objects whose numbers it cannot bind to keys. Startup exits with status 78 so that systemd does not restart it in a loop, and `polywan cleanup` refuses to run while an unrecognised manifest is there. PolyWAN never uses, changes or removes that file, and `--reset-state` does not either.
 
-**Remedy:** Move the manifest out of the state directory, run `polywan cleanup` (without a manifest it removes PolyWAN's tagged rules and routes in the configured ranges, the `inet polywan` table in managed firewall mode and its pinned group links; it cannot remove objects of other ranges or another route protocol, nor restore system settings, which a reboot clears), then start PolyWAN. When the manifest is missing, only run `polywan cleanup` and start. In external firewall mode, load the output of `polywan export-nft` again after the start, since the numbers may have changed. After moving the state directory, move it back instead ([the state directory](how-it-works.md#the-state-directory)).
+**Remedy:** Move the manifest (`/var/lib/polywan/manifest.json` with the default `state_dir`; the message gives the path) out of the state directory, run `polywan cleanup` (without a manifest it removes PolyWAN's tagged rules and routes in the configured ranges, the `inet polywan` table in managed firewall mode and its pinned group links; it cannot remove objects of other ranges or another route protocol, nor restore system settings, which a reboot clears), then start PolyWAN. When the manifest is missing, only run `polywan cleanup` and start. In external firewall mode, load the output of `polywan export-nft` again after the start, since the numbers may have changed. If the cause is that the state directory was moved, or `state_dir` changed, do none of this: put the directory, or the setting, back ([the state directory](how-it-works.md#the-state-directory)).
 
 #### `platform_unsupported`
 
@@ -208,7 +208,7 @@ A step of applying the configuration failed: a route, a rule, a system setting, 
 
 *Severity:* degraded. *Reported in:* the status.
 
-While PolyWAN replaces the rules of its local policies, a temporary rule rejects the router's own traffic that falls through the incomplete set, so that no connection is routed by half a configuration. A failed step leaves that rule in place: new connections of the router that are not bound to an address or interface are refused until the local policy rules are complete again. PolyWAN retries the step and removes the rule by itself.
+While PolyWAN replaces the rules of its local policies, a temporary rule rejects the router's own traffic that falls through the incomplete set, so that no connection is routed by half a configuration. A failed step leaves that rule in place: new connections of the router that are not bound to an address or interface are refused until the local policy rules are complete again (the kernel can retry an IPv6 connection from another address, which then follows that address's rule: [the IPv6 retry](how-it-works.md#traffic-of-the-router-itself)). PolyWAN retries the step and removes the rule by itself.
 
 **Remedy:** Read the failed rule operation in the log (`journalctl -u polywan`) and correct its cause; PolyWAN removes the temporary rule once the local policy rules are consistent.
 
@@ -216,7 +216,7 @@ While PolyWAN replaces the rules of its local policies, a temporary rule rejects
 
 *Severity:* degraded. *Reported in:* the status.
 
-Another program removed PolyWAN's rules, routes or nftables table more than 3 times in 5 minutes. PolyWAN stops repairing that kind of object at once, to avoid fighting over it, and repairs it only at each full reconciliation (every `reconcile_interval`) and by one trial repair after 5 s without a removal. With the kill switch on, PolyWAN's nftables table and the kill switch's own rules are never held: they are repaired at once every time. Routing may not follow the configuration while the objects are missing, and while the table's repairs are held, flow offload is suspended in every mode. The code clears after two full reconciliations in a row without a removal.
+Another program removed PolyWAN's rules, routes or nftables table more than 3 times in 5 minutes. PolyWAN then no longer repairs that kind of object at once, to avoid fighting over it: it repairs it only at each full reconciliation (every `reconcile_interval`) and by one trial repair after 5 s without a removal. With the kill switch on, PolyWAN's nftables table and the kill switch's own rules are never held: they are repaired at once every time. Routing may not follow the configuration while the objects are missing, and while the table's repairs are held, flow offload is suspended in every mode. The code clears after two full reconciliations in a row without a removal.
 
 **Remedy:** Find and stop the program that removes the objects: systemd-networkd with foreign rule management, NetworkManager using PolyWAN's tables as `route-table` values, a firewall manager or script that runs `flush ruleset` (Debian's default `/etc/nftables.conf` does on every start and reload of `nftables.service`), or another script. `ip monitor rule route` shows the removals as they happen.
 
@@ -226,7 +226,7 @@ Another program removed PolyWAN's rules, routes or nftables table more than 3 ti
 
 In the external firewall mode, the nftables table that `polywan export-nft` prints is not loaded. In this mode the administrator loads it; until it is present, marking, NAT and the kill switch's filter are missing, so PolyWAN's guarantees do not hold ([the nftables table](how-it-works.md#the-nftables-table)).
 
-**Remedy:** Load the ruleset: `polywan export-nft > /etc/nftables.d/polywan.nft`, then load it with `nft -f` or include it in your firewall's configuration. Load it again whenever the configuration changes.
+**Remedy:** Load the ruleset: for example `polywan export-nft > /etc/polywan.nft`, then load it with `nft -f /etc/polywan.nft` or `include "/etc/polywan.nft"` in your firewall's ruleset file. Load it again whenever the configuration changes.
 
 #### `foreign_rule_in_range`
 
@@ -258,15 +258,15 @@ A rule of another program has a priority after PolyWAN's last rule and looks up 
 
 A rule of another program has a priority before PolyWAN's rules, so the traffic it matches is routed before PolyWAN's rules see it, and PolyWAN's line choice and failover do not cover it. Usual cases are the kernel's VRF rule, strongSwan's rule at priority 220, and a VPN's own rule. The same code covers a rule that, in a family no line enables, sends traffic out through an interface that is neither a line nor a declared VPN before the kill switch's rules, outside the VPN ([families no line enables](vpns-and-kill-switch.md#families-no-line-enables)). PolyWAN leaves the rule in place.
 
-**Remedy:** None needed if the traffic may bypass PolyWAN. Otherwise remove the rule, or have the program that installs it use a priority after PolyWAN's rules. If the interface is a WireGuard or Tailscale VPN, declare it as an `[[overlay]]`.
+**Remedy:** None needed if the traffic may bypass PolyWAN. Otherwise remove the rule, or narrow its selectors to the traffic that must bypass PolyWAN. Moving it after PolyWAN's rules does not help: no lookup that reaches PolyWAN's last rule gets past it, and PolyWAN reports the foreign lookup rules it recognises there as [`foreign_rule_after_guard`](#foreign_rule_after_guard). If the interface is a WireGuard or Tailscale VPN, declare it as an `[[overlay]]`.
 
 #### `default_config_differs`
 
 *Severity:* warning. *Reported in:* the status.
 
-The packaged default configuration file (`/etc/polywan/config.toml`) differs from the file this daemon runs, which was given with `--config`. The next start of the packaged service and the systemd generator read the default file, not the running one.
+The daemon runs a configuration given with `--config`, and the file at the default path, `/etc/polywan/config.toml`, differs from it. What reads the default path does not see the running configuration: the systemd generator, which writes the registered services' handshakes from it, the package's removal, and a start of the service without your `--config`.
 
-**Remedy:** Run PolyWAN with `--config` set to the default file, or make the default file the one it runs.
+**Remedy:** Run one file. Either move the configuration to the default path and remove `--config` from the unit's drop-in, or, if it must live elsewhere, make the default path a symbolic link to it, which the generator follows.
 
 #### `forget_incomplete`
 
@@ -280,7 +280,7 @@ The packaged default configuration file (`/etc/polywan/config.toml`) differs fro
 
 *Severity:* warning. *Reported in:* the status.
 
-`firewall.nft_path` is a script that runs `nft` as a child process and waits for it, instead of replacing itself with `nft`. PolyWAN tells its own table changes from other programs' by the process that makes them; with such a script it can only count them, so a change another program makes at the same moment as the script's is recognised by the count and repaired. Everything works, with that one limit. PolyWAN recognises the script at its first change to its table (inside a container with a process namespace of its own, after three changes in a row, with as many extra replacements of the table). A script must wait for `nft` and return its exit status; any process it leaves running is stopped with it.
+`firewall.nft_path` is a script that runs `nft` as a child process and waits for it, instead of replacing itself with `nft`. PolyWAN tells its own table changes from other programs' by the process that makes them; with such a script it can only count them. Everything works, with one limit: when another program changes the ruleset at the same moment as the script, PolyWAN cannot tell which of the two changes was its own; it sees one change too many and repairs its table. PolyWAN recognises the script at its first change to its table (inside a container with a process namespace of its own, after three changes in a row, with as many extra replacements of the table). A script must wait for `nft` and return its exit status; any process it leaves running is stopped with it.
 
 **Remedy:** End the script with `exec nft "$@"`, so that `nft` replaces the script. The warning clears at the next change made that way.
 
@@ -436,7 +436,7 @@ A downlink has an address whose network is not in the main routing table (the ad
 
 A health-check target is an address of the router, or lies inside the network of a downlink, so its probes test the router or your local network instead of the line. At runtime (a target that became local after startup) PolyWAN keeps probing it and judges the line's health wrongly; the next start or reload, and check-config, refuse the configuration.
 
-**Remedy:** Replace the target in the line's `[uplink.health.ipv4]` or `[uplink.health.ipv6]` `targets` with an address on the internet.
+**Remedy:** Replace the target with an address on the internet, where the configuration lists it: `targets` in `[health.ipv4]` or `[health.ipv6]`, or in the line's own `[uplink.health.ipv4]` or `[uplink.health.ipv6]`.
 
 #### `notrack_rules`
 
@@ -614,9 +614,9 @@ A `[[strategy]]` is defined, but no policy names it. Until one does, it installs
 
 *Severity:* warning. *Reported in:* the status, check-config.
 
-No line has a `priority`, so no line takes part in the fallback for connections that no policy or VPN route handles: those connections are refused.
+No line has a `priority`, so no line takes part in the fallback for connections that no policy or VPN route handles: those connections are refused, a declared VPN's own encrypted connection to its server among them.
 
-**Remedy:** Give `priority = 1` to the lines that should carry that traffic, the VPN's own connection included.
+**Remedy:** Give `priority = 1` to the lines that should carry that traffic.
 
 #### `family_not_enabled`
 
@@ -654,7 +654,7 @@ The main table routes some destinations of a terminal local policy through a lin
 
 *Severity:* warning. *Reported in:* the status, check-config.
 
-The router forwards a family that a line of a terminal policy carries, but PolyWAN does not route that family, so the policy's terminal rule does not apply to those connections and they are not kept off the line.
+A terminal forwarded policy says "these lines, or nothing", and PolyWAN can enforce it only in the families it manages. Here the policy has no `family` and its conditions do not fix one, the kill switch is off, the router forwards a family that no line enables in the configuration, and a line holds global addresses or a default route of that family: your devices' connections of that family are routed by the system, not by PolyWAN, so the policy cannot keep them off the line.
 
 **Remedy:** Enable the family on the policy's lines (an `[uplink.ipv4]` or `[uplink.ipv6]` section), or turn off forwarding of that family.
 
@@ -664,7 +664,7 @@ The router forwards a family that a line of a terminal policy carries, but PolyW
 
 A local policy's destination is covered by a more specific route of the main table (longer than `/1` for IPv4, `/7` for IPv6), which wins: connections to that destination follow the main table's route, not the policy.
 
-**Remedy:** To send them through the policy's lines, remove that route or leave it out of the policy's `destination`.
+**Remedy:** To send them through the policy's lines, remove the main-table route that wins. If that route is meant to win, nothing is needed and the policy can stay as it is; to end the finding, restrict the policy's `destination` to a prefix that does not overlap the reported route.
 
 ### Kill switch codes
 
@@ -720,9 +720,9 @@ With the kill switch on, a WireGuard overlay's server (`Endpoint`) is given by n
 
 *Severity:* warning. *Reported in:* the status. *Feature:* kill_switch.
 
-With the kill switch on, `tailscaled` has not been running for more than a minute. The Tailscale overlay carries no traffic. The message gives tailscaled's state, its own health message and how many of its packets the kill switch rejected. If its control server is not on port 443 and its connections were blocked, a blocked connection can make it retry on port 443 only.
+With the kill switch on, `tailscaled` has reported a state other than running (starting, stopped, or waiting for a login) for more than a minute. The Tailscale overlay carries no traffic. The message gives tailscaled's state, its own health message and how many of its packets the kill switch rejected. If its control server is not on port 443 and its connections were blocked, a blocked connection can make it retry on port 443 only.
 
-**Remedy:** Restart it with `systemctl restart tailscaled`, and consider serving the control server on port 443. If the network needs a login, run `polywan portal-login UPLINK`.
+**Remedy:** Do what the state in the message asks: `tailscale up` connects it when it is stopped, and asks for the login when it waits for one. When the message says that one of its connections was blocked and its control server is not on port 443, restart it (`systemctl restart tailscaled`), and consider serving the control server on port 443. If the network needs a login page, run `polywan portal-login UPLINK`.
 
 #### `bootstrap_record_missing`
 
@@ -752,7 +752,7 @@ With the kill switch on, a WireGuard overlay has been sending handshake initiati
 
 *Severity:* info. *Reported in:* the status, check-config.
 
-`bootstrap_dns` or `overlay_kill_switch_allow_local_network` is set while the kill switch is off. The setting has no effect until the kill switch is turned on, so that turning the kill switch off is a one-line change.
+`bootstrap_dns` or `overlay_kill_switch_allow_local_network` is set while the kill switch is off. The setting is accepted, without effect, while the kill switch is off, so that turning the kill switch off and on again is a one-line change.
 
 **Remedy:** None needed if you plan to turn the kill switch on. Otherwise remove the setting.
 
@@ -770,13 +770,13 @@ The kill switch rejected traffic to a device on a line's own network (a printer,
 
 The kill switch rejected traffic to an address that the local-network exception never covers: a public IPv4 or global IPv6 address, an address inside a declared overlay's routes, or an address of a network that announces internet addresses as local (a prefix shorter than `/16` or `/48`, which is how the attack known as CVE-2024-3661 tries to take traffic out of a VPN). It clears 10 minutes after the last such rejection ([the local network](vpns-and-kill-switch.md#the-local-network)).
 
-**Remedy:** Use the device's IPv4 address, or add a local policy that sends that destination through the line; that traffic then bypasses the VPN. For a network that announces internet addresses as local, nothing is to be done: PolyWAN keeps that traffic in the VPN, and you should treat the network as untrusted.
+**Remedy:** For a device you reached by a global IPv6 address, use its private IPv4 address instead; otherwise add a local policy that sends that destination through the line; that traffic then bypasses the VPN. For a network that announces internet addresses as local, nothing is to be done: PolyWAN keeps that traffic in the VPN, and you should treat the network as untrusted.
 
 #### `local_network_dns_blocked`
 
 *Severity:* info. *Reported in:* the status.
 
-The kill switch rejected DNS traffic (port 53) to a resolver on a line's local network; allowing the local network does not allow DNS. Names cannot be resolved through that resolver while the kill switch is on. It clears 10 minutes after the last such rejection ([the local network](vpns-and-kill-switch.md#the-local-network)).
+The kill switch rejected DNS traffic (TCP or UDP port 53 or 853) to a resolver on a line's local network; allowing the local network does not allow DNS. Names cannot be resolved through that resolver while the kill switch is on. It clears 10 minutes after the last such rejection ([the local network](vpns-and-kill-switch.md#the-local-network)).
 
 **Remedy:** Use the VPN's DNS server (for wg-quick, `DNS =` in the interface's file). For a resolver you trust, add a local policy with `scope = "local"`, the resolver's `user`, `destination = "ADDRESS/32"`, `uplink = "LINE"` and `fallback = "block"`; every name the system looks up then reaches that resolver.
 
@@ -966,7 +966,7 @@ The kernel has no IPsec netlink interface (the `xfrm_user` module) but has the o
 
 Flow offload is not running, for the reason in the finding's object: `off` (`flow_offload = "off"`), `external_mode` (the external firewall mode, where you load PolyWAN's table and PolyWAN installs no flowtable), `host_mode` (offload accelerates only the traffic of declared downlinks, and there are none), or `kernel` (the running kernel lacks nf_tables fixes offload relies on, or PolyWAN cannot read its release). Nothing is accelerated and everything else works as it is ([limits: kernels](#kernels)).
 
-**Remedy:** For `off`, set `flow_offload = "auto"` in `[routing]`. For `external_mode`, use `firewall.mode = "managed"`. For `host_mode`, declare the bridges of the machine's containers or virtual machines as `[[downlink]]`; offload then starts by itself. For `kernel`, update the kernel to 6.1.56 or later within 6.1, 6.5.6 or later within 6.5, or any release from 6.6.
+**Remedy:** None needed if this is intended. Otherwise: for `off`, set `flow_offload = "auto"` in `[routing]`. For `external_mode`, use `firewall.mode = "managed"`. For `host_mode`, declare the bridges of the machine's containers or virtual machines as `[[downlink]]`; offload then starts by itself. For `kernel`, update the kernel to 6.1.56 or later within 6.1, 6.5.6 or later within 6.5, or any release from 6.6.
 
 #### `flow_offload_ignored`
 
@@ -1020,7 +1020,7 @@ How local policies select services and slices is in [services and slices](local-
 
 Local policies on groups (services, slices, programs or applications) cannot mark their sockets, because PolyWAN's group test fails: the packaged unit's sandbox lacks `CAP_BPF`, `CAP_NET_ADMIN` or the `bpf` system call, a security module refuses the eBPF program, the system has no cgroup v2 or BPF file system, the kernel or platform does not support what groups need (Raspberry Pi OS, see [limits](#groups)), or, for `unit` groups, the system message bus is missing. The sockets of the groups' programs and services are not marked, so falling-through policies are skipped and terminal ones refuse their services. When the cause is transient (memory, a busy resource, a system manager that does not answer), PolyWAN runs the test again with growing intervals up to a minute. Terminal policies on an `application` or a slice make startup exit with status 78 and a reload fail.
 
-**Remedy:** Do what the message says. For a sandbox, restore the packaged unit's `CapabilityBoundingSet=` and `SystemCallFilter=` (the first includes `CAP_BPF`, the second allows `bpf`); for a security module, allow `bpf` for `polywan.service`; for a missing bus, install and enable D-Bus (on Debian, `apt install dbus`), then restart PolyWAN. For a kernel or platform without the support, groups cannot be used there. For a transient cause, none needed unless it lasts.
+**Remedy:** Do what the message says. For a sandbox, restore the packaged unit's `CapabilityBoundingSet=` and `SystemCallFilter=` (the first includes `CAP_BPF`, the second allows `bpf`); for a security module, allow `bpf` for `polywan.service`; for a missing bus, install and enable D-Bus (on Debian, `apt install dbus`), then restart PolyWAN. For a kernel or platform without the support, groups cannot be used there; `user` policies can. For a transient cause, none needed unless it lasts.
 
 #### `group_conflict`
 

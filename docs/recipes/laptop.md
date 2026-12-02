@@ -2,8 +2,6 @@
 
 A laptop or a desktop with Ethernet at the desk, Wi-Fi and a phone's tethering. There is no `[[downlink]]`, so PolyWAN runs in **host mode**: it routes only the machine's own connections and never changes IP forwarding ([host mode](../configuration.md#host-mode)). NetworkManager keeps configuring the connections as usual; how PolyWAN follows it is in [living with NetworkManager](../how-it-works.md#living-with-networkmanager).
 
-What was tested: the configuration is validated by the test suite; host mode, applications and launchers run on the desktop virtual machine targets (GNOME, Fedora Workstation, Omarchy); on a real laptop, the identification of a USB Ethernet dock without its cable, of Wi-Fi while its address was randomised, and of a phone's tethering, given the fixed name `polywan interfaces` shows, across repeated toggles, an unplug and replug, another USB port, and a restart in which the phone chose another address.
-
 ```toml host-mode
 # Ethernet at the desk, preferred while it works.
 [[uplink]]
@@ -77,3 +75,7 @@ strategy = "home-lines"
 Find each adapter's address with `polywan interfaces`, which lists the machine's interfaces with the line that identifies each in the configuration. By default any local user can read the status (`polywan status`; `api.status_group` restricts it), and changes such as `polywan drain wifi` need root or membership of the `polywan` group, `api.group` ([who can do what](../api.md#who-can-do-what)).
 
 Behind a hotel's or a café's login page, `polywan portal-login wifi` opens a short window to log in while the other lines keep working ([portal-login](../api.md#portal-login)). To keep the laptop's traffic in a VPN, add an overlay and the kill switch as in [a VPN and the kill switch](vpn.md), and, since a laptop serves nothing on public networks, drop unsolicited traffic from its lines ([nothing to reach from the lines](vpn.md#nothing-to-reach-from-the-lines)).
+
+## What was tested
+
+The configuration is validated by the test suite; host mode, applications and launchers run on the desktop virtual machine targets (GNOME, Fedora Workstation, Omarchy); on a real laptop, the identification of a USB Ethernet dock without its cable, of Wi-Fi while its address was randomised, and of a phone's tethering, given the fixed name `polywan interfaces` shows, across repeated toggles, an unplug and replug, another USB port, and a restart in which the phone chose another address.

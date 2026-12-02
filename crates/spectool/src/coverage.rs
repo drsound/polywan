@@ -151,14 +151,16 @@ fn scenario_of(name: &str) -> Option<String> {
 fn scenario_list(text: &str) -> Vec<String> {
     text.match_indices("AS-")
         .filter_map(|(i, _)| {
-            let d = text.get(i + 3..i + 5)?;
-            d.chars().all(|c| c.is_ascii_digit()).then(|| format!("AS-{d}"))
+            let rest = text.get(i + 3..)?;
+            let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+            (2..=3).contains(&n).then(|| format!("AS-{}", &rest[..n]))
         })
         .collect()
 }
 
 /// The scenarios of §14.3's tables: rows `| AS-NN | ...` (two or three
-/// digits).
+/// digits), or `| AS-NN(a) | ...` for a scenario in parts (AS-45), whose
+/// parts count as the one scenario.
 fn scenario_ids(spec: &Spec) -> BTreeSet<String> {
     spec.lines()
         .filter_map(|l| l.strip_prefix("| AS-"))
@@ -167,10 +169,11 @@ fn scenario_ids(spec: &Spec) -> BTreeSet<String> {
         .collect()
 }
 
-/// The two or three digits that open a scenario row's rest (`100 | …`).
+/// The two or three digits that open a scenario row's rest (`100 | …`,
+/// or `45(a) | …` for a part).
 fn scenario_number(rest: &str) -> Option<&str> {
     let n = rest.bytes().take_while(u8::is_ascii_digit).count();
-    ((2..=3).contains(&n) && rest[n..].starts_with(' ')).then(|| &rest[..n])
+    ((2..=3).contains(&n) && (rest[n..].starts_with(' ') || rest[n..].starts_with('('))).then(|| &rest[..n])
 }
 
 /// The scripts listed in the manifest: their scenarios and expected codes.
@@ -519,8 +522,11 @@ mod tests {
         assert_eq!(scenario_number("100 | Kill"), Some("100"));
         assert_eq!(scenario_number("01 | Two"), Some("01"));
         assert_eq!(scenario_number("1x | no"), None);
+        assert_eq!(scenario_number("45(a) | Part"), Some("45"));
         assert_eq!(scenario_of("assert_x"), None);
         assert_eq!(scenario_of("as1_x"), None);
         assert_eq!(scenario_list("AS-73(a, b), AS-74"), ["AS-73", "AS-74"]);
+        assert_eq!(scenario_list("AS-106, AS-10(a)"), ["AS-106", "AS-10"]);
+        assert!(scenario_list("AS-1, AS-1000").is_empty());
     }
 }

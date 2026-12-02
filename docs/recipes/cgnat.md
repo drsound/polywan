@@ -13,11 +13,9 @@ Satellite and mobile providers, and some fixed ones, give the router a private I
 
 Use it as a plain router towards yours: the router's uplink interface gets its address and default route by DHCP and, where the provider supports IPv6, by Router Advertisements and DHCPv6. If the equipment has a bridge or bypass mode (Starlink's router has one), your router gets the provider's addresses directly, with the same behaviour. A double NAT through the equipment's own router mode works too, at the cost of one more translation.
 
-The exact behaviour of each provider's equipment (which addresses it hands out, whether it delegates an IPv6 prefix, how long its leases last) varies and was not tested with real equipment: the suite's CGNAT provider is a DHCP server handing out an address from `100.64.0.0/10` behind a NAT.
-
 ## Health checks for unstable links
 
-Satellite and mobile links have higher and more variable latency than fixed lines, and brief interruptions (satellite handovers, cell changes) that last a few seconds. With the defaults an uplink in use goes down after two failed rounds, the second started 2 s after the first failed: within about 9 seconds of a silent failure (see [health checks](../how-it-works.md#health-checks)). That is usually right: an interruption long enough to fail two rounds also breaks connections. For an uplink that should ride out short interruptions, raise `fall`; for high latency, raise `timeout`, keeping `timeout × attempts` below `interval`:
+Satellite and mobile links have higher and more variable latency than fixed lines, and brief interruptions (satellite handovers, cell changes) that last a few seconds. With the defaults an uplink in use goes down after two failed rounds, the second started 2 s after the first started: within about 9 seconds of a silent failure (see [health checks](../how-it-works.md#health-checks)). That is usually right: an interruption long enough to fail two rounds also breaks connections. For an uplink that should ride out short interruptions, raise `fall`; for high latency, raise `timeout`, keeping `timeout × attempts` below `interval`:
 
 ```toml
 [[uplink]]
@@ -76,3 +74,7 @@ nat = "masquerade"
 ```
 
 Its probes still run while it is idle, at the standby pace (`health.standby_interval`, 60 s by default): with the default targets about 0.5 MB a day for IPv4 and 0.55 MB for IPv6, before link headers and the provider's own overhead, and more while the fixed line is failing, when the backup is probed every 5 seconds like a line in use ([health checks](../how-it-works.md#health-checks) gives the figures). On a plan billed by the megabyte, fewer targets or a longer `standby_interval` in this uplink's `[uplink.health]` reduce it. With the default `all_down_policy = "ready"`, if every uplink fails its health checks at once (for example because the probe targets are unreachable), PolyWAN keeps using the best tier rather than switching to the metered uplink.
+
+## What was tested
+
+The configurations of this page are validated by the test suite against the parser, and one of the acceptance suite's three providers is behind carrier-grade NAT: a DHCP server handing out an address from `100.64.0.0/10` behind a NAT. The exact behaviour of each provider's equipment (which addresses it hands out, whether it delegates an IPv6 prefix, how long its leases last) varies and was not tested with real equipment.

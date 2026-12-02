@@ -68,8 +68,10 @@ net.ipv6.conf.wan1.accept_ra = 2
 
 For interfaces created later, such as PPP links, set `net.ipv6.conf.default.accept_ra = 2` instead (see [PPPoE](pppoe.md)). systemd-networkd and NetworkManager process Router Advertisements themselves, with `accept_ra = 0`, and need nothing. PolyWAN never changes `accept_ra`; `check-config` and the daemon warn about every uplink with `gateway = "auto"` whose `accept_ra = 1` would leave it without a default route.
 
-The acceptance suite configures its IPv6 uplinks through kernel SLAAC with `accept_ra = 2`, including over PPP, and masquerades its LAN prefix behind every uplink.
-
 ## DHCPv6 servers with the Server Unicast option
 
 A provider's DHCPv6 server that tells clients to send their requests by unicast can make some clients fail to acquire or renew their addresses and prefixes through PolyWAN. The cases, the clients affected and the remedies are in [troubleshooting](../troubleshooting.md#dhcp-leases-not-renewed-or-not-acquired).
+
+## What was tested
+
+The configurations of this page are validated by the test suite against the parser. The acceptance suite configures its IPv6 uplinks through kernel SLAAC with `accept_ra = 2`, including over PPP, and masquerades its LAN prefix behind every uplink.
