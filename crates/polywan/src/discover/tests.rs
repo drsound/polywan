@@ -1054,7 +1054,7 @@ gateway = "192.0.2.1"
     }
 
     #[test]
-    fn codex_c13_c14_c17_conditions_end_settling_and_retention_at_once() {
+    fn conditions_end_settling_and_retention_at_once() {
         let cfg = config::resolved(RETAIN);
         let without = without_default(system());
         let g1 = v4([192, 0, 2, 1]);
@@ -1106,7 +1106,7 @@ gateway = "192.0.2.1"
     }
 
     #[test]
-    fn codex_c15_c16_a_late_advertisement_or_an_overflow_never_keeps_an_expired_gateway() {
+    fn a_late_advertisement_or_an_overflow_never_keeps_an_expired_gateway() {
         let cfg = config::resolved(CONFIG_V6);
         let mut with = system6();
         let route = with.routes.values_mut().find(|r| r.nexthops[0].ifindex == 5).unwrap();
@@ -1151,7 +1151,7 @@ gateway = "192.0.2.1"
     }
 
     #[test]
-    fn fable_f13_f14_f16_f17_advertised_validity_and_restart_inputs() {
+    fn advertised_validity_and_restart_inputs() {
         let cfg = config::resolved(CONFIG_V6);
         // An advertised route installed without an expiry.
         let with = system6();
@@ -1292,7 +1292,7 @@ gateway = "192.0.2.1"
     }
 
     #[test]
-    fn codex_c19_c20_revocations_follow_the_router() {
+    fn revocations_follow_the_router() {
         let cfg = config::resolved(CONFIG_V6);
         let with = system6();
         let without = without_default(with.clone());

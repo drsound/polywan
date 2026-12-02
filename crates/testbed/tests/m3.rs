@@ -3533,7 +3533,7 @@ fn as62b_a_terminal_root_policy_keeps_the_routers_plumbing() -> Result<()> {
 
 // ------------------------------------------------- the core's kill switch
 
-/// The core gate's kill-switch configuration: the kill
+/// The core's kill-switch configuration: the kill
 /// switch on, overlay wg0 declared and absent (FR-CFG-16, so FR-KS-1's
 /// withdrawn state: nothing leaves directly but the exceptions), the local
 /// network allowed, a forwarded TCP and UDP policy to A and a local policy
@@ -3603,7 +3603,7 @@ fn all_blocked(r: &[testbed::traffic::ConnResult]) -> bool {
         .all(|c| c.outcome != Outcome::Ok && c.outcome != Outcome::Timeout && c.millis < 1000)
 }
 
-/// The core gate's kill-switch subset of AS-68, AS-97
+/// The core's kill-switch subset of AS-68, AS-97
 /// and AS-45(a), in the withdrawn state (wg0 declared and absent), both
 /// families: unpoliced forwarded and router flows, unbound, bound to an
 /// uplink's address or interface, and ICMP echo are rejected at once and
@@ -3920,7 +3920,7 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
     Ok(())
 }
 
-/// The core gate's kill-switch subset of AS-45(a) (FR-KS-6): with an
+/// The core's kill-switch subset of AS-45(a) (FR-KS-6): with an
 /// IPv4-only configuration and global IPv6 addresses on the uplinks, IPv6
 /// is blocked on them in both directions: forwarded and router flows are
 /// rejected and never reach a provider, a new inbound connection to the

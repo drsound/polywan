@@ -3244,7 +3244,7 @@ fn a_large_foreign_table_under_churn() -> Result<()> {
     // build and the gate's parallel runs magnify (up to 1.3 s measured on
     // 6.1 with three suites at once). The bounds below catch a cost per
     // notification rather than per pass, and the numbers go to the limits
-    // catalogue (RT27).
+    // catalogue.
     assert!(
         idle < Duration::from_secs(2),
         "{idle:?} with the table, {baseline:?} without"

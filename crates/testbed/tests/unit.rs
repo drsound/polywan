@@ -1,7 +1,7 @@
 //! Acceptance scenarios that need the packaged unit (SPEC.md AS-34,
 //! IMPL-6 and IMPL-10 under systemd): msmtp through the sandboxed unit,
 //! unit states, restarts and the instance lock across failed starts. Run by
-//! `tests/vm/run-suite.sh --unit` only, after the M1 to M4 scenarios; each
+//! `tests/vm/run-suite.sh --unit` only, after the namespace acceptance scenarios; each
 //! fails when `POLYWAN_TEST_UNIT` is not set.
 
 use std::os::unix::fs::PermissionsExt;

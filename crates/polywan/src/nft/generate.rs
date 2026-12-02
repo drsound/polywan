@@ -611,7 +611,7 @@ impl<'a> Gen<'a> {
     /// The returns for traffic the router needs, before the local policies
     /// (FR-POL-6) and among the kill switch's exceptions (FR-KS-3), in the
     /// output hook (`Stage::Output`, also the local policies' chain). Its
-    /// neighbour discovery and DHCP are the router's own only (19h B L-1):
+    /// neighbour discovery and DHCP are the router's own only:
     /// the output hook sees nothing else; in postrouting, DHCP sent by a
     /// socket has no input interface, while the kernel's own neighbour
     /// discovery and listener reports carry their output device as input

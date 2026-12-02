@@ -694,7 +694,7 @@ fn run(r: &Value, sc: &Scope) -> Vec<Found> {
 /// Per-packet maps, base-chain returns, named sets
 /// of other types, compound expressions, IPv6 zones, unread mark writers.
 #[test]
-fn codex_round_two_cases() {
+fn per_packet_maps_returns_sets_expressions_zones_and_mark_writers() {
     let sc = scope(&["eth0"], &["lan0"]);
     let limit = json!({"limit": {"rate": 1, "per": "second"}});
     // A limited interface map, then a drop.
@@ -708,7 +708,7 @@ fn codex_round_two_cases() {
     );
     assert!(
         run(&r, &sc).iter().any(|f| f.code == Code::OffloadEstablishedRule),
-        "T39"
+        "a drop after a limited map"
     );
     // A map that changes with traffic.
     let r = forward(
@@ -731,7 +731,7 @@ fn codex_round_two_cases() {
     );
     assert!(
         f.iter().any(|f| f.code == Code::OffloadEstablishedRule),
-        "T39 map: {f:#?}"
+        "a map that changes with traffic: {f:#?}"
     );
     // A limited return from a base chain whose policy drops.
     let r = forward(
@@ -739,7 +739,10 @@ fn codex_round_two_cases() {
         vec![json!([limit, {"return": null}]), json!([{"accept": null}])],
         vec![],
     );
-    assert!(run(&r, &sc).iter().any(|f| f.rule == "policy drop"), "T40");
+    assert!(
+        run(&r, &sc).iter().any(|f| f.rule == "policy drop"),
+        "a limited return in a dropping base chain"
+    );
     // A protocol set compared by name.
     let r = forward(
         "accept",
@@ -748,7 +751,10 @@ fn codex_round_two_cases() {
         ],
         vec![json!({"set": {"family": "inet", "table": "t", "name": "protos", "type": "inet_proto"}})],
     );
-    assert!(run(&r, &sc).iter().any(|f| f.code == Code::OffloadNfqueue), "T41");
+    assert!(
+        run(&r, &sc).iter().any(|f| f.code == Code::OffloadNfqueue),
+        "a protocol set compared by name"
+    );
     // A masked TTL.
     let r = forward(
         "accept",
@@ -759,7 +765,7 @@ fn codex_round_two_cases() {
     );
     assert!(
         run(&r, &sc).iter().any(|f| f.code == Code::OffloadEstablishedRule),
-        "T42"
+        "a masked TTL"
     );
     // An IPv6 zone.
     let r = forward(
@@ -771,7 +777,7 @@ fn codex_round_two_cases() {
     );
     assert!(
         run(&r, &sc).iter().any(|f| f.code == Code::ConntrackZoneUnsupported),
-        "T43"
+        "an IPv6 zone"
     );
 }
 
@@ -820,7 +826,7 @@ fn unread_and_partial_writers_end_the_exemption() {
 /// Index-keyed maps split nothing; a drop entry
 /// counts only when the reached classes select it.
 #[test]
-fn codex_round_three_cases() {
+fn index_keyed_maps_split_nothing_and_drop_entries_need_a_selecting_class() {
     let sc = scope(&["eth0"], &["lan0"]);
     let limit = json!({"limit": {"rate": 1, "per": "second"}});
     let r = forward(
@@ -830,7 +836,11 @@ fn codex_round_three_cases() {
         ],
         vec![],
     );
-    assert_eq!(codes(&run(&r, &sc)), [], "T52");
+    assert_eq!(
+        codes(&run(&r, &sc)),
+        [],
+        "a vmap drop entry the reached classes do not select"
+    );
     let r = forward(
         "accept",
         vec![json!([{"vmap": {"key": {"meta": {"key": "oif"}}, "data": {"set": [[3, {"jump": {"target": "q"}}]]}}}])],
@@ -839,7 +849,10 @@ fn codex_round_three_cases() {
             json!({"rule": {"family": "inet", "table": "t", "chain": "q", "handle": 3, "expr": [{"queue": {"num": 0}}]}}),
         ],
     );
-    assert!(run(&r, &sc).iter().any(|f| f.code == Code::OffloadNfqueue), "T51");
+    assert!(
+        run(&r, &sc).iter().any(|f| f.code == Code::OffloadNfqueue),
+        "a vmap jump to a queue"
+    );
 }
 
 /// A SYN rule's map drop is exempt after an anonymous

@@ -652,7 +652,7 @@ impl Layout {
     /// which IPv6 under the kill switch uses (FR-ROUTE-4): a Packet Too
     /// Big's exception, cached under the route that answers the kernel's
     /// lookup bound to the receiving interface, then lands where no
-    /// suppressing lookup reads it (19h B M-1).
+    /// suppressing lookup reads it.
     pub fn interface_rule(self, family: Family, interface: &str, path: Option<UplinkId>) -> Rule {
         let selector = Selector {
             oif: Some(interface.to_owned()),

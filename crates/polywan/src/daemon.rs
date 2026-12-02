@@ -2710,7 +2710,7 @@ async fn end_windows(cfg: &Resolved, layout: Layout, system: &System, client: &C
 /// waits. The hold lasts until the objects' change for the
 /// new device commits or they are removed (FR-OFL-9): the old device's
 /// index reused by another device (rare) holds until then too, a liveness cost
-/// only, the path being held on the closed side (security review, Low).
+/// only, the path being held on the closed side.
 fn hooked_elsewhere(
     held: Option<&nft::Flowtable>,
     dev: &crate::identify::Device,

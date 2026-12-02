@@ -288,7 +288,7 @@ pub fn matches<'a>(
                 [] => Match::Absent,
                 // A name the configuration would refuse is never written
                 // into the ruleset (a quote or `*` would change what
-                // nftables reads, 19h B L-3): the device is not used
+                // nftables reads): the device is not used
                 // until it is renamed. Only `permanent_mac` can match one.
                 [l] if crate::config::check_interface_name(&l.name).is_err() => {
                     warn_unusable_name(l);

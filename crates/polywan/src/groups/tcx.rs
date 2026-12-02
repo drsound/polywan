@@ -29,7 +29,7 @@ pub enum Gate {
     /// Query each device.
     Query,
     /// Not tested yet in this sandbox: no query, and nothing reported
-    /// (limit FW11 as documented).
+    /// (a documented limit).
     Untested,
     /// The system-call filter refuses `bpf`: no query, each device
     /// reported as inspection incomplete.
@@ -174,7 +174,7 @@ mod tests {
 
     /// The measured answers, classified.
     #[test]
-    fn fw11_tcx_answers() {
+    fn tcx_answers() {
         let k71 = Release::from_sources(None, "#1 SMP PREEMPT_DYNAMIC Debian 7.1.13-1", "7.1.13+deb13-amd64").unwrap();
         let k61 = Release::from_sources(None, "#1 SMP PREEMPT_DYNAMIC Debian 6.1.190-1", "6.1.0-54-amd64").unwrap();
         assert_eq!(classify(&Answer::Programs(vec![]), Some(&k71)), None);

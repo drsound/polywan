@@ -504,7 +504,7 @@ fn fr_grp_1_the_availability_test_passes_and_leaves_no_pin() {
 
 #[tokio::test]
 #[ignore = "needs root in a private network namespace"]
-async fn fw11_tcx_egress_programs_are_reported() {
+async fn tcx_egress_programs_are_reported() {
     use polywan::groups::tcx::{Gate, egress};
     private_netns();
     sh("ip link add tcxd0 type dummy");

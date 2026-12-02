@@ -1853,8 +1853,8 @@ impl<K: Kernel> Task<K> {
             let Name::Group { group, cgroup_id } = name else {
                 continue;
             };
-            // Never adopted on a control group that holds PolyWAN (decision
-            // 40 (c)), whatever else is known; kept while PolyWAN's own
+            // Never adopted on a control group that holds PolyWAN (it would cut
+            // PolyWAN off), whatever else is known; kept while PolyWAN's own
             // cannot be read.
             let resolved = self.group(group).and_then(|g| self.resolved(g));
             match (self.own.as_deref(), resolved) {

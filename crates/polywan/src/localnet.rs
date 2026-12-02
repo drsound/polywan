@@ -331,7 +331,7 @@ fn overlay_prefixes(
             }
         }
         // Then only `main` and the tables found above: a full table
-        // elsewhere (RT27) is walked once, `main` once.
+        // elsewhere is walked once, `main` once.
         for r in system
             .routes_in(family, TABLE_MAIN)
             .filter(|r| r.kind != RouteType::Throw)

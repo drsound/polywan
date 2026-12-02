@@ -1,4 +1,4 @@
-//! The managers' reader (settled at the core gate): a read-only connection to the system message bus, when
+//! The managers' reader a read-only connection to the system message bus, when
 //! one exists, reads NetworkManager's connectivity check
 //! settings (FR-KS-13). It runs in its own task on the I/O runtime and
 //! feeds the State's inbox; it never delays readiness or a pass.

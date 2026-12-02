@@ -175,7 +175,7 @@ impl Client {
     /// dump checking, and spawns its connection task on the current runtime.
     /// The end of each reply is forwarded (a dump's `NLMSG_DONE`, a
     /// mutation's acknowledgement), so that a reply cut short is never
-    /// taken for a complete one and a dump's status is read (19h B L-4).
+    /// taken for a complete one and a dump's status is read.
     pub fn new() -> io::Result<Client> {
         let (mut conn, handle, unsolicited) = netlink_proto::new_connection(NETLINK_ROUTE)?;
         conn.set_forward_done(true);

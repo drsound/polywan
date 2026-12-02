@@ -13,7 +13,7 @@
 # another architecture (aarch64-unknown-linux-musl for a Raspberry Pi, built
 # on a faster machine); --bindir runs binaries built earlier (copied to a
 # machine without a Rust toolchain, for example) and skips the build.
-# --unit runs the M1 to M4 scenarios, then those that need the unit
+# --unit runs the namespace acceptance scenarios, then those that need the unit
 # (tests/unit.rs), on this host with the daemon started as the shipped
 # packaging/polywan.service (AS-34; copied next to the binaries), once,
 # with one fwmark_mask (0x00ff0000) unless POLYWAN_TEST_MASKS says otherwise.
@@ -228,20 +228,20 @@ if [ -n "$unit" ]; then
   status=0
   masks=${POLYWAN_TEST_MASKS:-0x00ff0000}
   for mask in $masks; do
-    echo "== M1 to M4 and unit scenarios under the unit with fwmark_mask $mask"
+    echo "== namespace acceptance and unit scenarios under the unit with fwmark_mask $mask"
     m1 "$mask" $bulk "$@" || status=1
   done
   timing_phase || status=1
   exit $status
 fi
-# The M1 to M4 scenarios run once per fwmark_mask (AS-43: offsets 16, 0
+# The namespace acceptance scenarios run once per fwmark_mask (AS-43: offsets 16, 0
 # and 24); POLYWAN_TEST_MASKS narrows the list; on the host,
 # POLYWAN_PARALLEL_MASKS=1 runs them at the same time.
 masks=${POLYWAN_TEST_MASKS:-"0x00ff0000 0x000000ff 0xff000000"}
 m1_in_vm=
 vm_env() { echo "POLYWAN_TESTBED_BIN=/mnt/polywan-testbed POLYWAN_DAEMON_BIN=/mnt/polywan POLYWAN_TEST_FWMARK_MASK=$1"; }
 for mask in $masks; do
-  m1_in_vm="$m1_in_vm; echo '== M1 to M4 scenarios with fwmark_mask $mask'"
+  m1_in_vm="$m1_in_vm; echo '== namespace acceptance scenarios with fwmark_mask $mask'"
   for s in $scenarios; do
     skips=
     [ $bulk = all ] || skips=$(timing_args "$s" --skip)
@@ -283,13 +283,13 @@ case $mode in
       done
       for mask in $masks; do
         wait "$(cat "$out/$mask.pid")" || failed=1
-        echo "== M1 to M4 scenarios with fwmark_mask $mask"
+        echo "== namespace acceptance scenarios with fwmark_mask $mask"
         cat "$out/$mask"
       done
       rm -rf "$out"
     else
       for mask in $masks; do
-        echo "== M1 to M4 scenarios with fwmark_mask $mask"
+        echo "== namespace acceptance scenarios with fwmark_mask $mask"
         m1 "$mask" $bulk "$@" || failed=1
       done
     fi

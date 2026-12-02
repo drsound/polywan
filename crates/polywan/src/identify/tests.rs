@@ -63,7 +63,7 @@ fn a_permanent_address_matches_its_device_and_follows_renames() {
 
 #[test]
 fn a_device_whose_name_the_configuration_would_refuse_is_not_used() {
-    // 19h B L-3: a quote or `*` would change what nftables reads.
+    // A quote or `*` would change what nftables reads.
     let c = cfg("");
     let (fibre, _) = ids(&c);
     for name in ["wan\"0", "wan*", "wan\\0"] {

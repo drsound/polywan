@@ -30,7 +30,7 @@ use crate::system::System;
 /// The interfaces whose exceptions may be deleted, each with a default-like
 /// IPv6 route in the main table, while the kill switch is on: those that
 /// are neither an uplink, an overlay nor `lo` (downlinks included,
-/// FR-KS-6), and with IPv6 managed the uplinks' (FR-ROUTE-4, 19h B M-1: a
+/// FR-KS-6), and with IPv6 managed the uplinks' (FR-ROUTE-4: a
 /// Packet Too Big any internet host sends caches one, and the main bypass
 /// then routes its destination through that uplink; under the kill switch
 /// legitimate ones land in the path tables, so nothing of value is lost).

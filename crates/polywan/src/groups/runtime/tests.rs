@@ -408,7 +408,7 @@ const OWN: &str = "/system.slice/polywan.service";
 /// A slice holding PolyWAN is never attached, shown,
 /// not retried, while the others are attached.
 #[tokio::test]
-async fn d40_a_slice_holding_polywan_is_never_attached() {
+async fn a_slice_holding_polywan_is_never_attached() {
     let fake = Fake::default();
     {
         let mut w = fake.0.lock().unwrap();
@@ -453,10 +453,10 @@ async fn d40_a_slice_holding_polywan_is_never_attached() {
     assert!(t.snapshot().holds_own.is_empty());
 }
 
-/// Decision 40 (c) at start and later: a pin on a slice holding PolyWAN is
+/// A control group holding PolyWAN is never attached, at start and later: a pin on a slice holding PolyWAN is
 /// removed, not adopted; an attachment kept on one is detached.
 #[tokio::test]
-async fn d40_a_pin_or_an_attachment_on_a_slice_holding_polywan_is_removed() {
+async fn a_pin_or_an_attachment_on_a_slice_holding_polywan_is_removed() {
     let fake = Fake::default();
     {
         let mut w = fake.0.lock().unwrap();
@@ -509,12 +509,12 @@ async fn d40_a_pin_or_an_attachment_on_a_slice_holding_polywan_is_removed() {
     assert_eq!(fake.0.lock().unwrap().attaches, 0);
 }
 
-/// Decision 40 (c), never open: while PolyWAN's own control group cannot
+/// Never attached on a doubt: while PolyWAN's own control group cannot
 /// be read, no `unit` group is attached (a failure, retried), a pin found
 /// at start is kept and not adopted, and a handshake is refused; once it
 /// can be read, the attachment is made.
 #[tokio::test]
-async fn d40_an_unreadable_own_control_group_attaches_nothing() {
+async fn an_unreadable_own_control_group_attaches_nothing() {
     let fake = Fake::default();
     {
         let mut w = fake.0.lock().unwrap();
@@ -556,12 +556,12 @@ async fn d40_an_unreadable_own_control_group_attaches_nothing() {
     assert!(t.snapshot().failures.is_empty());
 }
 
-/// Decision 40 (c) needs nothing but the resolution: with PolyWAN's
+/// Removing a pin or an attachment on a slice holding PolyWAN needs nothing but the resolution: with PolyWAN's
 /// program not loadable, a pin and an attachment on a slice holding PolyWAN
 /// are still removed; a failure recorded while PolyWAN's own control group
 /// was unknown ends once it is known to be inside.
 #[tokio::test]
-async fn d40_removal_needs_no_program_and_ends_an_earlier_failure() {
+async fn removal_needs_no_program_and_ends_an_earlier_failure() {
     let fake = Fake::default();
     {
         let mut w = fake.0.lock().unwrap();
@@ -627,9 +627,9 @@ async fn d40_removal_needs_no_program_and_ends_an_earlier_failure() {
     );
 }
 
-/// Decision 40 (c) on the handshake path.
+/// The same rule on the handshake path.
 #[tokio::test]
-async fn d40_a_handshake_for_a_control_group_holding_polywan_is_refused() {
+async fn a_handshake_for_a_control_group_holding_polywan_is_refused() {
     let fake = Fake::default();
     fake.0.lock().unwrap().cgroups.insert(OWN.into(), 7);
     let mut t = task(
@@ -3688,7 +3688,7 @@ async fn d6_following_ends_with_its_launcher_group() {
     assert!(!watched(&fake).contains(&file));
 }
 
-// Review follow-ups.
+// Nested launches and slices without an attachment.
 
 /// Two nested launches: `term`'s scope holds a shell whose `polywan launch`
 /// of `vpn` runs in `vpn`'s scope; group numbers `outer` and `inner`.
@@ -4578,7 +4578,7 @@ async fn as105_a_failing_unit_attachment_leaves_the_application_attached_until_i
     assert_eq!(fake.0.lock().unwrap().attaches, 2, "never attached again");
 }
 
-/// Both reviewers' finding: at a start, an application's and a launch's
+/// At a start, an application's and a launch's
 /// pin inside a slice whose unit is not attached are adopted and kept, and
 /// a launch there is accepted, for as long as the slice's own attachment
 /// does not exist: the system manager silent, or the attachment failing.

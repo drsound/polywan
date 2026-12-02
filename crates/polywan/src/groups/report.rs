@@ -304,7 +304,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
         )));
     }
     for h in &s.holds_own {
-        // Decision 40 (c): the error online check-config shows, kept in
+        // A control group holding PolyWAN is never attached: the error online check-config shows, kept in
         // the status while the group stays unattached.
         let unit = match &h.group {
             crate::model::GroupKey::Unit(u) => u.as_str(),
