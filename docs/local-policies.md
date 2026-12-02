@@ -16,7 +16,7 @@ flowchart TD
     user --> policy
     group --> policy["The first local policy that matches decides"]
     policy --> sel{{"Its selection has a selected line?"}}
-    sel -- yes --> line["Through that line"]
+    sel -- yes --> line["Through its selected line or lines"]
     sel -- "no, falling through" --> def["The default stage, like connections no policy claims"]
     sel -- "no, terminal" --> rej["Refused"]
 ```
@@ -84,9 +84,12 @@ sequenceDiagram
         A-->>S: success
         S->>U: starts the main process
         Note over U: its sockets are marked<br/>from the first
-    else not attached
-        P-->>A: unattached or refused
-        Note over S,U: With a terminal policy the service does not start.<br/>Any other starts without its group, with a warning.
+    else unattached (groups unavailable, a conflict, no answer in time)
+        P-->>A: unattached
+        Note over S,U: With --fail-closed (a terminal policy) the service does not start.<br/>Without it, it starts without its group, with a warning.
+    else refused
+        P-->>A: refused
+        Note over S,U: The service does not start.
     end
 ```
 

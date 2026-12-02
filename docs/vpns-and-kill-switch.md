@@ -2,19 +2,18 @@
 
 PolyWAN routes through VPNs in two ways. A WireGuard or Tailscale VPN declared as an `[[overlay]]` carries new connections from the router and from the devices behind it; with the kill switch on, direct traffic through the lines is blocked except for the exceptions listed under [the kill switch](#the-kill-switch). PolyWAN follows any other VPN (OpenVPN, openconnect, a VPN of NetworkManager) while it holds the default route, but never guards it: when that VPN fails, traffic leaves through the lines (the VPN default). To keep traffic in a VPN, declare it and turn the kill switch on. The keys are in [overlays](configuration.md#overlays) and [routing](configuration.md#routing); the rules and tables these features add are in [routing tables and rules](how-it-works.md#routing-tables-and-rules). [The VPN recipe](recipes/vpn.md) shows complete setups.
 
-A new connection that no policy claims, and that no specific route of the main table covers, meets these stages in order. An overlay's own encrypted traffic is the exception: it skips the two VPN stages and leaves through the lines.
+A new connection that reaches the default stage (no policy claimed it, and no specific route of the main table or of an overlay answered it) meets these stages in order. An overlay's own encrypted traffic is the exception: it skips the two VPN stages and leaves through the lines. With the kill switch on, what the stages send directly through a line leaves only if one of the kill switch's exceptions lets it.
 
 ```mermaid
-flowchart LR
-    new(["New connection that no policy claims"])
-    new --> portal["Portal-login window<br/>while one is open: through its line"]
-    portal -- "otherwise" --> overlay["Declared overlays<br/>while one is up for the destination: into its tunnel"]
-    overlay -- "otherwise" --> direct
-    subgraph direct["Only with the kill switch off: with it on, rejected here"]
-        vpn["VPN default<br/>while another VPN holds the default route: through that VPN"]
-        bal["Balancing<br/>over the lines of the active set"]
-        vpn -- "otherwise" --> bal
-    end
+flowchart TD
+    new(["New connection at the default stage"])
+    new --> portal["Portal-login window<br/>while one is open and its line is ready<br/>in the family: through that line"]
+    portal -- "otherwise" --> overlay["Declared overlays<br/>while one is up for the destination:<br/>into its tunnel"]
+    overlay -- "otherwise" --> vpn["VPN default<br/>kill switch off, another VPN holds<br/>the default route: through that VPN"]
+    vpn -- "otherwise" --> bal["Balancing<br/>over the lines of the active set"]
+    bal --> ks{{"Kill switch on?"}}
+    ks -- "no" --> out(["Leaves through the line"])
+    ks -- "yes" --> rej(["Rejected, unless an exception<br/>of the kill switch lets it leave"])
 ```
 
 ## Overlays
@@ -50,36 +49,43 @@ With `routing.overlay_kill_switch = true`, no traffic leaves directly through a 
 
 Two windows open for a limited time and let new traffic out directly. The first is an operator's [portal-login window](api.md#portal-login), lasting from 10 seconds to 30 minutes: during this window, new connections that no policy claims leave through the chosen line, and they may use that line only while the window lasts. The second, with `bootstrap_dns = true`, is an overlay's [DNS bootstrap window](#vpn-servers-and-control-servers-given-by-name), lasting at most 2 minutes: during this window, the router's own DNS queries (TCP and UDP ports 53 and 853) leave outside the VPN. While no overlay is usable, new connections that would leave directly are rejected; nothing falls back to the lines.
 
-What the kill switch lets leave directly through a line, and when:
+What the kill switch lets leave directly through a line, and when, in outline (the conditions and limits of each exception are in the text above and in the sections below):
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 flowchart TD
-    pkt(["A packet about to leave directly through a line"])
+    pkt(["A packet about to leave<br/>directly through a line"])
     pkt --> always & allow & window & rest
     subgraph always["Always let through"]
         direction TB
-        a1["Replies of connections that arrived on the line"]
+        a1["Replies of connections<br/>that arrived on the line"]
         a2["PolyWAN's probes"]
         a3["The overlays' own transport"]
-        a4["The router's own neighbour discovery and DHCP"]
-        a5["ICMP errors"]
+        a4["The router's own neighbour<br/>discovery and DHCP"]
+        a5["ICMP errors of<br/>known connections"]
         a1 ~~~ a2 ~~~ a3 ~~~ a4 ~~~ a5
     end
     subgraph allow["When you allow it"]
         direction TB
-        b1["Connections a policy authorises on the line"]
-        b2["The local network"]
+        b1["Connections a policy<br/>authorises on the line"]
+        b2["The local network,<br/>DNS excluded"]
         b1 ~~~ b2
     end
     subgraph window["For a limited time"]
         direction TB
-        c1["New connections in a portal-login window"]
-        c2["The router's DNS in a DNS bootstrap window"]
+        c1["New connections in a<br/>portal-login window, through<br/>the window's line"]
+        c2["The router's DNS in a<br/>DNS bootstrap window"]
         c1 ~~~ c2
     end
     subgraph rest["Anything else"]
         blocked["Blocked"]
     end
+    classDef ok fill:#dcfce7,stroke:#16a34a,color:#111827
+    classDef wait fill:#fef3c7,stroke:#d97706,color:#111827
+    classDef no fill:#fee2e2,stroke:#dc2626,color:#111827
+    class a1,a2,a3,a4,a5 ok
+    class b1,b2,c1,c2 wait
+    class blocked no
 ```
 
 ```toml

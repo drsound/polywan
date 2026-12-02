@@ -65,10 +65,10 @@ A forwarded connection thus moves between the two paths, as often as changes req
 
 ```mermaid
 flowchart LR
-    new(["New forwarded connection"]) --> normal
+    new(["New eligible forwarded connection"]) --> normal
     normal["Normal path<br/>every packet passes PolyWAN's marks, the routing, every forward chain and the NAT"]
     fast["Accelerated<br/>its packets go through the flowtable, with the route and the NAT it had when admitted"]
-    normal -- "admission:<br/>established packets passed<br/>in each direction" --> fast
+    normal -- "admission: its next packet in the<br/>original direction, after packets<br/>passed in both directions" --> fast
     fast -- "retirement:<br/>a change could route or<br/>filter it differently" --> normal
 ```
 
@@ -129,7 +129,7 @@ Right after a start, the status can show offload as `active` a moment before the
 
 UDP has no end that a client notices: a call, a game or a QUIC session pinned to a line that fails keeps sending into it. With `routing.udp_recovery = true` (the default) on a router with downlinks, PolyWAN ends forwarded UDP flows pinned to a failed path when another line can carry them. Each flow's next packet is then classified as a new connection and routed again. UDP recovery never touches TCP, inbound connections or the router's own traffic, including a WireGuard overlay's transport, which WireGuard moves by itself at its next handshake.
 
-A call from a device behind the router, pinned to a line that fails while another is healthy:
+Here, a call from a device behind the router follows the balancing and is pinned to a line whose probes fail while another line in the active set can carry it:
 
 ```mermaid
 sequenceDiagram
@@ -142,7 +142,7 @@ sequenceDiagram
     Note over A: line A fails
     D->>R: keeps sending
     R-xA: still pinned to line A
-    Note over R: A is still down 15 s later<br/>and B is healthy:<br/>PolyWAN ends the flow
+    Note over R: A is still down at least 15 s<br/>after the failure, and B can carry it:<br/>PolyWAN ends the flow
     D->>R: next packet
     R->>B: a new connection, pinned to line B
 ```
