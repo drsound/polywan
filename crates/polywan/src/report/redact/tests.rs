@@ -343,7 +343,8 @@ fn interface_names_formed_from_a_hardware_address() {
     }
 }
 
-/// Many keys that become one keep every value, in linear time: the case
+/// Many keys that become one keep every value, with a linear number of
+/// suffix probes: the case
 /// spellings of one enx name all become the same placeholder.
 #[test]
 fn colliding_json_keys_keep_every_value() {

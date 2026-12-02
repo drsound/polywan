@@ -298,6 +298,12 @@ fn interface_names_formed_from_a_hardware_address_in_every_section() {
             "{report}"
         );
         assert!(section_of(&report, "nftables").contains("enx<mac-1>.10"), "{report}");
+        // Within the status, the key and the value name it alike.
+        let status = section_of(&report, "Status");
+        let json = &status[status.find("```json\n").unwrap() + 8..status.rfind("\n```").unwrap()];
+        let v: Value = serde_json::from_str(json).unwrap();
+        assert_eq!(v["uplinks"]["enx<mac-1>"]["interface"], "enx<mac-1>", "{json}");
+        assert_eq!(v["uplinks"]["enx<mac-1>"]["mac"], "<mac-1>", "{json}");
     }
 }
 

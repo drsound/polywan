@@ -309,7 +309,7 @@ impl Redactor {
     /// A JSON value redacted as values: every string (keys included), never
     /// numbers; two keys that become equal keep both, the later suffixed.
     /// Each key's next suffix is remembered, so that many keys that become
-    /// one cost linear time.
+    /// one cost a linear number of suffix probes.
     pub fn json(&mut self, v: &Value) -> Value {
         match v {
             Value::String(s) => Value::String(self.text(s)),
