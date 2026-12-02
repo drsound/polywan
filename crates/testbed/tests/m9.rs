@@ -1,4 +1,4 @@
-//! Package 12 acceptance scenarios, session 12c (SPEC.md §14.3): the
+//! Acceptance scenarios (SPEC.md §14.3): the
 //! portal-login window (AS-71, AS-84) and the managers' explanations
 //! (AS-98's NetworkManager cases), with the daemon under test
 //! (`POLYWAN_DAEMON_BIN`) in the router namespace.
@@ -833,7 +833,7 @@ fn as98_a_provider_resolver_off_the_line() -> Result<()> {
     assert_eq!(unpinned.len(), 1, "nothing for an unattributed server: {unpinned:?}");
 
     // The remedy's policy (for root's connections: a unit's group is not
-    // implemented yet, package 14).
+    // used here).
     let remedy = format!(
         "[[policy]]\nname = \"dns-a\"\nscope = \"local\"\nuser = \"root\"\ndestination = \"{off}/32\"\nuplink = \"a\"\nfallback = \"block\"\n"
     );

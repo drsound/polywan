@@ -375,7 +375,7 @@ fn candidate(e: &Entry, path: &ResetPath, direction: &Direction, main: &MainRout
 }
 
 /// The interface an entry's flow comes from when it is not a declared one
-/// (FR-UDP-5 as amended, the owner's decision after the home-lab
+/// (FR-UDP-5 as amended after the home-lab
 /// inventory): UDP, movable, no PolyWAN label bit, its original source
 /// not the router's and routed by the main table through interfaces that
 /// are neither downlinks, uplinks nor overlays (a container engine's or a

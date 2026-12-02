@@ -1,4 +1,4 @@
-//! The machines of the `vm` test level (package 8): a target machine
+//! The machines of the `vm` test level: a target machine
 //! restored to its clean snapshot, started, driven over SSH and through
 //! its hypervisor, and stopped.
 //!

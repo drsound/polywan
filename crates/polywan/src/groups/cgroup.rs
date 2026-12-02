@@ -5,7 +5,7 @@
 //!
 //! Paths are the hierarchy-relative ones that `/proc/PID/cgroup` and the
 //! system manager's `ControlGroup` give (`/system.slice/x.service`); they
-//! are compared by components, never as strings (F3).
+//! are compared by components, never as strings.
 
 use std::fs::File;
 use std::io;
@@ -455,7 +455,7 @@ mod tests {
         }
         assert!(at_or_below("/system.slice/x.service", "/system.slice"));
         assert!(at_or_below("/system.slice", "/system.slice"));
-        // A string prefix is not a component prefix (F3).
+        // A string prefix is not a component prefix.
         assert!(!at_or_below("/system.slice2/x.service", "/system.slice"));
         assert!(!at_or_below("/system.slice", "/system.slice/x.service"));
         assert!(nested("/system.slice", "/system.slice/x.service"));

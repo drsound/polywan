@@ -1,4 +1,4 @@
-//! How a test expects a finding code (impl-2.1 package 1 convention): it
+//! How a test expects a finding code (the convention): it
 //! names the code as [`Code`] in one of these calls, inside a registered
 //! test (`#[test]`, or a scenario listed in `per_family!`), and the
 //! coverage check (`cargo spec coverage`) counts it as expected by a test

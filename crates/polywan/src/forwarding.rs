@@ -1,4 +1,4 @@
-//! Forwarding blocked by another firewall (SPEC.md FR-FW-7, design D9):
+//! Forwarding blocked by another firewall (SPEC.md FR-FW-7):
 //! PolyWAN's counters of the first packets of new forwarded connections,
 //! per downlink and family, seen in prerouting (`fw_seen`), reaching
 //! postrouting (`fw_left`) and rejected by the kill switch's forward stage

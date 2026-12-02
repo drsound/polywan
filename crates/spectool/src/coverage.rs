@@ -1,7 +1,6 @@
 //! The coverage checks of SPEC.md §14.4: every acceptance scenario carried
 //! by an executable test, every code of FR-API-8 expected by one. Both
-//! report until package 19 makes them enforcing (impl-2.1 plan,
-//! principle 3); `--enforce` fails on anything missing.
+//! report by default; `--enforce` fails on anything missing.
 //!
 //! The scan reads token streams, not syntax trees, so that tests generated
 //! by macros count. A test is a function under `#[test]` or
@@ -435,7 +434,7 @@ fn metrics(root: &Path, reg: &Registries) -> anyhow::Result<Vec<String>> {
         .collect();
     let missing: Vec<&String> = spec.difference(&produced).collect();
     println!(
-        "metrics (report until package 17 closes): {} of {} produced; missing: {missing:?}",
+        "metrics: {} of {} produced; missing: {missing:?}",
         spec.len() - missing.len(),
         spec.len()
     );

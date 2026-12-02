@@ -444,7 +444,7 @@ fn generated_example_is_valid() {
 
 /// The shipped example links to the documentation of its own release
 /// (`generate-config` prints it, the packages install it), its version
-/// without a pre-release or development suffix (DOC2-R17).
+/// without a pre-release or development suffix.
 #[test]
 fn the_example_links_to_its_release() {
     let version = env!("CARGO_PKG_VERSION").split('-').next().unwrap();

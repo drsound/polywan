@@ -130,7 +130,7 @@ pub fn read(path: &Path) -> Result<Reading, String> {
 
 /// The largest configuration the generator reads: it runs at every boot
 /// and `systemctl daemon-reload`, so it never waits on a special file nor
-/// reads without bound (Codex 19h-I5).
+/// reads without bound.
 pub const MAX_CONFIG: u64 = 1 << 20;
 
 /// The file's bytes, read once: a regular file of at most [`MAX_CONFIG`]

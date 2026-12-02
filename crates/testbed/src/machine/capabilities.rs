@@ -1030,8 +1030,7 @@ mod tests {
             ]
         );
         // The rules hold for every entry (checked at parsing), and the
-        // simulated Wi-Fi is on the desktops' hosts only, by the owner's
-        // choice.
+        // simulated Wi-Fi is on the desktops' hosts only.
         for (name, c) in &m.targets {
             assert!(!c.wifi || c.mode == Mode::Host, "{name}");
         }

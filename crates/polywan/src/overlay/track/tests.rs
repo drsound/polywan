@@ -804,7 +804,7 @@ fn under_the_kill_switch_the_derivation_comes_first_then_the_endpoint() {
 #[test]
 fn a_device_found_waiting_at_startup_is_read_every_second() {
     // Seeded by the reads before the first pass: no runtime read ran, the
-    // once-a-second read starts at once (Codex NM-I1).
+    // once-a-second read starts at once.
     let (c, s, now) = (cfg(false), system(true), Instant::now());
     let header = Device::Read(Header {
         fwmark: 0xca6c,
@@ -822,8 +822,8 @@ fn a_device_found_waiting_at_startup_is_read_every_second() {
 
 #[test]
 fn a_failed_read_keeps_the_last_peers_for_the_window_and_restarts_the_report() {
-    // The bootstrap window still sees the last complete read (Codex NM-I8);
-    // the wait's 30 s start again after an unknown interval (NM-I6).
+    // The bootstrap window still sees the last complete read;
+    // the wait's 30 s start again after an unknown interval.
     let (c, s, now) = (cfg(false), system(true), Instant::now());
     let mut t = read_with(&c, &s, vec![peer(1, false)], now);
     let j = t.jobs(now + Duration::from_secs(1), || 2);
@@ -847,9 +847,9 @@ fn a_failed_read_keeps_the_last_peers_for_the_window_and_restarts_the_report() {
 
 #[test]
 fn a_window_newly_possible_waits_for_a_fresh_read_of_the_peers() {
-    // Codex NM-I11: the peers read before the kill switch or bootstrap_dns
+    // The peers read before the kill switch or bootstrap_dns
     // was turned on decide nothing for the window; a read in flight then is
-    // superseded by the owed one. NM-I17: the wait for an endpoint keeps
+    // superseded by the owed one. The wait for an endpoint keeps
     // what was read meanwhile.
     let (c, s, now) = (cfg(false), system(true), Instant::now());
     let mut t = read_with(&c, &s, vec![peer(1, false)], now);
@@ -870,7 +870,7 @@ fn a_window_newly_possible_waits_for_a_fresh_read_of_the_peers() {
     assert_eq!(owed.len(), 1, "the owed read");
     assert!(
         t.completed(&owed[0], Ok(device(0xca6c, Some(vec![peer(1, false)]))), now),
-        "the window's input known again: a pass is due (NM-I19)"
+        "the window's input known again: a pass is due"
     );
     assert_eq!(t.peers("wg0", WG).map(Peers::all_endpointed), Some(false));
     t.derive(&c, &s);
@@ -879,7 +879,7 @@ fn a_window_newly_possible_waits_for_a_fresh_read_of_the_peers() {
 
 #[test]
 fn the_reports_deadline_stays_due_until_a_pass_evaluates_it() {
-    // Codex NM-I21: past its 30 s and not yet published, the wait's report
+    // Past its 30 s and not yet published, the wait's report
     // is still a deadline (the State drops those before its last pass).
     let (c, s, now) = (cfg(false), system(true), Instant::now());
     let t = read_with(
@@ -894,8 +894,8 @@ fn the_reports_deadline_stays_due_until_a_pass_evaluates_it() {
 
 #[test]
 fn a_published_report_hides_no_other_deadline_and_a_tunnel_poll_no_read() {
-    // Codex NM-I24: the deadline of a report already published leaves
-    // next_wake. NM-I25: under the kill switch, the tunnel's 5 s poll leaves
+    // The deadline of a report already published leaves
+    // next_wake. Under the kill switch, the tunnel's 5 s poll leaves
     // the once-a-second read of a waiting overlay in place.
     let (c, s, now) = (cfg(true), system(true), Instant::now());
     let mut t = read_with(&c, &s, vec![peer(1, false)], now);
@@ -907,8 +907,8 @@ fn a_published_report_hides_no_other_deadline_and_a_tunnel_poll_no_read() {
         Ok(device(0xca6c, Some(vec![peer(1, false)]))),
         now + ENDPOINT_GRACE,
     );
-    // Without NM-I24 the published report's past deadline (now + 30 s)
-    // would come first; with it, the tunnel's next poll does.
+    // Otherwise the published report's past deadline (now + 30 s)
+    // would come first; as it is, the tunnel's next poll does.
     assert_eq!(t.next_wake(), Some(now + ENDPOINT_GRACE + TUNNEL_POLL));
     assert_eq!(
         t.next_read(),

@@ -1243,8 +1243,8 @@ fn an_interrupted_append_needs_no_guard() {
 /// Transport selectors, `(value, mask)`.
 type Elements = BTreeSet<(u32, u32)>;
 
-/// A scenario of the orders golden, run pass by pass as the State runs it
-/// (CG-R10, CG-F4): each pass's operations up to and including the
+/// A scenario of the orders golden, run pass by pass as the State runs it:
+/// each pass's operations up to and including the
 /// nftables step are applied, and the step completes before the next pass,
 /// which then has the table applied (with `elements.1`). The installation
 /// phase ends with the table; the repair phase with the first pass that
@@ -1590,7 +1590,7 @@ fn orders_match_the_golden() {
     p.elements.1 = producers.transports();
     assert_eq!(p.elements.1, [(0xca6c, 0x00ff_ffff)].into());
     section(
-        "overlay derived from the view, one producer snapshot (PK9-D13)",
+        "overlay derived from the view, one producer snapshot",
         &p.run(&mut w, &fixed(plan::plan(&wg, &i))),
     );
     let layout = Layout::of(&cfg);
@@ -1784,7 +1784,7 @@ fn fr_ks_6_the_tail_follows_the_family_handoffs() {
     assert!(position(&down, "-32500") < position(&down, "-1699"), "{down:?}");
 }
 
-/// FR-KS-8 (Codex D38-R3): while a pass makes only withdrawals (the global
+/// FR-KS-8: while a pass makes only withdrawals (the global
 /// settings not applied), the unmanaged-family tail's static rules are
 /// still installed, and nothing else is added.
 #[test]

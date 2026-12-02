@@ -5,11 +5,11 @@
 //!
 //! The caller is the control socket's peer, its PID, exact start time and
 //! uid taken when it connected (`SO_PEERCRED`); without them nothing is
-//! attached (F5). Its phases: what the configuration and the test say; the
+//! attached. Its phases: what the configuration and the test say; the
 //! control group of the caller (a launch) or of the target process
 //! (`--pid`, identified by PID and start time, its real uid read with it),
 //! checked against the boundary rules of [`super::launch`] and opened, so
-//! that the groups task attaches the incarnation that was checked (C3);
+//! that the groups task attaches the incarnation that was checked;
 //! then the groups task, strictly serial, which checks the conflicts,
 //! attaches or reuses, revalidates the requester and acknowledges.
 //!
@@ -42,9 +42,9 @@ pub struct Request {
     pub target: Process,
     /// The target's real uid when the request read it (`--pid`).
     pub uid: u32,
-    /// The control group, opened (C3).
+    /// The control group, opened.
     pub opened: Opened,
-    /// The attachment must not start after this (C2).
+    /// The attachment must not start after this.
     pub attach_by: Instant,
 }
 

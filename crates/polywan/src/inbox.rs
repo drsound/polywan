@@ -19,7 +19,7 @@ pub enum Item {
     /// trigger, on its own socket, with the generation
     /// of the subscription that sent it.
     Neighbours(u64, crate::netlink::neigh::Neighbours),
-    /// A reading of the traffic-control subscription (FR-OFL-7, owner O7),
+    /// A reading of the traffic-control subscription (FR-OFL-7),
     /// with its generation.
     Tc(u64, crate::netlink::tc::Reading),
     /// The IPsec subscription (FR-OFL-5), with its generation.

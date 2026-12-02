@@ -1,17 +1,17 @@
 //! The system manager connection (FR-GRP-1 as settled
 //! on 2026-11-12, SPEC 8d60caa): one connection to systemd through the
-//! system message bus, of its own (package 12's read-only reader keeps
+//! system message bus, of its own (the read-only managers' reader keeps
 //! its own), subscribed to the manager's signals. It resolves the units
 //! the groups task watches (`LoadUnit`, then the unit's `Id`, `Names`,
 //! `LoadState`, `ActiveState` and its `ControlGroup`) and publishes them
 //! whenever they may have changed:
 //!
 //! - the match rules are installed, and `Subscribe()` called, before the
-//!   first enumeration, so that no change between the two is missed (C3);
+//!   first enumeration, so that no change between the two is missed;
 //! - `JobRemoved`, `UnitNew` and `UnitRemoved` dirty the unit they name,
 //!   `PropertiesChanged` under `/org/freedesktop/systemd1/unit/` the unit
 //!   of that object, `Reloading(false)` every unit; the dirtied units are
-//!   read again after a short settling time (F9), signals being triggers,
+//!   read again after a short settling time, signals being triggers,
 //!   never data;
 //! - a new owner of `org.freedesktop.systemd1` (a re-execution) is
 //!   subscribed again and every unit read again; a closed connection (a
@@ -43,7 +43,7 @@ pub const BUS_SOCKET: &str = crate::managers::SYSTEM_BUS;
 /// deadline).
 pub const DEADLINE: Duration = Duration::from_secs(10);
 
-/// How long dirtied units settle before they are read again (F9).
+/// How long dirtied units settle before they are read again.
 const SETTLE: Duration = Duration::from_millis(100);
 
 pub(super) const SYSTEMD: &str = "org.freedesktop.systemd1";
@@ -114,7 +114,7 @@ pub struct Units {
     pub reloads: u64,
 }
 
-/// A unit's `ExecStartPreEx` entries and its `DropInPaths` (D10).
+/// A unit's `ExecStartPreEx` entries and its `DropInPaths`.
 pub type Handshake = (Vec<super::effective::Exec>, Vec<String>);
 
 enum Command {
@@ -466,7 +466,7 @@ pub async fn daemon_unit_state() -> Result<(String, String, bool), String> {
 type Streams = futures_util::stream::SelectAll<zbus::MessageStream>;
 
 /// The manager's signals (with the units' properties) and the owner of its
-/// name, installed before `Subscribe()` and the enumeration (C3), and the
+/// name, installed before `Subscribe()` and the enumeration, and the
 /// name's current owner.
 async fn streams(c: &zbus::Connection) -> zbus::Result<(Streams, zbus::MessageStream, Option<String>)> {
     let mut signals = Vec::new();
@@ -869,7 +869,7 @@ async fn run(mut commands: mpsc::Receiver<Command>, out: watch::Sender<Option<Un
                         break e;
                     }
                     // The batch's reloads count whatever else it holds
-                    // (Codex: an owner loss in the same batch skipped them).
+                    // (an owner loss in the same batch skipped them).
                     reloads += d.reloads;
                     match d.owner {
                         // The manager left the bus: unknown until it is back

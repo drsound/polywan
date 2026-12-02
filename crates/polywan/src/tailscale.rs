@@ -138,7 +138,7 @@ async fn get(socket: &Path, path: &str) -> Result<Value, String> {
         .header(hyper::header::HOST, "local-tailscaled.sock")
         .body(Empty::<Bytes>::new())
         .map_err(|e| e.to_string())?;
-    // The status before the body: a refusal is not waited for (Codex SF-1).
+    // The status before the body: a refusal is not waited for.
     let res = client::head(&mut sender, req).await.map_err(text)?;
     if !res.status().is_success() {
         return Err(format!("status {}", res.status().as_u16()));
@@ -271,14 +271,14 @@ impl Watch {
 mod tests {
     use super::*;
 
-    /// Codex SF-1: a refused preferences answer whose body never comes is
+    /// A refused preferences answer whose body never comes is
     /// not waited for: the status read before it stands, without a control
     /// server (collecting the body first spent the whole deadline and lost
     /// the status).
     #[tokio::test]
     async fn a_refused_answer_is_not_waited_for() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        // A directory of its own, created atomically (Codex SF-3).
+        // A directory of its own, created atomically.
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()

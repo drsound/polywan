@@ -573,7 +573,7 @@ mod tests {
 
     /// An external value that brings a line break into a summary (a path,
     /// a key the parser quotes) is written out, never a second line, and
-    /// stops no debug build (PK17-3).
+    /// stops no debug build.
     #[test]
     fn control_characters_of_external_values_are_written_out() {
         let d = crate::config::Diagnostic::new(

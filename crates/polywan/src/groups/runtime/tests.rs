@@ -497,7 +497,7 @@ async fn d40_a_pin_or_an_attachment_on_a_slice_holding_polywan_is_removed() {
             origin: None,
         },
     );
-    // While its removal fails, the group is still shown (Codex R6).
+    // While its removal fails, the group is still shown.
     fake.0.lock().unwrap().remove_fails = true;
     t.pass().await;
     assert_eq!(t.attachments.len(), 1);
@@ -1691,8 +1691,8 @@ async fn fr_grp_3_a_scope_holding_or_nesting_another_groups_control_group_is_ref
     };
     assert_eq!(code, ErrorCode::InvalidScope, "{m}");
     assert_eq!(fake.0.lock().unwrap().attaches, 1);
-    // An ended launch of the other group nested with it is verified first
-    // (F3): its scope gone, it no longer conflicts.
+    // An ended launch of the other group nested with it is verified first:
+    // its scope gone, it no longer conflicts.
     t.attachments.clear();
     let below = format!("{}/sub.scope", own_cgroup());
     let pin = pin_path(2, 600);
@@ -1779,7 +1779,7 @@ async fn fr_grp_3_a_changed_requester_is_refused_and_only_its_fresh_attachment_r
         panic!("another process with the PID is refused");
     };
     assert_eq!(code, ErrorCode::TargetChanged);
-    assert!(t.attachments.is_empty(), "the request's own attachment is removed (F7)");
+    assert!(t.attachments.is_empty(), "the request's own attachment is removed");
     assert!(fake.0.lock().unwrap().unlinks.contains(&pin_path(1, 500)));
     // A reused attachment stays.
     assert_eq!(t.launch(launch_request(&fake, "web", 500)).await, Outcome::Attached);
@@ -1995,7 +1995,7 @@ async fn fr_grp_3_an_unrecorded_launch_pin_is_found_by_the_walk_or_kept() {
     assert!(t.attachments.is_empty());
     assert!(fake.0.lock().unwrap().unlinks.contains(&pin_path(1, 44)));
     let why = t.waiting.get(&pin_path(1, 41)).and_then(|w| w.1.clone());
-    assert!(why.is_some_and(|w| w.contains("too many")), "kept, never removed (C6)");
+    assert!(why.is_some_and(|w| w.contains("too many")), "kept, never removed");
     assert!(t.retry.is_some(), "inspected again");
     // The walk completes: adopted as coverage unknown.
     fake.0.lock().unwrap().find_error = None;
@@ -2018,7 +2018,7 @@ async fn fr_grp_3_a_launcher_group_removed_by_reload_is_detached() {
     assert!(fake.0.lock().unwrap().unlinks.contains(&pin_path(1, 500)));
 }
 
-/// Codex R1: a request whose control group was replaced at its path never
+/// A request whose control group was replaced at its path never
 /// judges, let alone removes, the newer incarnation's attachment.
 #[tokio::test]
 async fn fr_grp_3_a_stale_request_never_removes_a_newer_incarnations_attachment() {
@@ -2035,7 +2035,7 @@ async fn fr_grp_3_a_stale_request_never_removes_a_newer_incarnations_attachment(
     assert!(fake.0.lock().unwrap().unlinks.is_empty());
 }
 
-/// Codex R3: a scope that cannot be read when its parent's event asks is
+/// A scope that cannot be read when its parent's event asks is
 /// inspected again each minute until it can (the event is not repeated).
 #[tokio::test]
 async fn fr_grp_3_an_unreadable_scope_is_inspected_again_each_minute() {
@@ -2068,7 +2068,7 @@ async fn fr_grp_3_an_unreadable_scope_is_inspected_again_each_minute() {
     assert!(t.sweep.is_none());
 }
 
-/// Codex R4, Fable R3: an attachment whose removal failed is removed again
+/// An attachment whose removal failed is removed again
 /// each minute, whatever its scope's state.
 #[tokio::test]
 async fn fr_grp_3_a_failed_removal_is_retried() {
@@ -2091,7 +2091,7 @@ async fn fr_grp_3_a_failed_removal_is_retried() {
     assert!(t.attachments.is_empty(), "removed although its scope lives");
 }
 
-/// Codex verdict 1, Fable R4: a launch pin removed by someone else is made
+/// A launch pin removed by someone else is made
 /// again on the same scope.
 #[tokio::test]
 async fn fr_grp_3_a_launch_pin_removed_by_someone_else_is_made_again() {
@@ -2114,7 +2114,7 @@ async fn fr_grp_3_a_launch_pin_removed_by_someone_else_is_made_again() {
         t.attachments[&(Number::new(1).unwrap(), 500)].in_place,
         "sockets of the gap unmarked: in place"
     );
-    // A newer scope at the path: never attached by the repair (Codex R9).
+    // A newer scope at the path: never attached by the repair.
     {
         let mut w = fake.0.lock().unwrap();
         w.pins.remove(&pin);
@@ -2126,7 +2126,7 @@ async fn fr_grp_3_a_launch_pin_removed_by_someone_else_is_made_again() {
     assert_eq!(fake.0.lock().unwrap().attaches, 1);
 }
 
-/// Codex R3, R4: on a 32-bit kernel (the inode is the ID's low half) the
+/// On a 32-bit kernel (the inode is the ID's low half) the
 /// directory cannot prove the incarnation once the pin is gone: no repair
 /// (nothing attached, not even for a moment), the failure reported once.
 #[tokio::test]
@@ -2148,7 +2148,7 @@ async fn fr_grp_3_no_repair_on_a_32_bit_kernel() {
     assert_eq!(t.new_failures.len(), 1, "reported");
 }
 
-/// Codex R8: a valid request reusing an attachment whose removal is
+/// A valid request reusing an attachment whose removal is
 /// pending cancels that removal.
 #[tokio::test]
 async fn fr_grp_3_a_valid_request_cancels_a_pending_removal() {
@@ -2204,7 +2204,7 @@ async fn fr_grp_3_a_launch_waits_only_for_its_own_groups_waiting_start_pin() {
     assert_eq!(code, ErrorCode::AttachmentFailed);
     assert!(m.contains("around it"), "{m}");
     assert_eq!(fake.0.lock().unwrap().attaches, 0);
-    // An ancestor that cannot be opened concludes nothing (Codex R2-4).
+    // An ancestor that cannot be opened concludes nothing.
     let parent = own_cgroup().rsplit_once('/').unwrap().0.to_owned();
     fake.0.lock().unwrap().unreadable.insert(parent);
     let r = launch_request(&fake, "web", 500);
@@ -2215,7 +2215,7 @@ async fn fr_grp_3_a_launch_waits_only_for_its_own_groups_waiting_start_pin() {
     assert_eq!(fake.0.lock().unwrap().attaches, 0);
 }
 
-/// Codex verdict 3: a removed group's reported failures are forgotten.
+/// A removed group's reported failures are forgotten.
 #[tokio::test]
 async fn fr_grp_3_a_removed_groups_reported_failures_are_pruned() {
     let fake = Fake::default();
@@ -2227,7 +2227,7 @@ async fn fr_grp_3_a_removed_groups_reported_failures_are_pruned() {
     assert!(t.reported.is_empty());
 }
 
-// The tree (FR-GRP-4, N1, N5, N8).
+// The tree (FR-GRP-4).
 
 const MGR: &str = "/user.slice/user-1000.slice/user@1000.service";
 
@@ -2299,7 +2299,7 @@ async fn d2_the_tree_is_watched_before_it_is_enumerated() {
     );
     assert!(t.snapshot().watch_limits.is_empty());
     // A user logging in after the start: its manager found by the event,
-    // the children created before its watch by the enumeration (N1).
+    // the children created before its watch by the enumeration.
     desktop(&fake, 1001, 200);
     let wd = wd_of(&fake, "/user.slice");
     t.on_watch_event(Some(WatchEvent::Created {
@@ -2351,7 +2351,7 @@ async fn n5_n8_a_restarted_manager_is_dropped_unwatched_and_watched_again() {
         let w = fake.0.lock().unwrap();
         assert!(
             w.unwatched.contains(&mgr) && w.unwatched.contains(&apps),
-            "unwatched explicitly (N8)"
+            "unwatched explicitly"
         );
         assert!(!w.watched.keys().any(|p| p.starts_with(MGR)));
     }
@@ -2498,7 +2498,7 @@ async fn d1_a_directory_with_both_roles_is_unwatched_once_both_are_released() {
     assert_eq!(
         w.unwatched.iter().filter(|d| **d == wd).count(),
         1,
-        "unwatched once, no leak (N8)"
+        "unwatched once, no leak"
     );
     assert!(!t.watch.nodes.contains_key(&wd));
 }
@@ -2551,7 +2551,7 @@ async fn c2_a_users_walk_is_bounded_and_resumed() {
     t.watch.walk = true;
     t.pass().await;
     assert!(t.watch.cursors_of(1000).is_none(), "the resumed walk completed");
-    // F4: what the first segment refused stands after the resumed walk,
+    // What the first segment refused stands after the resumed walk,
     // remembered within its bound.
     assert!(!t.snapshot().watch_limits.is_empty());
     assert!(t.watch.refused.len() <= super::tree::REFUSED_PER_UID);
@@ -2615,7 +2615,7 @@ async fn d4_applications_are_attached_when_found_and_when_created() {
         found.values().all(|(in_place, _)| *in_place),
         "running before: attached in place"
     );
-    // One created now: attached before its process arrives (N2).
+    // One created now: attached before its process arrives.
     let scope = format!(r"{APPS}/app-Hyprland-org.test.App-77.scope");
     fake.0.lock().unwrap().cgroups.insert(scope.clone(), 160);
     let wd = wd_of(&fake, APPS);
@@ -3126,7 +3126,7 @@ fn followed(t: &Task<Fake>, path: &str) -> Option<Origin> {
 async fn d5_the_launched_process_moved_to_its_own_scope_is_followed() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
-    // Chromium's move (N3): the launched process in `app-chromium-LP.scope`.
+    // Chromium's move: the launched process in `app-chromium-LP.scope`.
     let path = format!("{APPS}/app-chromium-{LP}.scope");
     proc_(&fake, LP, LS, 1, 1000, &path);
     let path = created(&mut t, &fake, &format!("app-chromium-{LP}.scope"), 160).await;
@@ -3193,7 +3193,7 @@ async fn c5_an_empty_scope_is_judged_when_its_process_arrives() {
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     let name = format!("app-chromium-{LP}.scope");
     let path = created(&mut t, &fake, &name, 160).await;
-    // N2: the directory before its process; watched, rechecked.
+    // The directory before its process; watched, rechecked.
     let c = &t.follow.candidates[&path];
     assert!(c.wd.is_some() && c.next.is_some(), "watched and rechecked");
     assert_eq!(followed(&t, &path), None);
@@ -3203,7 +3203,7 @@ async fn c5_an_empty_scope_is_judged_when_its_process_arrives() {
     assert_eq!(t.follow.pending().0, 1, "its change makes a pass");
     t.pass().await;
     assert!(followed(&t, &path).is_some());
-    // Its file watch removed explicitly (N8).
+    // Its file watch removed explicitly.
     t.pass().await;
     assert!(fake.0.lock().unwrap().unwatched.contains(&wd));
     // Rechecks run out: a watched candidate waits for its file's change,
@@ -3280,7 +3280,7 @@ async fn d7_unmatched_only_in_the_minute_after_a_launch() {
             Instant::now().checked_sub(Duration::from_secs(1)).unwrap()
         });
     };
-    // Owner's decision 46: past the minute, while the launch awaits
+    // Past the minute, while the launch awaits
     // following by its scope alone (a launched browser left open), an
     // application started from the desktop is no report.
     t.follow.launches.get_mut(&launch_key()).unwrap().since = Instant::now()
@@ -3317,7 +3317,7 @@ async fn d7_unmatched_only_in_the_minute_after_a_launch() {
 async fn d7_c_a_proven_chain_that_cannot_be_followed_names_the_launch() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web"), application(2, "chromium")]).await;
-    // The application group attaches the scope at its creation (N2);
+    // The application group attaches the scope at its creation;
     // following then proves it the launch's: not followed, conflict.
     let name = format!("app-chromium-{LP}.scope");
     let path = created(&mut t, &fake, &name, 160).await;
@@ -3458,7 +3458,7 @@ async fn d6_a_launch_adopted_at_a_restart_is_followed_on_a_later_move() {
     t2.pass().await;
     assert_eq!(fake.0.lock().unwrap().attaches, 0, "adopted");
     assert!(t2.follow.launches.contains_key(&launch_key()), "awaits following again");
-    // It reports no unmatched scope (owner's decision 46).
+    // It reports no unmatched scope.
     assert_eq!(t2.follow.launches[&launch_key()].report_until, None);
     let path = format!("{APPS}/app-chromium-{LP}.scope");
     proc_(&fake, LP, LS, 1, 1000, &path);
@@ -3688,8 +3688,7 @@ async fn d6_following_ends_with_its_launcher_group() {
     assert!(!watched(&fake).contains(&file));
 }
 
-// The package review (16b, third part): triage
-// `.reviews/2026-11-14-impl16-triage.md`.
+// Review follow-ups.
 
 /// Two nested launches: `term`'s scope holds a shell whose `polywan launch`
 /// of `vpn` runs in `vpn`'s scope; group numbers `outer` and `inner`.
@@ -3940,7 +3939,7 @@ async fn c9_f8_retained_launches_go_only_when_proven_dead() {
     assert!(t.follow.launches.contains_key(&launch_key()), "unreadable is not dead");
     fake.0.lock().unwrap().proc_unreadable.clear();
     // The bound reached with dead launches whose scopes are gone: a new
-    // launch takes their place at once, within their window (F8).
+    // launch takes their place at once, within their window.
     t.follow.launches.clear();
     for i in 0..follow::RETAIN_PER_UID as u64 {
         let key = (Number::new(1).unwrap(), 3000 + i);

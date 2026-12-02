@@ -16,7 +16,7 @@
 //!   is read (R2-4); it is judged when populated: at that file's change,
 //!   at rechecks [`RECHECKS`] after it was found (N2: 7 to 12 ms usually)
 //!   and, when it cannot be watched or its judgement was unresolved, every
-//!   [`RECONCILE`]. An empty candidate is never dropped for good (C5).
+//!   [`RECONCILE`]. An empty candidate is never dropped for good.
 //!   Bounds: [`CANDIDATES_PER_UID`] per uid, [`CANDIDATES`] in all; the
 //!   oldest empty one yields its place, and a uid that lost one is walked
 //!   again when a place frees up (R2-3).
@@ -29,7 +29,7 @@
 //!   read again after its parent, start times monotone (launch ≤ ancestor
 //!   ≤ child); a walk longer than [`STEPS`] is unresolved, not a disproof.
 //!   Only the launch scope counts, never a scope followed from it.
-//! - **Outcomes (D7, owner's (c)).** A proven scope is attached to the
+//! - **Outcomes.** A proven scope is attached to the
 //!   launch's group (an attachment of its own, recorded as followed, in
 //!   place: its processes ran before), the named process checked again
 //!   after the attachment and a fresh attachment removed when it changed.
@@ -40,7 +40,7 @@
 //!   unproven one is an `unmatched_scope` for [`UNMATCHED_FOR`] when it is
 //!   judged in the first [`REPORTED_WITHIN`] after a launch of its uid
 //!   acknowledged in this run and holds a process started after that
-//!   launch (owner's decision 46), never attributed; a launch adopted at a
+//!   launch, never attributed; a launch adopted at a
 //!   start reports none. Bounds: [`REPORTS_PER_UID`] per uid and
 //!   [`REPORTS`] in all, the oldest dropped. A proven scope that a `unit`
 //!   group's attachment covers is neither attached nor reported (FR-GRP-1's
@@ -53,20 +53,20 @@ use super::launch::{Scope, scope};
 use super::*;
 use crate::doc::ErrorCode;
 
-/// A launch awaits following at least this long (D6).
+/// A launch awaits following at least this long.
 pub const AWAIT: Duration = Duration::from_secs(60);
-/// A launch's data is kept this long after its scope is gone (N3).
+/// A launch's data is kept this long after its scope is gone.
 pub const GRACE: Duration = Duration::from_secs(5);
 /// Retained launches per uid and in all (R2-2).
 pub const RETAIN_PER_UID: usize = 256;
 pub const RETAIN: usize = 1024;
-/// Candidates per uid and in all (C2).
+/// Candidates per uid and in all.
 pub const CANDIDATES_PER_UID: usize = 64;
 pub const CANDIDATES: usize = 1024;
 /// An unmatched scope is shown this long (FR-GRP-5).
 pub const UNMATCHED_FOR: Duration = Duration::from_secs(600);
 /// Unmatched scopes are reported only when judged this long after a
-/// launch's acknowledgement at most (FR-GRP-5, owner's decision 46: a
+/// launch's acknowledgement at most (FR-GRP-5: a
 /// launched browser left open would make every later desktop application
 /// one). Shorter than [`UNMATCHED_FOR`], so that an expired report never
 /// reappears for the same launch.
@@ -74,11 +74,11 @@ pub const REPORTED_WITHIN: Duration = Duration::from_secs(60);
 /// Reports per uid and in all (C2, R2-3).
 pub const REPORTS_PER_UID: usize = 32;
 pub const REPORTS: usize = 256;
-/// The longest ancestor walk (C6).
+/// The longest ancestor walk.
 pub const STEPS: usize = 64;
-/// The rechecks of a candidate after it was found, in milliseconds (D5).
+/// The rechecks of a candidate after it was found, in milliseconds.
 pub const RECHECKS: [u64; 5] = [5, 20, 100, 500, 2000];
-/// The judgement of unwatched or unresolved candidates (C5).
+/// The judgement of unwatched or unresolved candidates.
 pub const RECONCILE: Duration = Duration::from_secs(2);
 /// The pruning of retained data (R2-2).
 const PRUNE: Duration = Duration::from_secs(30);
@@ -95,10 +95,10 @@ const OFFSET_MAX: usize = 4096;
 /// Reported failures of dynamic groups checked per pruning (R2-2).
 const PRUNE_REPORTED: usize = 256;
 
-/// A retained launch (D6).
+/// A retained launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
-    /// Its group: a number given again to another group is not it (F14).
+    /// Its group: a number given again to another group is not it.
     pub group: GroupKey,
     pub uid: u32,
     pub pid: u32,
@@ -107,16 +107,15 @@ pub struct Launch {
     pub scope: String,
     /// Acknowledged, or adopted at a start.
     pub since: Instant,
-    /// Until when an unproven scope is reported for it (owner's decision
-    /// 46): [`REPORTED_WITHIN`] after its acknowledgement; none for a
-    /// launch adopted at a start or admitted late by the bounds, past its
-    /// first minute or unknown.
+    /// Until when an unproven scope is reported for it: [`REPORTED_WITHIN`] after its
+    /// acknowledgement; none for a launch adopted at a start or admitted late by the bounds, past
+    /// its first minute or unknown.
     pub report_until: Option<Instant>,
     /// When its launch attachment was first found gone.
     pub gone: Option<Instant>,
 }
 
-/// A scope following judges (D5).
+/// A scope following judges.
 #[derive(Clone, Debug)]
 pub struct Candidate {
     pub uid: u32,
@@ -133,7 +132,7 @@ pub struct Candidate {
     /// Its `cgroup.events` watch.
     pub wd: Option<i32>,
     /// The retry's backoff after a proven chain failed to be followed or
-    /// an unresolved judgement (L3).
+    /// an unresolved judgement.
     pub backoff: Duration,
     /// Judged empty last: it may yield its place to a newcomer (R2-3).
     pub empty: bool,
@@ -143,7 +142,7 @@ pub struct Candidate {
     pub doubt: bool,
 }
 
-/// A scope following reports (D7).
+/// A scope following reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Report {
     /// Proven the launch's, not followed.
@@ -160,8 +159,7 @@ pub enum Report {
 #[derive(Clone, Debug)]
 struct Reported {
     uid: u32,
-    /// The scope's incarnation: one created again at the path is not it
-    /// (C5).
+    /// The scope's incarnation: one created again at the path is not it.
     inode: u64,
     report: Report,
     at: Instant,
@@ -273,7 +271,7 @@ pub(super) enum Following {
     Failed,
 }
 
-/// A judgement (D5).
+/// A judgement.
 #[derive(Debug)]
 enum Judged {
     Gone,
@@ -318,7 +316,7 @@ enum Cut {
     Budget,
 }
 
-/// The `/proc` reads one judgement may make (L3).
+/// The `/proc` reads one judgement may make.
 const BUDGET: usize = 1024;
 
 /// The process `pid`, in the scope at `path` and of `uid`, then its
@@ -353,7 +351,7 @@ fn chain<K: Kernel>(k: &mut K, pid: u32, path: &str, uid: u32, floor: u64, budge
             return Ok(Chain::Links(links, Cut::Whole));
         };
         // The child read again after its parent, its identity only (item
-        // 17): the same process, with the same parent (C6).
+        // 17): the same process, with the same parent.
         *budget = budget.saturating_sub(1);
         match k.stat(cur.0)? {
             Some((again_ppid, again_start)) if again_start == cur.1 && again_ppid == ppid => {}
@@ -361,7 +359,7 @@ fn chain<K: Kernel>(k: &mut K, pid: u32, path: &str, uid: u32, floor: u64, budge
             Some((_, again_start)) if again_start != cur.1 && links.len() == 1 => return Ok(Chain::Absent),
             None if links.len() == 1 => return Ok(Chain::Absent),
             // Its parent changed or it ended: the ancestry is lost, the
-            // links read stand (F9).
+            // links read stand.
             _ => return Ok(Chain::Links(links, Cut::Whole)),
         }
         // A parent younger than its child: its PID was given again.
@@ -382,7 +380,7 @@ fn chain<K: Kernel>(k: &mut K, pid: u32, path: &str, uid: u32, floor: u64, budge
     Ok(Chain::Links(links, Cut::Deep))
 }
 
-/// The launch, if any, whose chain `links` proves (D5): the launched
+/// The launch, if any, whose chain `links` proves: the launched
 /// process itself first, for every launch; then the ancestors, nearest
 /// first, each in the launch scope that holds it, that scope still its
 /// launch's incarnation (F1: nested launches follow the nearest).
@@ -394,7 +392,7 @@ fn proves<K: Kernel>(k: &mut K, links: &[Link], launches: &[((Number, u64), Laun
     // PROGRAM`) share the process: the nearest is the one whose launch
     // scope was made last, which has the greater control group ID (kernfs
     // gives new directories increasing IDs, measured; the order survives a
-    // restart, unlike the acknowledgement's time, Codex R2-1, R3-2).
+    // restart, unlike the acknowledgement's time).
     if let Some((key, ..)) = launches
         .iter()
         .filter(|(_, l, _)| first.pid == l.pid && first.start == l.start)
@@ -410,7 +408,7 @@ fn proves<K: Kernel>(k: &mut K, links: &[Link], launches: &[((Number, u64), Laun
             match pin.as_ref().map(|p| scope(k, &l.scope, p)) {
                 Some(Scope::Holds) => return Proof::Launch(*key),
                 // The nearest launch scope unreadable now: judged again,
-                // never an outer launch instead (Fable N2).
+                // never an outer launch instead.
                 Some(Scope::Unknown) => return Proof::Unknown,
                 _ => {}
             }
@@ -442,7 +440,7 @@ fn judge<K: Kernel>(
     };
     // The list read up to one more than this judgement's window: a scope
     // with more processes is judged window by window, each retry going on
-    // where the last stopped (Codex R2-4).
+    // where the last stopped.
     let procs = match k.procs(&opened, c.offset + SCOPE_PROCS + 1) {
         Ok(p) => p,
         Err(e) => return Judged::Unresolved(e.to_string(), None, false),
@@ -508,7 +506,7 @@ fn judge<K: Kernel>(
                     }
                     // Its chain tested again, whole, with the next
                     // judgement's budget (one chain needs at most 2 ×
-                    // STEPS + 1 reads, within it; Codex R4-1).
+                    // STEPS + 1 reads, within it).
                     Cut::Budget => {
                         cut = Some(format!("{path}'s processes need more than {BUDGET} reads"));
                         next = Some(at.unwrap_or(off));
@@ -516,7 +514,7 @@ fn judge<K: Kernel>(
                     }
                 }
             }
-            // The scope's named process not in it yet (C7): awaited like an
+            // The scope's named process not in it yet: awaited like an
             // empty scope's.
             Ok(Chain::Elsewhere) if app.pid.is_some() => return Judged::Empty,
             Ok(_) => {}
@@ -525,7 +523,7 @@ fn judge<K: Kernel>(
     }
     // Unproven only after a whole round of windows in which everything
     // tested was concluded; otherwise the next round starts again from the
-    // list's start (Codex R3-1).
+    // list's start.
     let doubt = c.doubt || unresolved.is_some();
     match next {
         Some(n) => {
@@ -544,20 +542,20 @@ fn judge<K: Kernel>(
 }
 
 impl<K: Kernel> Task<K> {
-    /// Retains a launch for following (D6): a user's `polywan launch`,
+    /// Retains a launch for following: a user's `polywan launch`,
     /// just acknowledged.
     pub(super) async fn follow_admit(&mut self, key: (Number, u64)) {
         self.admit(key, false, true).await;
     }
 
-    /// Retains a recorded launch adopted at a start (D6): it reports no
-    /// unmatched scope (owner's decision 46).
+    /// Retains a recorded launch adopted at a start: it reports no
+    /// unmatched scope.
     pub(super) async fn follow_adopt(&mut self, key: (Number, u64)) {
         self.admit(key, false, false).await;
     }
 
     /// [`Self::follow_admit`]; `again`: a launch refused before, tried at a
-    /// pruning (its refusal logged once, Fable N1); `fresh`: just
+    /// pruning (its refusal logged once); `fresh`: just
     /// acknowledged.
     async fn admit(&mut self, key: (Number, u64), again: bool, fresh: bool) -> bool {
         if self.follow.launches.contains_key(&key) || self.follow.unadmitted.contains(&key) {
@@ -616,7 +614,7 @@ impl<K: Kernel> Task<K> {
         }
     }
 
-    /// Whether the launch awaits following (D6): its window, or its scope.
+    /// Whether the launch awaits following: its window, or its scope.
     fn awaits(&self, key: &(Number, u64), l: &Launch) -> bool {
         Instant::now() < l.since + AWAIT || self.attachments.contains_key(key)
     }
@@ -627,7 +625,7 @@ impl<K: Kernel> Task<K> {
     }
 
     /// The units the tree found: the followable ones of a uid with a
-    /// retained launch become candidates (D5).
+    /// retained launch become candidates.
     pub(super) async fn found_candidates(&mut self, units: &[(u32, String, bool)]) {
         if self.follow.launches.is_empty() {
             return;
@@ -655,8 +653,8 @@ impl<K: Kernel> Task<K> {
         }
         // Opened first (their incarnations): one gone already is no
         // candidate, nor one reported unmatched in this incarnation, which
-        // never takes a place (C5, Fable N3). In chunks, so that the
-        // descriptors held at once stay few (Codex R3-3); one that cannot be
+        // never takes a place. In chunks, so that the
+        // descriptors held at once stay few; one that cannot be
         // opened for another reason is found again by a walk.
         let unmatched: BTreeMap<String, u64> = self
             .follow
@@ -686,7 +684,7 @@ impl<K: Kernel> Task<K> {
                         .collect::<Vec<_>>()
                 })
                 .await;
-            // Places taken one at a time, those of this batch counted (C1).
+            // Places taken one at a time, those of this batch counted.
             let mut admitted: Vec<(u32, String, App, Opened)> = Vec::new();
             for ((uid, path, app), o) in chunk.into_iter().zip(found) {
                 let o = match o {
@@ -762,7 +760,7 @@ impl<K: Kernel> Task<K> {
             return true;
         }
         // Judged empty and waiting, oldest first: of this uid when it is at
-        // its bound, otherwise of the uid with the most (C1).
+        // its bound, otherwise of the uid with the most.
         let from = if mine >= CANDIDATES_PER_UID {
             uid
         } else {
@@ -870,8 +868,7 @@ impl<K: Kernel> Task<K> {
             self.prune_follow().await;
         }
         // A scope not followed that its launch's group now holds (attached
-        // by hand, the report's remedy): its report ends, whatever its proof
-        // (Codex R2-5).
+        // by hand, the report's remedy): its report ends, whatever its proof.
         if self
             .follow
             .reports
@@ -898,7 +895,7 @@ impl<K: Kernel> Task<K> {
             })
             .collect();
         if !checks.is_empty() {
-            // Ended, or another incarnation at its path (C5).
+            // Ended, or another incarnation at its path.
             let ended: Vec<String> = self
                 .k(move |k| {
                     checks
@@ -913,7 +910,7 @@ impl<K: Kernel> Task<K> {
             }
         }
         // Candidates not watched while the watcher runs (it was created
-        // again, or a watch failed): watched again (F6).
+        // again, or a watch failed): watched again.
         if self.watch.running {
             let unwatched: Vec<(String, u64)> = self
                 .follow
@@ -1003,7 +1000,7 @@ impl<K: Kernel> Task<K> {
         if launches.is_empty() {
             return self.drop_candidate(path);
         }
-        // The boundary (C6): a scope directly below a slice of the uid's
+        // The boundary: a scope directly below a slice of the uid's
         // own manager, never PolyWAN's own control group.
         let own = self.own().await;
         match pid_target(Caller::User(c.uid), c.uid, path, own.as_deref(), &|_| true) {
@@ -1074,9 +1071,8 @@ impl<K: Kernel> Task<K> {
             Judged::Unproven { starts } => {
                 self.drop_candidate(path);
                 // Reported only in the first minute after a launch of its
-                // uid, holding a process started after it (C5, owner's
-                // decision 46). The starts are the final window's: a Snap
-                // or Flatpak scope crowded beyond it can miss its report,
+                // uid, holding a process started after it. The starts are the final
+                // window's: a Snap or Flatpak scope crowded beyond it can miss its report,
                 // which is information only.
                 let now = Instant::now();
                 let awaiting = launches
@@ -1091,7 +1087,7 @@ impl<K: Kernel> Task<K> {
         }
     }
 
-    /// Attaches a proven scope to its launch's group (D5), or reports why
+    /// Attaches a proven scope to its launch's group, or reports why
     /// it cannot be (D7 (c)).
     pub(super) async fn follow_scope(
         &mut self,
@@ -1108,7 +1104,7 @@ impl<K: Kernel> Task<K> {
             return Following::Done;
         };
         // Attached already (by `polywan attach --pid`, the report's remedy):
-        // its report ends when that attachment is this incarnation (C6).
+        // its report ends when that attachment is this incarnation.
         if let Some(id) = self
             .attachments
             .values()
@@ -1134,7 +1130,7 @@ impl<K: Kernel> Task<K> {
             return Following::Done;
         }
         // A pin of the launch's group found at the start, not judged yet,
-        // may hold it or a control group around it (C4): judged again
+        // may hold it or a control group around it: judged again
         // later, never a second attachment of the group. Another group's
         // waiting pin is no obstacle.
         match self.waiting_around(g.number, path).await {
@@ -1244,7 +1240,7 @@ impl<K: Kernel> Task<K> {
 
     /// A candidate judged again by the reconciliation, on its shared grid;
     /// `grow`: an unresolved judgement, judged again with FR-REC-5's
-    /// backoff (L3).
+    /// backoff.
     fn reconcile_later(&mut self, path: &str, grow: bool) {
         let Some(c) = self.follow.candidates.get_mut(path) else {
             return;
@@ -1262,8 +1258,7 @@ impl<K: Kernel> Task<K> {
     }
 
     /// Records a report; one already there is updated in place, keeping
-    /// its time, so that it neither evicts another nor counts as new
-    /// (C12).
+    /// its time, so that it neither evicts another nor counts as new.
     fn add_report(&mut self, path: &str, uid: u32, inode: u64, report: Report) {
         let f = &mut self.follow;
         if let Some(r) = f.reports.get_mut(path) {
@@ -1334,7 +1329,7 @@ impl<K: Kernel> Task<K> {
             return;
         }
         // Kept while the launched process lives (it may move again), and
-        // while it cannot be read (C9).
+        // while it cannot be read.
         let dead: Vec<(Number, u64)> = self
             .k(move |k| {
                 ask.into_iter()
@@ -1358,11 +1353,11 @@ impl<K: Kernel> Task<K> {
         self.prune_launches(false).await;
         let attachments = &self.attachments;
         self.follow.unadmitted.retain(|k| attachments.contains_key(k));
-        // Launches refused by the bounds, admitted when places free up (F8);
+        // Launches refused by the bounds, admitted when places free up;
         // their user's scopes are then judged again, unmatched ones included
-        // (a move may have come before, Codex R2-3); an unmatched one is
+        // (a move may have come before); an unmatched one is
         // reported again only within another launch's minute (a late launch
-        // reports none, owner's decision 46), so its report can end early.
+        // reports none), so its report can end early.
         let mut late = BTreeSet::new();
         for key in std::mem::take(&mut self.follow.unadmitted) {
             if self.admit(key, true, false).await
@@ -1383,7 +1378,7 @@ impl<K: Kernel> Task<K> {
             self.watch.overflowed();
         }
         // A candidate's removal or file change may have given no event (a
-        // slice not watched, a kernel before 7.1): every one judged (F6).
+        // slice not watched, a kernel before 7.1): every one judged.
         for c in self.follow.candidates.values_mut() {
             c.due = true;
         }

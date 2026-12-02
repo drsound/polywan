@@ -5,22 +5,22 @@
 //! `unit` group's in three ways:
 //!
 //! - **Requests.** It is made only at a request (`POST /v1/launch`, `attach
-//!   NAME --pid`), through the control group the request opened (C3), in
-//!   the order attach, record, pin (D5), and acknowledged only after the
+//!   NAME --pid`), through the control group the request opened, in
+//!   the order attach, record, pin, and acknowledged only after the
 //!   requester is revalidated; a request's own fresh attachment is removed
-//!   when the revalidation fails, a reused one stays (F7). A failure is
+//!   when the revalidation fails, a reused one stays. A failure is
 //!   answered and reported once, never retried in the background.
 //! - **Verification.** It is verified by the watcher's events (a removed
 //!   scope gives its parent's `IN_DELETE`, M5), by full reconciliations and
 //!   at the start, never by every pass (D7 a). Events are hints: an
 //!   attachment is removed only when its recorded path is absent or holds
-//!   another control group (F1). While one cannot be watched, or the
+//!   another control group. While one cannot be watched, or the
 //!   watcher is not running, every launch attachment is checked each
-//!   minute (D6).
+//!   minute.
 //! - **Adoption.** A start adopts a launch pin by its record entry's path,
 //!   or, without one, by the path a bounded walk of the hierarchy finds for
 //!   its link's control group ("coverage unknown"); over the bound or on a
-//!   read error the pin is kept and inspected again, never removed (C6).
+//!   read error the pin is kept and inspected again, never removed.
 //!
 //! - **Precedence of `unit` groups** (FR-GRP-1). A request for a control
 //!   group that a usable `unit` group's attachment covers is refused with
@@ -31,14 +31,14 @@
 //!   attached again. Before the unit's own attachment exists nothing of
 //!   this applies: requests are accepted and pins adopted as without it.
 //!
-//! None of it waits for the system manager (C11).
+//! None of it waits for the system manager.
 
 use super::super::launch::{Caller, pid_target};
 use super::super::request::{self, Request};
 use super::*;
 use crate::doc::ErrorCode;
 
-/// The check of every launch attachment while one is unwatched (D6).
+/// The check of every launch attachment while one is unwatched.
 const SWEEP: Duration = Duration::from_secs(60);
 
 /// The watcher's next event; never ready without a watcher.
@@ -96,7 +96,7 @@ pub(super) fn app_shape(path: &str, id: &str) -> bool {
     false
 }
 
-/// A launch attachment's scope, as its check finds it (F1).
+/// A launch attachment's scope, as its check finds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scope {
     /// Its recorded path holds the link's control group.
@@ -169,7 +169,7 @@ impl<K: Kernel> Task<K> {
             .collect()
     }
 
-    /// The launch part of a pass (C11).
+    /// The launch part of a pass.
     pub(super) async fn launch_pass(&mut self) {
         // PolyWAN's own control group first: a `unit` group that holds it
         // covers nothing (FR-GRP-1's precedence).
@@ -360,7 +360,7 @@ impl<K: Kernel> Task<K> {
     }
 
     /// Verifies launch attachments: each is removed when its recorded path
-    /// is absent or holds another control group (F1); an unreadable link
+    /// is absent or holds another control group; an unreadable link
     /// or directory (EACCES included) keeps it.
     pub(super) async fn verify_launch(&mut self, keys: BTreeSet<(Number, u64)>) {
         let items: Vec<((Number, u64), String, PathBuf)> = keys
@@ -454,7 +454,7 @@ impl<K: Kernel> Task<K> {
     }
 
     /// Removes a launch attachment; one whose pin cannot be removed now is
-    /// retried each minute, whatever its scope's state (Codex R4).
+    /// retried each minute, whatever its scope's state.
     pub(super) async fn remove_launch(&mut self, key: (Number, u64)) {
         self.detach(key).await;
         if self.attachments.contains_key(&key) {
@@ -493,7 +493,7 @@ impl<K: Kernel> Task<K> {
         let r = self
             .k(move |k| {
                 // The same incarnation first: never a newer scope at the
-                // path marked (Codex R9, R3, R4). With the pin gone no live
+                // path marked. With the pin gone no live
                 // link proves the identity, so the directory's inode must
                 // be the full ID, as on 64-bit kernels (IDs never reused);
                 // a 32-bit kernel's inode holds only the low half, which
@@ -550,7 +550,7 @@ impl<K: Kernel> Task<K> {
         }
     }
 
-    /// D5: the launch pins found at start, by their record entry's path,
+    /// The launch pins found at start, by their record entry's path,
     /// otherwise by the walk.
     pub(super) async fn judge_launch_pins(&mut self) {
         let pins: Vec<(PathBuf, Number, u64)> = self
@@ -620,7 +620,7 @@ impl<K: Kernel> Task<K> {
 
     /// Adopts the launch pin `pin` when its link designates the control
     /// group at `path`, still a launch's shape and conflicting with no
-    /// other group (D5); removes it when the scope is gone or the link is
+    /// other group; removes it when the scope is gone or the link is
     /// not PolyWAN's for that group; keeps it when something cannot be
     /// read.
     async fn adopt_launch(
@@ -733,7 +733,7 @@ impl<K: Kernel> Task<K> {
                     Some((by, _)) => {
                         self.remove_covered((group, id), &by).await;
                     }
-                    // A user's recorded launch awaits following again (D6).
+                    // A user's recorded launch awaits following again.
                     None => self.follow_adopt((group, id)).await,
                 }
             }
@@ -828,7 +828,7 @@ impl<K: Kernel> Task<K> {
             }
         }
         // Another group's attachment: a launch's is verified first, it may
-        // have ended (F3).
+        // have ended.
         match self.nesting_other(g.number, &path).await {
             None => {}
             Some(apps::Nesting::Covered { by, cgroup }) => {
@@ -904,7 +904,7 @@ impl<K: Kernel> Task<K> {
         }
         let mut fresh = None;
         if reused.is_none() {
-            // Ended dynamic attachments free their place first (F3).
+            // Ended dynamic attachments free their place first.
             if let Some(detail) = self.dynamic_capacity(&path, false, true).await {
                 self.report(&g, &path, AttachmentFailure::Capacity, None, detail.clone());
                 return refused(ErrorCode::AttachmentFailed, format!("{detail}; {again} later"));
@@ -942,7 +942,7 @@ impl<K: Kernel> Task<K> {
                 );
             } else {
                 // Recorded before it is pinned, so that a crash leaves no
-                // pin without its record (D5); a record that cannot be
+                // pin without its record; a record that cannot be
                 // written is retried, and the walk covers the window.
                 self.attachments.insert(
                     key,
@@ -967,7 +967,7 @@ impl<K: Kernel> Task<K> {
                         }),
                     },
                 );
-                // The answer's `record_written` is `recorded` after it (C7).
+                // The answer's `record_written` is `recorded` after it.
                 self.write_record().await;
                 let number = g.number;
                 if let Err(e) = self.k(move |k| k.pin_held(number, id)).await {
@@ -985,7 +985,7 @@ impl<K: Kernel> Task<K> {
         }
         // The requester revalidated: the same process, still in the same
         // control group (by path and, the original held open, by identity),
-        // and for `--pid` still of the same user (C5).
+        // and for `--pid` still of the same user.
         let (target, uid, pid_form, p) = (r.target, r.uid, r.pid, path.clone());
         let still = self
             .k(move |k| {
@@ -997,12 +997,12 @@ impl<K: Kernel> Task<K> {
             .await;
         if still && let Some(key) = reused {
             // Wanted again by a valid request: a removal pending since an
-            // earlier request failed is cancelled (Codex R8).
+            // earlier request failed is cancelled.
             self.watch.removing.remove(&key);
         }
         if !still {
             if let Some(key) = fresh {
-                // The request's own attachment goes with it (F7).
+                // The request's own attachment goes with it.
                 self.remove_launch(key).await;
             }
             let who = if r.pid {

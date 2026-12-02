@@ -378,9 +378,8 @@ mod tests {
     }
 }
 
-/// The runtime directory's clock record (FR-OFL-3, owner's choice of
-/// 2026-10-30): the smallest and largest offsets between the wall clock and
-/// the boot clock (milliseconds) PolyWAN's runs of this boot have seen, so
+/// The runtime directory's clock record (FR-OFL-3): the smallest and largest offsets between the
+/// wall clock and the boot clock (milliseconds) PolyWAN's runs of this boot have seen, so
 /// that a restart after the clock was set still compares a PPP line's pid
 /// file with its pppd's start under the offset in force when it was
 /// written.

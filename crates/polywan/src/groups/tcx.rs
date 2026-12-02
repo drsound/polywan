@@ -96,7 +96,7 @@ fn incomplete(what: String) -> Option<Classifier> {
 
 /// The classifier a query's answer adds to a device's reading (`None`:
 /// nothing to report). `kernel` is the running release, by PolyWAN's own
-/// parsing: EINVAL means "no TCX possible" only before 6.6 (C8).
+/// parsing: EINVAL means "no TCX possible" only before 6.6.
 pub fn classify(answer: &Answer, kernel: Option<&Release>) -> Option<Classifier> {
     const EPERM: i32 = nix::errno::Errno::EPERM as i32;
     const EINVAL: i32 = nix::errno::Errno::EINVAL as i32;

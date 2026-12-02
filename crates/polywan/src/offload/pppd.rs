@@ -471,8 +471,8 @@ fn options(env: &Env, argv: &[String], user: Option<Source>) -> Result<(Finding,
 /// The offsets between the wall clock and the boot clock (milliseconds)
 /// PolyWAN has seen: the smallest and the largest, none before the first;
 /// with the runtime directory's clock record where they are kept for this
-/// boot's later runs (owner's choice, 2026-10-30: a restart after the clock
-/// was set must not lose a line identified before).
+/// boot's later runs (a restart after the clock was set
+/// must not lose a line identified before).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clock {
     min: i64,
@@ -710,7 +710,7 @@ enum Process {
     Foreign,
     /// No such process: a file left by a pppd that ended without removing
     /// it (killed), no candidate, since a PPP device ends with the pppd
-    /// that created it (package 17b: two such files naming ppp0 left every
+    /// that created it (two such files naming ppp0 left every
     /// later ppp0 unidentified).
     Gone,
     /// Another program, or a process that cannot be read.
@@ -754,7 +754,7 @@ fn pppd_of(dir: &File) -> Option<(i64, Vec<String>, u32)> {
     let status = String::from_utf8(proc_file(dir, "status", 16 * 1024)?).ok()?;
     let uid = crate::checks::real_uid(&status)?;
     // pppd runs as root (set-uid or started by root): another account's
-    // process named so is not one (security review 11a 3c, L1). Checked
+    // process named so is not one. Checked
     // before the command line, whose reading another account's process can
     // hold (its argument area faulting slowly).
     let effective: u32 = status
@@ -896,7 +896,7 @@ fn identified(
         return Finding::Unknown;
     }
     // The user's file only now: nothing of an account's is opened for a
-    // process that fails the checks (security review 11a 3c, M1).
+    // process that fails the checks.
     let Ok((finding, parsed)) = options(env, argv, user()) else {
         return Finding::Unknown;
     };

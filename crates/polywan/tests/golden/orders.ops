@@ -352,7 +352,7 @@ add ipv4 rule 1264 (PathEscape)
 add ipv4 rule 1364 (SourceEscape)
 add ipv4 rule 1584 (OverlayDefault(0))
 
-## overlay derived from the view, one producer snapshot (PK9-D13)
+## overlay derived from the view, one producer snapshot
 # pass 1
 apply the nftables table
 # pass 2

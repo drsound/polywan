@@ -326,7 +326,7 @@ fn processes_are_found_through_pid_and_link_files() {
     assert!(candidates(&paths, "ppp3").is_empty(), "no prefix in /run/pppd");
     // A weak candidate that is not identified (`/run/pppdppp2.pid` may be
     // an earlier pppd's for an interface named pppdppp2) is left out; any
-    // other disagreement leaves the device unidentified (Codex C2).
+    // other disagreement leaves the device unidentified.
     let pppoe = Finding::Pppoe { device: "eth0".into() };
     assert_eq!(verdict([(Finding::Unknown, true), (pppoe.clone(), false)]), pppoe);
     assert_eq!(verdict([(pppoe.clone(), true), (pppoe.clone(), false)]), pppoe);
@@ -374,7 +374,7 @@ fn processes_are_found_through_pid_and_link_files() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// The owner's choice (2026-10-30): the offsets seen are kept in the
+/// The offsets seen are kept in the
 /// runtime directory for this boot's later runs, not another boot's.
 #[test]
 fn the_clock_offsets_are_kept_for_the_boot() {

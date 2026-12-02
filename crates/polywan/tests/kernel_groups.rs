@@ -360,7 +360,7 @@ fn fr_grp_1_a_pinned_link_survives_and_is_adopted_by_its_facts() {
         ),
         Verdict::Remove("another program or value")
     );
-    // No link descriptor is kept after an inspection (F6).
+    // No link descriptor is kept after an inspection.
     assert!(!holds_a_link(), "a link descriptor left open");
     pins::remove(&path).unwrap();
     assert_eq!(mark_in(&cg), 0, "unlinking the pin detaches the program");

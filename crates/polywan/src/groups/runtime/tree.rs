@@ -17,7 +17,7 @@
 //! Every watch asks the same mask (`IN_CREATE|IN_DELETE|IN_ONLYDIR`):
 //! inotify keeps one mask per inode, and one directory can hold both
 //! roles, counted per descriptor; the last role released unwatches it
-//! explicitly. A removed directory gives `IN_IGNORED` on 7.1 only (N8), so
+//! explicitly. A removed directory gives `IN_IGNORED` on 7.1 only, so
 //! a node is dropped on its parent's `IN_DELETE`, when its path is absent
 //! or holds another directory (the identity rule, 15 F1), with its
 //! subtree; losing bookkeeping never detaches an attachment.
@@ -36,11 +36,11 @@
 use super::super::cgroup::uid_in;
 use super::*;
 
-/// At most this many tree watches (D2).
+/// At most this many tree watches.
 pub const TREE_BOUND: usize = 1024;
-/// At most this many tree watches per user manager (C2).
+/// At most this many tree watches per user manager.
 pub const PER_MANAGER: usize = 64;
-/// A walk visits at most this many directories of one user (C2).
+/// A walk visits at most this many directories of one user.
 pub const WALK_PER_UID: usize = 4096;
 /// Created directories remembered between passes, at most.
 const CREATED: usize = 4096;
@@ -52,12 +52,12 @@ pub const NESTED: u8 = 16;
 /// Directories refused (not watched) remembered per user; the walk of what
 /// is not watched runs while any is.
 pub const REFUSED_PER_UID: usize = 64;
-/// The walk of what cannot be watched (D2).
+/// The walk of what cannot be watched.
 pub const FALLBACK: Duration = Duration::from_secs(30);
 const REWALK_MIN: Duration = Duration::from_secs(1);
 const REWALK_MAX: Duration = Duration::from_secs(30);
 
-/// A tree directory's place (D2).
+/// A tree directory's place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
     /// The hierarchy's root.
@@ -268,7 +268,7 @@ impl Watching {
     }
 
     /// An overflow, or units left out of view: the tree walked again,
-    /// rate-limited (C2).
+    /// rate-limited.
     pub fn overflowed(&mut self) {
         let now = Instant::now();
         if self.last_overflow.is_none_or(|t| now.duration_since(t) > REWALK_MAX) {
@@ -318,7 +318,7 @@ struct Walked {
 
 /// A manager's structural nodes (the manager, its `app.slice` and
 /// `app-graphical.slice`): watched whatever its quota, so that slices a
-/// user nests never take their place (C2).
+/// user nests never take their place.
 fn structural(place: Place) -> bool {
     matches!(place, Place::Manager(_) | Place::Apps(_, 0))
 }
@@ -355,7 +355,7 @@ fn walk<K: Kernel>(k: &mut K, mut plan: Plan) -> Walked {
         };
         // Units count in their user's bound like directories (a slice can
         // hold any number of them), in the same order, so that a resumed
-        // walk skips exactly what the truncated one saw (C2).
+        // walk skips exactly what the truncated one saw.
         if let Some(u) = uid {
             if truncated.contains(&u) {
                 continue;
@@ -410,7 +410,7 @@ fn walk<K: Kernel>(k: &mut K, mut plan: Plan) -> Walked {
                 if known.is_some() {
                     out.gone.push(path.clone());
                 }
-                // Watched before it is enumerated (N1).
+                // Watched before it is enumerated.
                 if plan.watch {
                     let quota = place.managed()
                         && !structural(place)
@@ -466,7 +466,7 @@ fn walk<K: Kernel>(k: &mut K, mut plan: Plan) -> Walked {
         }
         // A known directory the walk did not reach (its removal gave no
         // event, or its parent is gone): dropped by the identity rule only,
-        // never for its absence from a truncated walk (C2).
+        // never for its absence from a truncated walk.
         for (path, inode) in &plan.known {
             if visited.contains(path) {
                 continue;
@@ -480,7 +480,7 @@ fn walk<K: Kernel>(k: &mut K, mut plan: Plan) -> Walked {
 }
 
 impl<K: Kernel> Task<K> {
-    /// Whether the tree is wanted (D2): a usable `application` or launcher
+    /// Whether the tree is wanted: a usable `application` or launcher
     /// group.
     pub(super) fn tree_wanted(&self) -> bool {
         self.setup.groups.iter().any(|g| g.dynamic() && self.setup.usable(g))
@@ -505,7 +505,7 @@ impl<K: Kernel> Task<K> {
             self.watch.pending(),
             self.watch.walk_at,
             self.follow.pending(),
-            // A wanted unit announced removed (F14).
+            // A wanted unit announced removed.
             self.apps.wants.values().filter(|w| w.fresh).count(),
         )
     }
@@ -518,7 +518,7 @@ impl<K: Kernel> Task<K> {
             || self.attachments.values().any(Attachment::dynamic)
     }
 
-    /// A watcher event (D1); `false` when the watcher stopped.
+    /// A watcher event; `false` when the watcher stopped.
     pub(super) fn on_watch_event(&mut self, e: Option<WatchEvent>) -> bool {
         match e {
             None | Some(WatchEvent::Failed(_)) => {
@@ -551,7 +551,7 @@ impl<K: Kernel> Task<K> {
                     return true;
                 }
                 if self.follow_ignored(wd) {
-                    // Forgotten by the watcher too (F14).
+                    // Forgotten by the watcher too.
                     self.watch.ended.push(wd);
                     return true;
                 }
@@ -595,7 +595,7 @@ impl<K: Kernel> Task<K> {
                 };
                 if wanted {
                     // Bounded while passes are held back: a walk finds them
-                    // instead (F3).
+                    // instead.
                     if self.watch.created.len() < CREATED {
                         self.watch.created.push((wd, name));
                     } else {
@@ -830,7 +830,7 @@ impl<K: Kernel> Task<K> {
                 .map(|(u, _)| *u)
                 .collect();
             // A resumed walk skipped what sorts before its user's cursor:
-            // those entries stand (F4).
+            // those entries stand.
             let cursors = &self.watch.cursors;
             self.watch.refused.retain(|p, (place, _)| {
                 again.contains(p)

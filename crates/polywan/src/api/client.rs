@@ -107,7 +107,7 @@ where
 
 /// Sends `req` on a connection of [`connect`]: the response before its
 /// body, so that a caller can judge the status first (the Tailscale local
-/// API's reader, Codex SF-1).
+/// API's reader).
 pub(crate) async fn head<B>(sender: &mut SendRequest<B>, req: Request<B>) -> Result<Response<Incoming>, Error>
 where
     B: Body + 'static,

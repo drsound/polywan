@@ -238,7 +238,7 @@ fn windows_keep_their_deadline_across_renderings() {
     }
 }
 
-/// FR-FW-5, FR-REC-2 (CG-R7): a change of runtime elements only leaves the
+/// FR-FW-5, FR-REC-2: a change of runtime elements only leaves the
 /// structure equal and names the drifted sets; a structural change does
 /// not; the transport elements read back as the selectors the escapes use.
 #[test]
@@ -876,7 +876,7 @@ fn retirement_recreates_only_the_offload_objects() {
     assert_eq!(
         Change::retirement(Some(&applied), &t, true),
         Some(Change::Replace(Arc::clone(&t))),
-        "a repair replaces the table (PK11A-F16)"
+        "a repair replaces the table"
     );
     let plain = Arc::new(table(&cfg));
     assert_eq!(Change::retirement(Some(&applied), &plain, false), None);
@@ -964,7 +964,7 @@ fn the_removal_names_only_fixed_offload_objects() {
 
 /// A plan the kernel would refuse (more devices than a flowtable lists, a
 /// name nftables cannot write) installs no offload object, so that offload
-/// never fails the rest of the table (security review M2 of 11a-3a).
+/// never fails the rest of the table.
 #[test]
 fn an_uninstallable_plan_installs_nothing() {
     let (cfg, snap) = offload_golden();
@@ -1231,7 +1231,7 @@ fn offload_only_differences_are_recognised() {
     assert!(!with.same_except_offload(&generate(&cfg, &renamed)));
 }
 
-/// FR-OFL-5's own element changes (security I2 of 11a-3a): the local
+/// FR-OFL-5's own element changes: the local
 /// networks' and the transports' sets are met by forwarded packets; the
 /// windows' are not, nor any set the ruleset writes.
 #[test]

@@ -1,14 +1,14 @@
 //! The groups task's `application` attachments (FR-GRP-4
 //! D4, C2, C4, R2-3, R2-6).
 //!
-//! A unit the tree finds or sees created whose name parses (D3) to the id
+//! A unit the tree finds or sees created whose name parses to the id
 //! of a usable `application` group is **wanted** by that group, and
 //! attached through its opened directory with the boundary of `attach
 //! NAME --pid` for its uid (a `.scope` or `.service` directly below a slice
 //! of that uid's own manager, never PolyWAN's own control group) and the
 //! conflict rules: an existing attachment stays and the newcomer is shown
 //! as `group_conflict` naming both (FR-GRP-1, R2-6). A unit seen at its
-//! creation is attached before its process arrives (N2); one found by a
+//! creation is attached before its process arrives; one found by a
 //! walk ran before, its older sockets unmarked (`in_place`).
 //!
 //! A unit that a `unit` group covers (FR-GRP-1's precedence: the slice or
@@ -32,13 +32,13 @@ use super::super::launch::{Caller, pid_target};
 use super::*;
 use crate::doc::ErrorCode;
 
-/// Application attachments per uid (C2).
+/// Application attachments per uid.
 pub const PER_UID: usize = 256;
-/// Launch, `--pid` and followed attachments per uid (L2).
+/// Launch, `--pid` and followed attachments per uid.
 pub const LAUNCHES_PER_UID: usize = 256;
 /// Launch, `--pid`, followed and application attachments together (R2-3).
 pub const DYNAMIC: usize = CAPACITY - 512;
-/// Wanted units kept per uid (C2): the others are found again by a walk
+/// Wanted units kept per uid: the others are found again by a walk
 /// once places free up.
 pub const WANTS_PER_UID: usize = 2 * PER_UID;
 
@@ -318,7 +318,7 @@ impl<K: Kernel> Task<K> {
     }
 
     /// Forgets a wanted unit that ended, with its failures and conflict; a
-    /// uid that had more is walked again (C2).
+    /// uid that had more is walked again.
     pub(super) fn drop_want(&mut self, path: &str) {
         if let Some(w) = self.apps.wants.remove(path) {
             self.failures.remove(&(w.group, path.to_owned()));

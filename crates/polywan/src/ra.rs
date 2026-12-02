@@ -208,7 +208,7 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::Sender<Vec<Advertisement>>) {
 }
 
 /// The reports the channel could not take yet, merged into one: the
-/// listener keeps reading while the State is behind (Codex 19h-R1), so
+/// listener keeps reading while the State is behind, so
 /// that a revocation reaches the State rather than the socket's overflow.
 /// Each pair's latest advertisement, and an interface's overflow, as a
 /// window holds them; so bounded like a window, and an overflow merged

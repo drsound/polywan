@@ -6,13 +6,12 @@
 //! database's bridge), parsed in the task, so that other devices' churn
 //! costs the State nothing. It dumps after subscribing (a change between
 //! both is in either), and again when the watched devices change or the
-//! State asks for it (the cache lost a live entry, security review 11a
-//! 3b2 M1); a dump is streamed and keeps at most the cache's bound per kind
-//! (M2). A lost notification, an undecodable one (I4), a failed dump or a
+//! State asks for it (the cache lost a live entry); a dump is streamed and keeps at most the cache's bound per kind.
+//! A lost notification, an undecodable one, a failed dump or a
 //! broken socket is reported, and the subscription starts again with a new
 //! dump, at once the first time and after a growing pause while losses
 //! repeat (M2). The State runs it only while offload can be active (I3),
-//! supervised by [`supervised`] (L2).
+//! supervised by [`supervised`].
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
@@ -77,8 +76,7 @@ const SPACING_OVERFLOW: Duration = Duration::from_secs(30);
 const ENODEV: i32 = 19;
 
 /// Dumps the neighbours of both families, and the forwarding database of
-/// each watched device as a bridge, filtered in the kernel (security
-/// review 11a 3b2 confirmation N1: another bridge's flooded table costs
+/// each watched device as a bridge, filtered in the kernel (another bridge's flooded table costs
 /// nothing; the bridge dump restarts from its beginning at each part, so
 /// that a million entries take minutes), keeping the entries of
 /// `watched`; it stops past [`CAPACITY`] entries of a kind. Returns them
@@ -148,8 +146,7 @@ where
             return;
         }
         // The pause grows while losses repeat within a minute, or while no
-        // dump completes between them (security review 11a 3b2
-        // confirmation, N1).
+        // dump completes between them.
         let now = Instant::now();
         pause = if synced && last_loss.is_none_or(|l| now - l >= STABLE) {
             Duration::ZERO
@@ -225,8 +222,7 @@ where
 /// dump never holds a notification back: the State takes
 /// a dump's entries only for what no notification since its beginning
 /// touched (R26), and every notification queued when a dump completes is
-/// forwarded before its entries (security review 11a 3b2 confirmation,
-/// N3), up to the subscription's fence (R34); neither the notifications nor
+/// forwarded before its entries, up to the subscription's fence (R34); neither the notifications nor
 /// a dump's completion take priority. Sets `synced` when a dump completes.
 async fn follow<F, Fut>(mut sub: Subscription, control: &mut Control, send: &F, synced: &mut bool) -> End
 where
@@ -320,7 +316,7 @@ where
 /// Runs [`run`] in a task of its own and starts it again, after
 /// [`RETRY_MAX`], if it ends otherwise than by the State's going (a panic):
 /// the State hears of it as lost notifications, so that offload is
-/// suspended until a new dump (security review 11a 3b2, L2).
+/// suspended until a new dump.
 async fn supervised<F, Fut>(receive_buffer: usize, control: Control, send: F)
 where
     F: Fn(Neighbours) -> Fut + Clone + Send + Sync + 'static,

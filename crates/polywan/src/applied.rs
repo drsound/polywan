@@ -1,9 +1,9 @@
 //! The applied-routing snapshot: what PolyWAN's routing
 //! artifacts in the kernel show, read from the State's view, which follows
-//! the notifications and dumps (§12.2). Later packages read it for
+//! the notifications and dumps (§12.2). Later features read it for
 //! decisions that must rest on what is installed rather than on what is
-//! desired: the UDP recovery decision first (package 10), the overlays and
-//! the VPN default (9), the portal-login window (12).
+//! desired: the UDP recovery decision first, the overlays and
+//! the VPN default, the portal-login window.
 //!
 //! Identities are the observed ones (next hops by interface and gateway,
 //! overlay rules by slot, transport selector and table); the configuration
@@ -48,7 +48,7 @@ pub struct FamilyRouting {
     pub vpn_default_rule: bool,
     /// The default stage's balancing lookup (B + 602) and the portal-login
     /// lookup (B + 579): a route without its lookup carries nothing
-    /// (FR-UDP-3, CG-R9).
+    /// (FR-UDP-3).
     pub balancing_rule: bool,
     pub portal_rule: bool,
     /// The transition guard (B + 468).
@@ -69,12 +69,12 @@ pub struct Routing {
     pub settling: bool,
     /// The installed table's open windows, unexpired; `None` while the
     /// table is not known to be the one applied (missing, altered, held,
-    /// owed a replacement or being changed, CG-R12).
+    /// owed a replacement or being changed).
     pub windows: Option<Windows>,
 }
 
-/// What the State has outstanding when the snapshot is taken (IMPL-4,
-/// CG-F3): the one definition of `settling` for every consumer.
+/// What the State has outstanding when the snapshot is taken (IMPL-4): the one definition of
+/// `settling` for every consumer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Outstanding {
     /// A batch of netlink operations in flight.
@@ -112,8 +112,7 @@ impl Outstanding {
             || self.resync
     }
 
-    /// Whether the table last applied is known to be the one installed
-    /// (CG-R12).
+    /// Whether the table last applied is known to be the one installed.
     pub fn table_known(self) -> bool {
         !(self.nft_change || self.retirement || self.overrun || self.nft_missing || self.held_table)
     }
@@ -269,7 +268,7 @@ mod tests {
         );
     }
 
-    /// CG-F3, CG-R12: every outstanding state settles the snapshot or hides
+    /// Every outstanding state settles the snapshot or hides
     /// the windows of a table not known to be installed; nothing
     /// outstanding shows the unexpired windows.
     #[test]

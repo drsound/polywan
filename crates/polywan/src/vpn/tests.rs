@@ -453,7 +453,7 @@ fn the_tracker_reports_each_change_once() {
     assert_eq!(e[0].findings.len(), 1, "vpn_default_in_use appeared");
     assert_eq!(t.copies()[&Family::V4].len(), 1);
     assert!(!t.copies().contains_key(&Family::V6));
-    // Package 17e (AS-93): a change of the diagnosis alone, nothing copied
+    // AS-93: a change of the diagnosis alone, nothing copied
     // before or after and the code unchanged, is reported once.
     let mut tie = uplinks4();
     tie.push(route(None, &[(TUN0, None)], 100));
@@ -470,7 +470,7 @@ fn the_tracker_reports_each_change_once() {
 }
 
 /// A family no longer managed (a reload) ends its findings in its event
-/// (PK17-1, FR-EV-1).
+/// (FR-EV-1).
 #[test]
 fn a_family_no_longer_managed_ends_its_findings() {
     let both = cfg("");

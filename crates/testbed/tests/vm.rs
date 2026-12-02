@@ -1,4 +1,4 @@
-//! The vm level's own cases (package 8): the machinery every scenario's
+//! The vm level's own cases: the machinery every scenario's
 //! `vm` case relies on, checked on real target machines before any
 //! scenario is written against it.
 //!
@@ -31,9 +31,8 @@
 //! hardware; it has the other targets' shape (management, four NIC pairs)
 //! and runs the same cases where its manifest entry allows.
 //!
-//! What these cases leave to later packages: the packages' lifecycle
-//! (AS-96, package 18); the group programs on the 32-bit kernel (AS-88,
-//! packages 14 to 16), whose machine and control group IDs D8 7 proves.
+//! What these cases leave to the other scenarios: the packages' lifecycle
+//! (AS-96); the group programs on the 32-bit kernel (AS-88), whose machine and control group IDs D8 7 proves.
 
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -480,7 +479,7 @@ fn after_boot(m: &Machine, when: &str) -> Result<()> {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_targets_match_their_description() {
-    // D8 1: each target boots from its clean snapshot as its
+    // Each target boots from its clean snapshot as its
     // environment record describes it, with management only on its
     // address and the NIC pairs present, and has exactly what its entry in
     // the capability manifest says, each capability exercised: the guest's
@@ -1432,7 +1431,7 @@ fn vm_static_snat_is_translated_as_without_offload() {
 
 /// Waits until PolyWAN applied its desired state and reports nothing
 /// degraded: on the emulated armv7 machine, `nft` runs exceed their 10 s
-/// deadline for a minute or two after a boot (seen since package 8, before
+/// deadline for a minute or two after a boot (seen since the first cases, before
 /// offload), and offload is retried, suspended and resumed meanwhile.
 fn settled(m: &Machine, when: &str) -> Result<()> {
     let mut last = serde_json::Value::Null;
@@ -4219,8 +4218,7 @@ fn vm_armv7_control_group_ids_exceed_32_bits() {
     // manager reads it from the directory's file handle, whose lower half
     // is the inode number `stat` gives and whose upper half is a
     // generation of at least 1, lost by anything that takes the inode
-    // number for the ID. The group programs on that kernel are AS-88's
-    // (packages 14 to 16).
+    // number for the ID. The group programs on that kernel are AS-88's.
     each_where(
         "vm_armv7_control_group_ids_exceed_32_bits",
         |c| c.arch == Arch::Armv7,
@@ -4397,8 +4395,7 @@ fn vm_resolved_servers_of_a_router_line() {
     // dns`, standing for a provider that hands one out: the reader reads
     // resolved's per-link servers whatever set them) is reported, naming
     // it, within a full reconciliation (10 s here) at most; the remedy's
-    // local policy (for root's connections: a unit's group comes with
-    // package 14) clears it.
+    // local policy (for root's connections: a unit's group is not used here) clears it.
     each_where(
         "vm_resolved_servers_of_a_router_line",
         |c| c.resolved && c.mode == Mode::Router,
@@ -6194,7 +6191,7 @@ fn as79_permanent_mac_uplink_plugged_cloned_and_replaced() {
             balancing(m, &[n1.as_str(), "wanb"], "with the clone unplugged")?;
             // Unplugged, then into the other slot. The paths' `reason`
             // follows the current cause once the device is gone, after the
-            // carrier's loss the kernel reports first (owner's decision 33).
+            // carrier's loss the kernel reports first.
             m.unplug(&slots[0])?;
             let s = status_where(m, "a without a device, seen", Duration::from_secs(10), |s| {
                 let a = uplink_entry(s, "a");
@@ -6310,7 +6307,7 @@ fn vm_identity_hints_and_one_device_named_twice() {
             )?;
             // At startup the paths' first reason is the conflict; later the
             // `reason` of a path that stays not ready follows the current
-            // cause (owner's decision 33).
+            // cause.
             let s = status_where(
                 m,
                 "a and c in conflict over wana at startup",
@@ -6614,14 +6611,14 @@ const CONFLICT: ::polywan::doc::Code = ::polywan::doc::Code::IdentityConflict;
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_a_conflict_a_downlink_shares_is_degraded_under_the_kill_switch() {
-    // the owner's exception (FR-KS-1, identity_conflict's
+    // The exception (FR-KS-1, identity_conflict's
     // severity), the release build: a device that a downlink also names
     // (a by `interface = "wana"`, a second downlink by wana's permanent
     // address) is not guarded: with the kill switch on the finding is
     // `degraded` and says so, the set of conflicted devices does not name
     // wana; a reload that turns the kill switch off makes it a `warning`,
     // one that turns it on again `degraded` (the identification's devices
-    // unchanged across both reloads; Codex Mythos r3). The control run (a
+    // unchanged across both reloads). The control run (a
     // build before 0251fa7) keeps the severity across the reloads.
     each_where(
         "vm_a_conflict_a_downlink_shares_is_degraded_under_the_kill_switch",
@@ -7101,7 +7098,7 @@ fn vm_name_taken_over_while_applications_fail() {
     );
 }
 
-// Package 14: registered services under the packaged unit and its
+// Registered services under the packaged unit and its
 // generator, and group programs on the 32-bit kernel (AS-88, AS-89). The
 // services are unit files of the case in /etc/systemd/system, the
 // configuration is at the default path, so that systemd runs PolyWAN's
@@ -9852,7 +9849,7 @@ fn vm_resource_regression() {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_kernel_canary() {
-    // The kernel canary (impl-2.1 plan): the kernel
+    // The kernel canary: the kernel
     // packages in POLYWAN_CANARY_KERNEL (local .deb files, space separated:
     // a stable release of a supported series or a mainline release
     // candidate, one release) are installed on each x86_64 dpkg target

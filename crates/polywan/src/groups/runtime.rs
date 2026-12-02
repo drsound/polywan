@@ -14,10 +14,10 @@
 //!   and reported (`foreign_bpf_pin`), group pins wait for their group's
 //!   resolution. A pin is adopted only when its link is attached, as a
 //!   socket-creation link, to the control group resolved and opened for its
-//!   group now, running PolyWAN's program for the group's value now (D4);
+//!   group now, running PolyWAN's program for the group's value now;
 //!   a pin whose link cannot be read completely is kept and inspected again
 //!   ("coverage unknown"); the others are removed. An adopted pin without a
-//!   record is "coverage unknown" (D9).
+//!   record is "coverage unknown".
 //! - **Reconciliation.** Each pass (a configuration, a resolution, a
 //!   retry, a full reconciliation) verifies the attachments kept (their
 //!   control group still the one resolved, by identity), removes those no
@@ -370,7 +370,7 @@ struct Attachment {
     pin: PathBuf,
     /// Made while the unit was running (its older sockets are unmarked).
     in_place: bool,
-    /// Adopted without a record after a crash (D9).
+    /// Adopted without a record after a crash.
     coverage_unknown: bool,
     since: String,
     /// What made a launcher group's attachment (16 D6); `None` for the
@@ -424,7 +424,7 @@ impl Attachment {
     }
 }
 
-/// One attachment in the record file (D9).
+/// One attachment in the record file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordEntry {
     pub group: String,
@@ -432,7 +432,7 @@ pub struct RecordEntry {
     pub cgroup: String,
     pub cgroup_id: u64,
     pub in_place: bool,
-    /// Adopted without a record (D9): kept across later restarts until a
+    /// Adopted without a record: kept across later restarts until a
     /// handshake proves the link before the service's main process.
     #[serde(default)]
     pub coverage_unknown: bool,
@@ -731,7 +731,7 @@ pub trait Kernel: Send + 'static {
     fn stop_watching(&mut self) {}
 }
 
-/// An event of the launch scopes' watcher (D6), by watch descriptor.
+/// An event of the launch scopes' watcher, by watch descriptor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WatchEvent {
     /// A sub-directory named `name` of the watched directory was created.
@@ -887,7 +887,7 @@ impl Kernel for Real {
             .as_mut()
             .ok_or_else(|| io::Error::other("the watcher is not running"))?;
         // Through the opened descriptor: the directory whose identity was
-        // read, never a path that may designate a newer one (C7).
+        // read, never a path that may designate a newer one.
         let wd = watches.add(
             format!("/proc/self/fd/{}", dir.dir.as_raw_fd()),
             inotify::WatchMask::CREATE | inotify::WatchMask::DELETE | inotify::WatchMask::ONLYDIR,
@@ -1112,7 +1112,7 @@ struct Task<K: Kernel> {
     confirmed: Option<(u64, Vec<Failed>)>,
     attachments: BTreeMap<(Number, u64), Attachment>,
     /// Group pins inventoried and not judged yet (their group's resolution
-    /// awaited), and pins whose link could not be read (C4).
+    /// awaited), and pins whose link could not be read.
     waiting: BTreeMap<PathBuf, (Name, Option<String>)>,
     foreign: Vec<String>,
     record: BTreeMap<(u8, u64), RecordEntry>,
@@ -1145,14 +1145,14 @@ struct Task<K: Kernel> {
     retest_backoff: Duration,
     started: bool,
     last: Option<Snapshot>,
-    /// The launch attachments to verify at the next pass (D6), or all.
+    /// The launch attachments to verify at the next pass, or all.
     launch_dirty: BTreeSet<(Number, u64)>,
     launch_all: bool,
     watch: tree::Watching,
     apps: apps::Apps,
     follow: follow::Follow,
     /// The check of every launch attachment while one is unwatched or the
-    /// watcher is not running (D6).
+    /// watcher is not running.
     sweep: Option<Instant>,
 }
 
@@ -1237,7 +1237,7 @@ impl<K: Kernel> Task<K> {
         }
     }
 
-    /// Runs `f` on the kernel in a blocking thread, awaited (C2).
+    /// Runs `f` on the kernel in a blocking thread, awaited.
     async fn k<R: Send + 'static>(&mut self, f: impl FnOnce(&mut K) -> R + Send + 'static) -> R {
         let mut kernel = self.kernel.take().expect("the kernel is back after each call");
         let (kernel, r) = tokio::task::spawn_blocking(move || {
@@ -1280,7 +1280,7 @@ impl<K: Kernel> Task<K> {
         let mut light = false;
         loop {
             if events.is_none() && !self.watcher_needed() {
-                // Not needed any more: no retry pending, no limit shown (F2).
+                // Not needed any more: no retry pending, no limit shown.
                 self.watch.retry = None;
                 self.watch.error = None;
             }
@@ -1746,7 +1746,7 @@ impl<K: Kernel> Task<K> {
         }
         // Pins of groups no configured group needs, and of unusable groups
         // (a missing feature, the bus's socket absent): removed by
-        // unlinking alone (F1), without inspection.
+        // unlinking alone, without inspection.
         let unusable = |t: &Self, n: Number| t.group(n).is_none_or(|g| missing || !t.setup.usable(g));
         let drop_waiting: Vec<PathBuf> = self
             .waiting
@@ -1776,7 +1776,7 @@ impl<K: Kernel> Task<K> {
             self.write_record().await;
             return;
         }
-        // The launch work never waits for the system manager (C11).
+        // The launch work never waits for the system manager.
         self.launch_pass().await;
         if !self.connected() {
             // The attachments made stay; nothing is judged without a
@@ -1786,7 +1786,7 @@ impl<K: Kernel> Task<K> {
                 self.schedule_retry();
             } else if self.failures.is_empty() && self.retry.is_none() {
                 // Nothing failing (a configuration without `unit` groups
-                // never connects): the next failure retried soon (F11).
+                // never connects): the next failure retried soon.
                 self.backoff = BACKOFF_MIN;
             }
             return;
@@ -1885,7 +1885,7 @@ impl<K: Kernel> Task<K> {
                 continue;
             };
             let p = path.clone();
-            // The directory stays open through the inspection (C5).
+            // The directory stays open through the inspection.
             let (inspection, opened) = self.k(move |k| (k.inspect(&p), opened)).await;
             let verdict = match inspection {
                 Inspection::Gone => {
@@ -1959,7 +1959,7 @@ impl<K: Kernel> Task<K> {
         }
     }
 
-    /// Forgets an attachment whose link is gone, with its watch (D6).
+    /// Forgets an attachment whose link is gone, with its watch.
     async fn forget_attachment(&mut self, key: (Number, u64)) {
         self.attachments.remove(&key);
         self.forget_watch(key).await;
@@ -2202,7 +2202,7 @@ impl<K: Kernel> Task<K> {
     /// whose control group nests with another group's; an attachment of
     /// the group on that control group is reused only when it is proven to
     /// be on its live incarnation; the deadline is enforced before the
-    /// attach step (C2); the peer is revalidated (PID, start time, still in
+    /// attach step; the peer is revalidated (PID, start time, still in
     /// the control group or below it) before the acknowledgement.
     async fn handshake(&mut self, r: handshake::Request) -> Outcome {
         let Some(g) = self

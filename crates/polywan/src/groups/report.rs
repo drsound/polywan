@@ -900,7 +900,7 @@ mod tests {
         assert_eq!(json[1]["object"]["kind"], "launch");
         assert_eq!(json[1]["object"]["name"], "polywan-launch-web-1.scope");
         // A conflict's remedy is to keep one policy: `attach` would be
-        // refused the same way (F12).
+        // refused the same way.
         let d = json[3]["detail"].as_str().unwrap();
         assert!(d.contains("keep only one of the two policies"), "{d}");
         assert!(!d.contains("polywan attach"), "{d}");
@@ -934,7 +934,7 @@ mod tests {
         assert_eq!(v["uid"], 1000);
 
         // A slice a user named with control characters is published
-        // without them (C3).
+        // without them.
         let odd = Snapshot {
             unmatched: vec![Unmatched {
                 uid: 1000,

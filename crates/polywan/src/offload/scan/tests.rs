@@ -147,7 +147,7 @@ fn shapes_classify_as_designed() {
     }
 }
 
-/// O5: SYN-only rules with verdicts, MSS clamping or an anonymous limit
+/// SYN-only rules with verdicts, MSS clamping or an anonymous limit
 /// are no cause; a named limit or another effect is.
 #[test]
 fn syn_rules_follow_the_exception() {
@@ -402,7 +402,7 @@ fn skipped_chains_and_priority() {
     );
 }
 
-/// Owner O9: iptables-legacy's rules analysed like nftables', with their
+/// iptables-legacy's rules analysed like nftables', with their
 /// own code.
 #[test]
 fn legacy_rules_are_analysed() {
@@ -480,7 +480,7 @@ fn comments_never_hide_a_legacy_rule() {
     }
 }
 
-/// Owner O8 and FR-OFL-7: bridge filtering on a listed bridge, by ebtables
+/// FR-OFL-7: bridge filtering on a listed bridge, by ebtables
 /// or an nftables bridge table, suspends that bridge only.
 #[test]
 fn bridge_filtering_names_its_bridge() {
@@ -697,7 +697,7 @@ fn run(r: &Value, sc: &Scope) -> Vec<Found> {
 fn codex_round_two_cases() {
     let sc = scope(&["eth0"], &["lan0"]);
     let limit = json!({"limit": {"rate": 1, "per": "second"}});
-    // T39: a limited interface map, then a drop.
+    // A limited interface map, then a drop.
     let r = forward(
         "accept",
         vec![
@@ -710,7 +710,7 @@ fn codex_round_two_cases() {
         run(&r, &sc).iter().any(|f| f.code == Code::OffloadEstablishedRule),
         "T39"
     );
-    // T39: a map that changes with traffic.
+    // A map that changes with traffic.
     let r = forward(
         "accept",
         vec![json!([{"vmap": {"key": {"payload": {"protocol": "ip", "field": "saddr"}}, "data": "@dyn"}}])],
@@ -733,14 +733,14 @@ fn codex_round_two_cases() {
         f.iter().any(|f| f.code == Code::OffloadEstablishedRule),
         "T39 map: {f:#?}"
     );
-    // T40: a limited return from a base chain whose policy drops.
+    // A limited return from a base chain whose policy drops.
     let r = forward(
         "drop",
         vec![json!([limit, {"return": null}]), json!([{"accept": null}])],
         vec![],
     );
     assert!(run(&r, &sc).iter().any(|f| f.rule == "policy drop"), "T40");
-    // T41: a protocol set compared by name.
+    // A protocol set compared by name.
     let r = forward(
         "accept",
         vec![
@@ -749,7 +749,7 @@ fn codex_round_two_cases() {
         vec![json!({"set": {"family": "inet", "table": "t", "name": "protos", "type": "inet_proto"}})],
     );
     assert!(run(&r, &sc).iter().any(|f| f.code == Code::OffloadNfqueue), "T41");
-    // T42: a masked TTL.
+    // A masked TTL.
     let r = forward(
         "accept",
         vec![
@@ -761,7 +761,7 @@ fn codex_round_two_cases() {
         run(&r, &sc).iter().any(|f| f.code == Code::OffloadEstablishedRule),
         "T42"
     );
-    // T43: an IPv6 zone.
+    // An IPv6 zone.
     let r = forward(
         "accept",
         vec![
@@ -1047,7 +1047,7 @@ fn common_rulesets_are_clean() {
     }
 }
 
-/// Owner (2026-11-03): a drop or reject of RH0 packets alone is no cause,
+/// A drop or reject of RH0 packets alone is no cause,
 /// natively (`rt type 0`) and through iptables (`-m rt --rt-type 0`); any
 /// other routing-header match, or another effect, still is.
 #[test]
@@ -1141,7 +1141,7 @@ fn rh0_drops_are_no_cause() {
 /// iptables-nft rules are there, and writes native rules into their `ip
 /// filter` table, which `iptables-nft-save` then cannot list; the options
 /// of Docker's conntrack match are not in its output. In its iptables mode
-/// the host is clean. Owner (2026-11-03): PolyWAN reads the options it needs
+/// the host is clean. PolyWAN reads the options it needs
 /// from the kernel when the listing fails: clean in every mode; without the
 /// kernel's dumps, the warning it gave before (`offload_inspection_incomplete`).
 #[test]

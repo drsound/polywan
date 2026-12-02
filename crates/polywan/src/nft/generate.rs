@@ -656,7 +656,7 @@ impl<'a> Gen<'a> {
         ));
     }
 
-    /// FR-POL-6's chain (design D8).
+    /// FR-POL-6's chain.
     fn local_policies(&self) -> Option<Chain> {
         if !self.has_terminal_local() && !self.kill_switch {
             return None;
@@ -893,7 +893,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// A kill switch stage (FR-KS-2, FR-KS-3; design D7).
+    /// A kill switch stage (FR-KS-2, FR-KS-3).
     fn stage(&self, stage: Stage) -> Chain {
         let mut l = vec![
             Line::Rule(
@@ -1785,7 +1785,7 @@ impl Offload<'_> {
                 .into_iter()
                 .chain([Line::Rule(
                     // Only the default zone's connections are admitted, so only
-                    // theirs leave evidence (security review I3).
+                    // theirs leave evidence.
                     Rule::new(vec![
                         Match::CtState(CtState::Established),
                         Match::L4(OFFLOAD_L4.to_vec()),

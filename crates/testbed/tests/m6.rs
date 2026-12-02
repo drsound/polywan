@@ -1,8 +1,8 @@
-//! Package 10 acceptance scenarios (SPEC.md §14.3): conntrack labels and
+//! Acceptance scenarios (SPEC.md §14.3): conntrack labels and
 //! UDP recovery, with the daemon under test (`POLYWAN_DAEMON_BIN`) in the
-//! router namespace. Session 10a: the labels' lifecycle and `forget
+//! router namespace. The labels' lifecycle and `forget
 //! uplink`'s clear (AS-76), `reset-udp-flows` (AS-77, and AS-75's reset
-//! after a removal and a restart); 10b: UDP recovery (AS-75). The router's entries are read with
+//! after a removal and a restart); and UDP recovery (AS-75). The router's entries are read with
 //! PolyWAN's own ctnetlink dump ([`common::conntrack`]).
 //!
 //! They need root and the harness tools: `tests/vm/run-suite.sh`.
@@ -846,8 +846,7 @@ fn kept(t: &Topology, e: &Entry) -> Result<bool> {
     all_kept(t, std::slice::from_ref(e))
 }
 
-/// FR-UDP-5 as amended (the owner's decision after the home-lab inventory):
-/// a Docker-like bridge left undeclared (its own masquerade, as Docker
+/// FR-UDP-5 as amended: a Docker-like bridge left undeclared (its own masquerade, as Docker
 /// installs it), whose UDP flow PolyWAN routes and pins to a without
 /// labels: when a fails, the evaluation keeps it and reports it on a's
 /// path, naming the interface to declare (`udp_undeclared_flows`), until a
@@ -887,7 +886,7 @@ fn as75_flows_from_an_undeclared_bridge_are_reported() -> Result<()> {
     f.wait_event(cursor, "udp_flows_recovered", "1 deleted", 1, Duration::from_secs(25))
         .with_context(|| f.log())?;
     evaluated_on_time(&f, cursor, "a")?;
-    // A first sighting on min under the suite's load (package 17's gate):
+    // A first sighting on min under the suite's load (the gate):
     // the LAN's entry still had its id after "1 deleted". The entries and
     // the event say which was deleted, or whether a re-created entry got
     // the same id (a hypothesis, not measured).
@@ -1072,7 +1071,7 @@ fn as75_successive_portal_windows_under_the_kill_switch() -> Result<()> {
 
 /// AS-75's quality gate: a down for `max_loss` alone deletes nothing; a
 /// failed reachability check while it is down starts the delay, kept when
-/// the line answers again while still down (owner's decision O1).
+/// the line answers again while still down.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as75_a_quality_gate_alone_never_triggers() -> Result<()> {

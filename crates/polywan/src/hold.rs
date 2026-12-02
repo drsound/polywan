@@ -24,7 +24,7 @@ pub const HOLD_MS: u64 = 5_000;
 
 /// How long a path that has returned through the hold in the daemon's
 /// current run must have been `up` without interruption before a loss of
-/// carrier is held again (FR-HEALTH-3, owner's decision 30): a link that
+/// carrier is held again (FR-HEALTH-3): a link that
 /// drops its carrier over and over is held once, then needs the ordinary
 /// `rise`; so does one that went `down` for another reason and came back
 /// less than a minute before the loss. On `CLOCK_BOOTTIME`, a fixed value.
@@ -233,7 +233,7 @@ mod tests {
             }),
             ..without_route.clone()
         };
-        assert!(!h.waits_for_route(&other_source), "another source (Codex PK12B-C21)");
+        assert!(!h.waits_for_route(&other_source), "another source");
         let set_down = Discovered {
             carrier_alone: false,
             ..without_route

@@ -62,12 +62,12 @@ pub struct App {
     pub kind: Kind,
     pub unit: UnitType,
     /// The PID a scope's last part names (Chromium's `app-ID-PID.scope`):
-    /// a candidate for following only, never proof (D5). Never Flatpak's.
+    /// a candidate for following only, never proof. Never Flatpak's.
     pub pid: Option<u32>,
 }
 
 impl App {
-    /// A scope following can judge (D5): one that names a PID, or Snap's
+    /// A scope following can judge: one that names a PID, or Snap's
     /// or Flatpak's, whose processes are judged instead.
     pub fn followable(&self) -> bool {
         self.unit == UnitType::Scope && (self.pid.is_some() || matches!(self.kind, Kind::Snap | Kind::Flatpak))
@@ -108,7 +108,7 @@ pub fn parse(name: &str) -> Parsed {
     } else {
         return Parsed::Other;
     };
-    // An id no `application` key can hold (C11): never a selector.
+    // An id no `application` key can hold: never a selector.
     match shaped {
         Some(a) if selectable(&a.id) => Parsed::App(a),
         _ => Parsed::Unparsed,
@@ -117,7 +117,7 @@ pub fn parse(name: &str) -> Parsed {
 
 /// Whether `id` can be written as an `application` key: 1 to 255 bytes,
 /// no control, whitespace or invisible character (the configuration's own
-/// rule; an id the listing would show changed is none, Codex R2-7).
+/// rule; an id the listing would show changed is none).
 pub fn selectable(id: &str) -> bool {
     !id.is_empty() && id.len() <= 255 && !id.chars().any(char::is_whitespace) && crate::doc::printable(id, 255) == id
 }
@@ -348,7 +348,7 @@ mod tests {
             parse("app-gnome-org.test.App@autostart.service"),
             app("org.test.App", Systemd, Service, None)
         );
-        // N4: a D-Bus-activated application (its slice is not one).
+        // A D-Bus-activated application (its slice is not one).
         assert_eq!(
             parse("dbus-:1.9-org.test.App@0.service"),
             app("org.test.App", Systemd, Service, None)
@@ -397,7 +397,7 @@ mod tests {
             "dbus-org.test.App@0.service",
             "dbus-1.9-org.test.App@0.service",
             "dbus-:1.9-org.test.App.service",
-            // Ids no `application` key can hold (C11): a space, a control
+            // Ids no `application` key can hold: a space, a control
             // character.
             r"app-a\x20b-1.scope",
             r"app-a\x1bb-1.scope",

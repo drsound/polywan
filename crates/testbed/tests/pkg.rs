@@ -1,5 +1,5 @@
 //! AS-96's upgrade cases that need traffic, overlays and the daemon's state,
-//! and AS-97's restart and upgrade under a local session (package 18): the
+//! and AS-97's restart and upgrade under a local session: the
 //! installed package's own `polywan.service`, started by systemd in the
 //! router namespace of a namespace topology (the drop-in of
 //! [`Topology::installed_service`] for an owned router), configured at the

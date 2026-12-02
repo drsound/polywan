@@ -15,11 +15,11 @@
 //! not answering in time) attach nothing.
 //!
 //! Its phases: what the configuration and the test say, without the
-//! manager; the unit's fresh resolution (F2), waited for within the
+//! manager; the unit's fresh resolution, waited for within the
 //! request's deadline while the manager is not connected (FR-GRP-1); the
 //! peer's control group; then the groups task, strictly serial, which
 //! checks the conflicts, attaches or reuses, revalidates the peer and
-//! acknowledges (C2).
+//! acknowledges.
 
 use std::path::Path;
 use std::time::Duration;
@@ -105,7 +105,7 @@ pub struct Request {
     /// Its control group (`unit.control_group`).
     pub cgroup: String,
     pub peer: Process,
-    /// The attachment must not start after this (C2).
+    /// The attachment must not start after this.
     pub attach_by: Instant,
 }
 
@@ -163,8 +163,8 @@ pub fn conflict(g: &GroupSpec, others: &[&GroupSpec]) -> Outcome {
 
 /// Whether the configuration at the default path, as the generator reads
 /// it (FR-GRP-2: the file's own trust, and a file that is TOML but not
-/// valid read for its registrations), has a `unit` policy writing `name`
-/// (C6): a service registered on disk but not reloaded.
+/// valid read for its registrations), has a `unit` policy writing `name`:
+/// a service registered on disk but not reloaded.
 pub fn registered_on_disk(name: &str) -> bool {
     let path = super::generator::config_path();
     super::generator::read(&path).is_ok_and(|r| r.expected.contains_key(name))
@@ -258,7 +258,7 @@ async fn decide(groups: &Handle, name: &str, peer: Option<Process>, received: In
     let Some(manager) = view.manager else {
         return unresolved(unreachable(&g)).await;
     };
-    // F2: resolved afresh; while not connected, tried again within the
+    // Resolved afresh; while not connected, tried again within the
     // request's deadline (FR-GRP-1).
     let unit = loop {
         let left = attach_by.saturating_duration_since(Instant::now());
@@ -438,7 +438,7 @@ async fn attach(socket: &Path, unit: &str, fail_closed: bool, json: bool, retry_
     let body = serde_json::json!({"unit": unit, "fail_closed": fail_closed}).to_string();
     let start = Instant::now();
     // With `json`, one object: the last response received, after the
-    // retries (A1).
+    // retries.
     let mut last: Option<crate::cli::Response> = None;
     // A terminal group's `manager_unreachable` refusal, asked again while
     // the 30 s last (FR-GRP-2): only a later answer of the daemon replaces

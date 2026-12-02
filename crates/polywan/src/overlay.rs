@@ -895,7 +895,7 @@ pub fn message(o: &Overlay, cfg: &Resolved) -> Option<(String, String)> {
 
 /// Reads the WireGuard devices of the declared overlays present, once
 /// (startup, before the first pass, so that a restart's first table
-/// carries their transports, CG-F2, and no overlay default of an overlay
+/// carries their transports, and no overlay default of an overlay
 /// that waits for an endpoint, FR-ROUTE-7; online `check-config`), with
 /// their peers, and the undeclared ones' marks (FR-ROUTE-10). A declared
 /// device whose complete read fails is read again without its peers, so

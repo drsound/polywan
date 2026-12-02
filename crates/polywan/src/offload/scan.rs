@@ -171,7 +171,7 @@ pub enum Cond {
         established: bool,
         invalid: bool,
     },
-    /// The rule matches only packets carrying the TCP SYN flag (O5).
+    /// The rule matches only packets carrying the TCP SYN flag.
     Syn,
     /// A packet-mark match: `value` under `mask`.
     Mark {
@@ -622,7 +622,7 @@ impl<'a> Scan<'a> {
                 classes,
             );
             // A SYN-only rule never splits a connection's established
-            // packets (O5): it neither taints nor ends anything for them.
+            // packets: it neither taints nor ends anything for them.
             let syn_exempt = rule_syn && !syn && pass == Pass::Established && only_verdicts(rule);
             let mut exact = if syn_exempt {
                 Bits::empty(classes.len())
@@ -1169,7 +1169,7 @@ impl<'a> Scan<'a> {
     }
 }
 
-/// O5: under SYN, a rule whose effects are only verdicts, MSS clamping and
+/// Under SYN, a rule whose effects are only verdicts, MSS clamping and
 /// an anonymous limit is no cause.
 /// A rule that matches only RH0 packets and whose only effects drop or
 /// reject them (counters, logs and comments aside), its other conditions
@@ -1201,7 +1201,7 @@ fn only_verdicts(rule: &Rule) -> bool {
     })
 }
 
-/// The established code of a legacy rule (owner O9).
+/// The established code of a legacy rule.
 fn legacy_code(code: Code, source: Source) -> Code {
     match (code, source) {
         (Code::OffloadEstablishedRule, Source::IptablesLegacy) => Code::OffloadIptablesLegacy,

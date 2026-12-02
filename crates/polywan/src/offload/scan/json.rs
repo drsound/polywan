@@ -2,7 +2,7 @@
 //! table but PolyWAN's own; the named sets and verdict maps the rules
 //! reference, from their own listings; iptables-nft's opaque `xt`
 //! expressions from the aligned lines of `iptables-nft-save` where their
-//! options matter ("11b session 7"), or from the kernel's
+//! options matter, or from the kernel's
 //! dump of the rules of a table it could not list ([`super::xt`]).
 
 use std::collections::{BTreeMap, BTreeSet};

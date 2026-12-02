@@ -364,7 +364,7 @@ pub struct Derivation {
     pub table: u32,
 }
 
-/// A declared overlay, in declaration order (package 9 derives it).
+/// A declared overlay, in declaration order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OverlayInput {
     pub id: UplinkId,

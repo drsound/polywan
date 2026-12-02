@@ -218,7 +218,7 @@ fn conflicted_devices_are_guarded_unless_a_downlink_claims_them() {
     assert_eq!(unguarded, [("lan0".to_owned(), Unguarded::Downlink)].into());
     assert_eq!(i.uplink(lte), Some("wwan0"));
     // The finding: degraded with the kill switch on (the device is left
-    // unguarded), a warning without it (the owner's choice, 2026-11-26).
+    // unguarded), a warning without it.
     let severities = |cfg: &Resolved| -> Vec<crate::doc::Severity> {
         crate::checks::identification(cfg, &i)
             .status_findings("2026-11-26T00:00:00Z")

@@ -256,7 +256,7 @@ pub struct Sweeps {
     pending: BTreeSet<UplinkId>,
     /// Each line's window generation: bumped by every opening, so that a
     /// sweep that started before a window reopened never completes its
-    /// line (Codex: a completion queued while the window reopened).
+    /// line (a completion queued while the window reopened).
     epochs: std::collections::BTreeMap<UplinkId, u64>,
     /// Sweeps that did not complete: retried at the next full
     /// reconciliation.

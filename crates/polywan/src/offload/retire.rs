@@ -115,7 +115,7 @@ pub struct Retirements {
 impl Retirements {
     /// An event that requires a retirement (FR-OFL-5) at `now`. Without
     /// installed offload objects it is not a retirement: nothing is
-    /// scheduled (the storm window of D11 counts it in 11b).
+    /// scheduled (the storm window still counts it, as a would-be retirement).
     pub fn event(&mut self, cause: Cause, now: Instant, installed: bool) {
         if !installed {
             return;

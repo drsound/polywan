@@ -136,7 +136,7 @@ pub const RECORD_SIZE: u32 = 256;
 /// time since its last packet is the timeout less what remains.
 pub const RECORD_TIMEOUT_S: u64 = 600;
 
-/// The elements of an evidence set (FR-OFL-4 PK11-D Q2):
+/// The elements of an evidence set (FR-OFL-4):
 /// `size` preallocates the hash buckets (256 KiB here), re-allocated at
 /// every retirement; a full set keeps new connections on the slow path.
 pub const EVIDENCE_SIZE: u32 = 16_384;

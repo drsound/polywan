@@ -1,6 +1,6 @@
 //! The lines of `iptables-save` (iptables-nft's, for the options of its
 //! opaque `xt` expressions; iptables-legacy's, analysed like nftables
-//! rules, owner O9) and the listing of `ebtables-legacy -L` (owner O8),
+//! rules) and the listing of `ebtables-legacy -L`,
 //! translated into the scanner's conditions and statements.
 
 use std::collections::BTreeMap;
@@ -230,7 +230,7 @@ impl Line {
             .map(|opts| meaning(target, name, opts))
     }
 
-    /// The whole line as a rule (iptables-legacy, owner O9); `chains` are
+    /// The whole line as a rule (iptables-legacy); `chains` are
     /// the table's chains, which a target can name.
     fn rule(&self, chains: &[String]) -> Rule {
         let mut rule = Rule {
@@ -535,7 +535,7 @@ pub fn legacy_chains(family: &str, table: &str, text: &str) -> Vec<Chain> {
         .collect()
 }
 
-/// The chains of an `ebtables-legacy -t TABLE -L` listing (owner O8).
+/// The chains of an `ebtables-legacy -t TABLE -L` listing.
 pub fn ebtables_chains(table: &str, text: &str) -> Vec<Chain> {
     let mut out: Vec<Chain> = Vec::new();
     for l in text.lines() {

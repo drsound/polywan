@@ -115,7 +115,7 @@ pub enum Error {
     /// kernel that has groups: a kernel or loader defect).
     Verifier { error: io::Error, log: String },
     /// The loader would attach with `BPF_PROG_ATTACH`, which creates no
-    /// link to pin and outlives the process (C1): it reads the running
+    /// link to pin and outlives the process: it reads the running
     /// kernel's version as older than 5.7, or cannot read it.
     LoaderCannotLink { version: Option<String> },
     /// Anything else the loader reported.
@@ -232,7 +232,7 @@ fn program<'a>(ebpf: &'a mut Ebpf, name: &str) -> Result<&'a mut CgroupSock, Err
 /// Whether the loader will create a link: aya attaches cgroup programs
 /// with `BPF_LINK_CREATE` only when it reads the kernel's version as 5.7
 /// or later, and otherwise with `BPF_PROG_ATTACH`, whose attachment has no
-/// link to pin and outlives a killed process (C1). The loader caches the
+/// link to pin and outlives a killed process. The loader caches the
 /// version per thread: call this on the thread that attaches, as
 /// [`Loaded::attach`] does.
 pub fn loader_creates_links() -> Result<(), Error> {
@@ -255,7 +255,7 @@ impl Loaded {
     /// holds open, without `BPF_F_ALLOW_MULTI` (which the kernel refuses
     /// for links, S7a), and returns the link, unpinned: dropping it
     /// detaches the program. Never attaches when the loader would not
-    /// create a link (C1).
+    /// create a link.
     pub fn attach(&mut self, cgroup: &File) -> Result<FdLink, Error> {
         loader_creates_links()?;
         let prog = program(&mut self.ebpf, self.name)?;
@@ -270,7 +270,7 @@ mod tests {
     use super::*;
     use crate::model::Number;
 
-    /// The encoding is frozen within 2.x (F11): these bytes are what every
+    /// The encoding is frozen within 2.x: these bytes are what every
     /// 2.x release loads for group 1 under the default mask.
     #[test]
     fn fr_grp_1_group_program_bytes_are_frozen() {

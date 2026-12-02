@@ -1,4 +1,4 @@
-//! The installed package's `polywan.service` (the `vm` level, package 8).
+//! The installed package's `polywan.service` (the `vm` level).
 //!
 //! In a virtual machine the daemon under test is the package as installed:
 //! the package's own unit, started by systemd in the root network

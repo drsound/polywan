@@ -1061,7 +1061,7 @@ gateway = "192.0.2.1"
         let t0 = Instant::now();
         let mut unconnected = without.clone();
         unconnected.routes.retain(|_, r| r.destination.is_none());
-        // C13: the basis goes during a settling period: ended at once.
+        // The basis goes during a settling period: ended at once.
         let mut m = Memory::default();
         eval(&mut m, &cfg, &system(), t0, 0, None);
         assert!(eval(&mut m, &cfg, &without, t0, 10, None).0.ready.is_ok(), "settling");
@@ -1069,7 +1069,7 @@ gateway = "192.0.2.1"
             eval(&mut m, &cfg, &unconnected, t0, 20, None).0.ready,
             Err(Reason::GatewayLost)
         );
-        // C14: the source removed and restored while the carrier is lost:
+        // The source removed and restored while the carrier is lost:
         // never revived.
         let mut m = Memory::default();
         eval(&mut m, &cfg, &system(), t0, 0, None);
@@ -1086,7 +1086,7 @@ gateway = "192.0.2.1"
             eval(&mut m, &cfg, &without, t0, 50, Some("tun0")).0.ready,
             Err(Reason::GatewayLost)
         );
-        // C17: the device goes while retained: the end is recorded.
+        // The device goes while retained: the end is recorded.
         let mut m = Memory::default();
         eval(&mut m, &cfg, &system(), t0, 0, None);
         eval(&mut m, &cfg, &without, t0, 10, Some("tun0"));
@@ -1153,7 +1153,7 @@ gateway = "192.0.2.1"
     #[test]
     fn fable_f13_f14_f16_f17_advertised_validity_and_restart_inputs() {
         let cfg = config::resolved(CONFIG_V6);
-        // An advertised route installed without an expiry (F14).
+        // An advertised route installed without an expiry.
         let with = system6();
         let without = without_default(with.clone());
         let router: std::net::Ipv6Addr = "fe80::1".parse().unwrap();
@@ -1181,11 +1181,11 @@ gateway = "192.0.2.1"
         assert!(m.advertisement(5, router, 60, 30, false));
         eval6(&mut m, &with, 40, None);
         assert_eq!(m.last.as_ref().unwrap().ra_expiry_ms, Some(60_030));
-        // F13: a passed expiry wakes in the past, not at once.
+        // A passed expiry wakes in the past, not at once.
         assert!(eval6(&mut m, &without, 50, Some("tun0")).retained.is_some());
         let woke = m.next_wake(t0 + Duration::from_secs(70), 70_000).unwrap();
         assert!(woke < t0 + Duration::from_secs(70), "{woke:?}");
-        // F17: a revocation seen before the route's deletion stays.
+        // A revocation seen before the route's deletion stays.
         let mut m = Memory::default();
         eval6(&mut m, &with, 0, None);
         assert!(m.advertisement(5, router, 0, 5, true));
@@ -1194,7 +1194,7 @@ gateway = "192.0.2.1"
             eval6(&mut m, &without, 20, Some("tun0")).ready,
             Err(Reason::GatewayLost)
         );
-        // F16: the source with its prefix also while the carrier is lost.
+        // The source with its prefix also while the carrier is lost.
         let mut down = with.clone();
         down.links.get_mut(&5).unwrap().lower_up = false;
         let d = run(&cfg, &down).remove(&key6(1)).unwrap();
@@ -1228,19 +1228,18 @@ gateway = "192.0.2.1"
             m.apply(&mut d, learnt, &cx);
             d
         };
-        // F21: the advertisement precedes its route.
+        // The advertisement precedes its route.
         let mut m = Memory::default();
         assert!(!m.advertisement(5, router, 1800, 100, false), "no last gateway yet");
         eval6(&mut m, &with, 200, None);
         assert_eq!(m.last.as_ref().unwrap().ra_expiry_ms, Some(1_800_100));
-        // C22: one already passed is kept, not taken as unknown.
+        // One already passed is kept, not taken as unknown.
         let mut m = Memory::default();
         m.advertisement(5, router, 10, 100, false);
         eval6(&mut m, &with, 20_000, None);
         assert_eq!(m.last.as_ref().unwrap().ra_expiry_ms, Some(10_100));
         // Another router's lifetime is not this gateway's, nor does it
-        // replace the one heard from this gateway's router (security
-        // review of 12a).
+        // replace the one heard from this gateway's router.
         let mut m = Memory::default();
         m.advertisement(5, "fe80::9".parse().unwrap(), 1800, 100, false);
         eval6(&mut m, &with, 200, None);
@@ -1258,7 +1257,7 @@ gateway = "192.0.2.1"
         }
         eval6(&mut m, &with, 200, None);
         assert_eq!(m.last.as_ref().unwrap().ra_expiry_ms, Some(1_800_100));
-        // F23: seen at 0, lost at 10 h: retained until 65535 s.
+        // Seen at 0, lost at 10 h: retained until 65535 s.
         let h = 3_600_000;
         let mut m = Memory::default();
         eval6(&mut m, &with, 0, None);
@@ -1284,7 +1283,7 @@ gateway = "192.0.2.1"
         );
         let wake = m.next_wake(t0 + Duration::from_millis(11 * h), 11 * h).unwrap();
         assert_eq!(wake, t0 + Duration::from_millis(10 * h + UNKNOWN_VALIDITY_MS));
-        // F24: the checkpoint carries the sighting.
+        // The checkpoint carries the sighting.
         let l = m.last.clone().unwrap();
         let r = l.record();
         assert_eq!(r.seen_boottime_ms, 10 * h);
@@ -1311,7 +1310,7 @@ gateway = "192.0.2.1"
             m.apply(&mut d, learnt, &cx);
             d
         };
-        // C19: an overflow's revocation survives a ready pass.
+        // An overflow's revocation survives a ready pass.
         let mut m = Memory::default();
         eval6(&mut m, &with, 0, None);
         assert!(m.overflow(5, 5));
@@ -1320,7 +1319,7 @@ gateway = "192.0.2.1"
             eval6(&mut m, &without, 20, Some("tun0")).ready,
             Err(Reason::GatewayLost)
         );
-        // C20: a lifetime advertised again lifts it, even with no last
+        // A lifetime advertised again lifts it, even with no last
         // gateway kept meanwhile.
         assert!(!m.advertisement(5, router, 1800, 30, false));
         eval6(&mut m, &with, 40, None);

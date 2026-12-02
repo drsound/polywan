@@ -206,7 +206,7 @@ pub fn read_bounded_with(path: &Path, bound: u64) -> Result<Option<(Vec<u8>, std
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
     // Only a regular file is opened: opening a device node can act (a
-    // watchdog armed, a terminal acquired; security review 11a 3c, M1).
+    // watchdog armed, a terminal acquired).
     // The descriptor's checks below hold against a replacement meanwhile:
     // a symbolic link fails to open, and only root can link or create a
     // device node where this one was.
@@ -441,7 +441,7 @@ mod tests {
             "untrusted: not a regular file",
             "a FIFO without a writer does not block"
         );
-        // A device node is never opened (security review 11a 3c, M1).
+        // A device node is never opened.
         assert_eq!(
             problem(read(Path::new("/dev/null"), Kind::Drain)),
             "untrusted: not a regular file"

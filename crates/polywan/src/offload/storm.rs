@@ -2,13 +2,13 @@
 //! not a burst). Offload is suspended with
 //! `offload_retirement_storm` while retirements begin at more than two per
 //! second on average over 30 s, and resumes once 60 s pass with at most 6.
-//! Measured (session 11b-9, Linux 7.1, 6.1 and 7.0): ordinary bursts
+//! Measured (Linux 7.1, 6.1 and 7.0): ordinary bursts
 //! coalesce into a few retirements (200 routes in one `ip -batch`: 1; 100
 //! separate `ip route add`: 3–4; 30 to 100 `iptables-nft` commands: 2–4),
 //! while changes spaced 0.1 s apart give one each; S8b on the Pi 4 (1 000
 //! connections): one retirement per second keeps 74% of the gain, ten cost
 //! more than no offload. The values are implementation values, to validate
-//! on the Pi in package 19.
+//! on the Pi.
 //!
 //! While the objects are not installed (a suspension), events are counted
 //! as the retirements they would have begun, batched like the scheduler's:
@@ -107,7 +107,7 @@ mod tests {
         Duration::from_millis(n)
     }
 
-    /// Owner, 2026-11-02: bursts of a few seconds never make a storm, a
+    /// Bursts of a few seconds never make a storm, a
     /// sustained rate above two per second over 30 s does.
     #[test]
     fn a_sustained_rate_is_a_storm_and_a_burst_is_not() {

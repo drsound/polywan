@@ -1,4 +1,4 @@
-//! Package 17 acceptance scenarios (SPEC.md §14.3): the status document
+//! Acceptance scenarios (SPEC.md §14.3): the status document
 //! and its findings (AS-92, FR-API-6 to FR-API-8), with the daemon under
 //! test (`POLYWAN_DAEMON_BIN`) in the router namespace.
 //!
@@ -1489,7 +1489,7 @@ fn as93_a_reload_committed_before_any_pass_is_superseded() -> Result<()> {
     Ok(())
 }
 
-/// AS-93 (FR-EV-1, FR-EV-2, FR-HOOK-2), the contents package 17 added: a
+/// AS-93 (FR-EV-1, FR-EV-2, FR-HOOK-2), the contents added later: a
 /// rejected reload's `reload_failed` names its codes; a carrier loss is a
 /// `path_state_changed` with both link states, its return (the path
 /// ready, still `down` until its rounds pass) a `path_link_changed`; the

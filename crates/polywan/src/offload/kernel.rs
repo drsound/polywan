@@ -1,4 +1,4 @@
-//! PLAT-6's kernel floor for offload (owner O4): 6.1.56 or later within
+//! PLAT-6's kernel floor for offload: 6.1.56 or later within
 //! 6.1.y, 6.5.6 or later within 6.5.y, any release from 6.6 (the release of
 //! map-element references in the preparation phase, which the retirement
 //! needs, and the repairs of the sets' garbage collection for

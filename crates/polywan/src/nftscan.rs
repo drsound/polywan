@@ -287,7 +287,7 @@ pub(crate) fn logical_lines(text: &str) -> Vec<String> {
         }
     }
     // A quote still open at the end joins no line: they are read one by
-    // one, so that no rule hides in another's text (Codex).
+    // one, so that no rule hides in another's text.
     if open && joined.len() > 1 {
         out.pop();
         out.extend(joined.into_iter().map(str::to_owned));
@@ -538,9 +538,8 @@ pub struct SourceNat {
 }
 
 /// Source NAT rules of other tables that can translate the traffic PolyWAN
-/// translates or routes (FR-NAT-2, FR-NAT-4, best effort, the owner's
-/// scope): rules with `masquerade`, `snat` or the iptables-nft targets
-/// `MASQUERADE`/`SNAT` that match traffic leaving through one of `uplinks`
+/// translates or routes (FR-NAT-2, FR-NAT-4, best effort): rules with `masquerade`, `snat` or the
+/// iptables-nft targets `MASQUERADE`/`SNAT` that match traffic leaving through one of `uplinks`
 /// (by output interface, or none), in rule order. A rule restricted to
 /// source networks reports only when one overlaps `downlinks`, the networks
 /// of the downlinks (a container engine's or a hypervisor's bridge does

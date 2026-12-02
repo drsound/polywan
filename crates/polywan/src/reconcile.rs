@@ -488,7 +488,7 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
     // outside a cold installation: they only block, a missing guard leaks
     // (FR-KS-8), and nothing they precede depends on them; so neither a
     // route in its backoff, which holds back what follows it, nor a pass
-    // that makes only withdrawals delays them (Codex D38-R3, R9).
+    // that makes only withdrawals delays them.
     let observed = observed_rules(system, d.layout, d.protocol);
     let observed_at = observed_places(&observed);
     let installed = |r: &Rule| observed_at.any(r.family, r.priority, |o| o.is(r, d.protocol));

@@ -122,7 +122,7 @@ pub struct Schedule {
     /// The shortest period of the cadences in effect since the last start:
     /// the next round is due that long after it (a change of cadence never
     /// postpones a round), counted from the measured
-    /// start once known (C9). Before the first round, due at once.
+    /// start once known. Before the first round, due at once.
     period: Duration,
     /// The round in flight, by its number.
     running: Option<u64>,

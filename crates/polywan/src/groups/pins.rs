@@ -7,8 +7,8 @@
 //! group (`cgroup_id`), the attach type and the program's tag, which
 //! adoption needs, are in the descriptor's `/proc/self/fdinfo`, readable
 //! without `CAP_SYS_ADMIN` (M1). The descriptor is found among the
-//! process's own by the `link_id` line (F6), while the pinned link is held
-//! open (C4); no link descriptor is kept after an inspection.
+//! process's own by the `link_id` line, while the pinned link is held
+//! open; no link descriptor is kept after an inspection.
 //!
 //! A removal is an unlink: the link detaches when its last reference goes,
 //! with no `bpf()` call (F1: also when the system-call filter refuses
@@ -47,7 +47,7 @@ pub enum Name {
     /// `gNN-CGID`: group NN's link to the control group with the kernel's
     /// 64-bit ID CGID (hexadecimal, from the link at pin time).
     Group { group: Number, cgroup_id: u64 },
-    /// `test-PID-START`: the availability test of that process (D6).
+    /// `test-PID-START`: the availability test of that process.
     Test(Process),
 }
 
@@ -246,7 +246,7 @@ pub fn link_facts(link: &FdLink) -> Result<Facts, String> {
     facts_of(id).ok_or_else(|| format!("the kernel's fdinfo of link {id} is missing or incomplete"))
 }
 
-/// The result of an inspection (C4).
+/// The result of an inspection.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Inspection {
     /// The pin is gone (removed meanwhile).
@@ -281,7 +281,7 @@ fn libc_enoent() -> i32 {
 }
 
 /// What to do with a group pin, from its link's facts and what its group
-/// needs now (D4).
+/// needs now.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// The link is attached to the control group resolved and opened for

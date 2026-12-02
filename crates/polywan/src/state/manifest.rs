@@ -592,7 +592,7 @@ interface = "wanb"
         assert_eq!(m.number(BindingKind::Selection, "uplink:a"), None);
     }
 
-    /// The release package 10 makes after the label clear
+    /// The release made after the label clear
     /// leaves a manifest that validates and decodes.
     #[test]
     fn a_released_uplink_leaves_a_valid_manifest() {

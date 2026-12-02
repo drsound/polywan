@@ -1,5 +1,5 @@
 //! The router's lines configured the way the machine's own network manager
-//! configures them (D5 change; `LineManager::Distribution`):
+//! configures them (`LineManager::Distribution`):
 //! a NetworkManager connection matched by the NIC's address (keyfile), an
 //! ifupdown stanza naming the interface, or a netplan file matching the
 //! NIC's address (rendered by systemd-networkd), as the distribution's

@@ -868,8 +868,8 @@ pub fn wait_mailed(t: &Topology, f: &polywan::Polywan, stub: &Stub, after: u64, 
 }
 
 /// Every event after `after` of the types `kinds` is in exactly one
-/// message the stub accepted: none sent twice (package 13b measured that
-/// a slow start can split the startup's events across two batches, each
+/// message the stub accepted: none sent twice (a
+/// slow start can split the startup's events across two batches, each
 /// event once: FR-MAIL-2's coalescing, with these cases' 1 s window).
 pub fn assert_mailed_once(f: &polywan::Polywan, stub: &Stub, after: u64, kinds: &[&str]) -> Result<()> {
     let bodies: Vec<String> = stub

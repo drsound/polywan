@@ -18,7 +18,7 @@ use crate::nft::{
     Statement, Table, Verdict,
 };
 
-/// The status line of `external_ruleset_mismatch` (owner's text).
+/// The status line of `external_ruleset_mismatch`.
 pub const SUMMARY: &str = "firewall table out of date: load polywan export-nft again";
 
 /// A difference between the loaded table and the derivation.
@@ -96,8 +96,7 @@ impl Mismatch {
     }
 }
 
-/// The detail of `external_ruleset_mismatch`, remedy first (owner's
-/// text), naming every difference.
+/// The detail of `external_ruleset_mismatch`, remedy first, naming every difference.
 pub fn detail(mismatches: &[Mismatch]) -> String {
     let mut d = "Load the output of polywan export-nft again, then reload your firewall.".to_owned();
     if let Some(first) = mismatches.first() {
@@ -244,7 +243,7 @@ fn path_id(v: u8) -> Option<u8> {
     (1..=63).contains(&v).then_some(v)
 }
 
-/// What a rule says about an interface's path id (design D11 (a)).
+/// What a rule says about an interface's path id.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Fact {
     interface: String,
@@ -620,7 +619,7 @@ impl Chains {
             }
         );
         // The jump selects exactly the set's devices: `oifname @conflicted`
-        // and nothing else (Codex: a jump with another selector leaves the
+        // and nothing else (a jump with another selector leaves the
         // set unused).
         let selects = |r: &Canon| {
             let bare = Canon {
@@ -930,7 +929,7 @@ pub fn transports_differ(expected: &Table, listing: &crate::nftctl::Listing, now
         .any(|s| nft::transport_set(s))
 }
 
-/// The comparisons of design D11 between `expected` (the generator's table
+/// The comparisons between `expected` (the generator's table
 /// for `cfg` on `snapshot`) and the loaded table's normalised listing
 /// `structure`; `transports_differ`, whether its transport sets' elements
 /// differ from the derivation (`nftctl::element_drift`). Sorted, each
@@ -1138,7 +1137,7 @@ mod tests {
         .unwrap()
     }
 
-    /// The owner's texts (FR-FW-2), the first difference explained and
+    /// The texts (FR-FW-2), the first difference explained and
     /// every difference named.
     #[test]
     fn detail_is_remedy_first() {

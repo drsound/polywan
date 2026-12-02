@@ -1,6 +1,6 @@
-//! Package 12 acceptance scenarios (SPEC.md §14.3): discovery, health and
+//! Acceptance scenarios (SPEC.md §14.3): discovery, health and
 //! portal login, with the daemon under test (`POLYWAN_DAEMON_BIN`) in the
-//! router namespace. Session 12a: gateway retention, the settling period
+//! router namespace. Gateway retention, the settling period
 //! and the cold-start diagnostic (AS-83, FR-DISC-3).
 //!
 //! The VPN is the harness's OpenVPN: its stock client with
@@ -981,7 +981,7 @@ fn as83_a_vpn_started_before_polywan(fam: Family) -> Result<()> {
     Ok(())
 }
 
-// ------------------------------------------------- runtime detections (D9)
+// ------------------------------------------------- runtime detections
 
 /// The `detection_changed` states of `code` for `object` after `after`, in
 /// order (`active`, `ended`).
@@ -1355,7 +1355,7 @@ fn as98_ipv4_only_through_translation() -> Result<()> {
     Ok(())
 }
 
-// Session 12b: probe scheduling (FR-PROBE-4, AS-80).
+// Probe scheduling (FR-PROBE-4, AS-80).
 
 /// The starts of the probe rounds of `uplink` in the frames its provider
 /// received: echo requests to the default targets, grouped in bursts (a
@@ -1737,9 +1737,9 @@ fn wait_risen(f: &Polywan, fam: Family, cursor: u64, what: &str) -> Result<()> {
 
 /// How long a path that returned through the roaming hold must be `up`
 /// before a loss is held again, under the test hook
-/// `POLYWAN_TEST_HOLD_REPEAT_MS`: a minute for users (owner's decision 30,
-/// `hold::REPEAT_MS`, covered by `hold`'s unit tests). Short enough that A's
-/// paused DHCPv4 lease (2 minutes) outlasts the scenarios that wait for it.
+/// `POLYWAN_TEST_HOLD_REPEAT_MS`: a minute for users (`hold::REPEAT_MS`,
+/// covered by `hold`'s unit tests). Short enough that A's paused DHCPv4
+/// lease (2 minutes) outlasts the scenarios that wait for it.
 const HOLD_REPEAT: Duration = Duration::from_secs(10);
 
 /// The daemon with `config` and the hold's [`HOLD_REPEAT`].
@@ -1757,9 +1757,8 @@ per_family!(as81_short_carrier_losses_return_at_once);
 /// loss, A `up` at once with `carrier_restored` and back among the
 /// balancing members within 1 s; its immediate round passes and keeps it.
 /// Once A has returned through the hold, a loss before A has been `up` a
-/// minute ([`HOLD_REPEAT`] here) without interruption needs `rise` (owner's
-/// decision 30): the 3 s loss runs first 5 s after the 0.3 s one's return,
-/// then once A has been `up` that long since its `rise`.
+/// minute ([`HOLD_REPEAT`] here) without interruption needs `rise`: the 3 s loss runs first 5 s
+/// after the 0.3 s one's return, then once A has been `up` that long since its `rise`.
 fn as81_short_carrier_losses_return_at_once(fam: Family) -> Result<()> {
     let t = topology();
     if fam == Family::V4 {
@@ -1817,7 +1816,7 @@ per_family!(as81_the_deciding_round_fails);
 /// (`probe_failed`, without `fall`); with the echoes to one of A's targets
 /// dropped instead, a round that passes reachability but violates
 /// `max_loss` (RTT needs more replies than a round gives):
-/// `quality_degraded`. Between the two, owner's decision 30 with A back by
+/// `quality_degraded`. Between the two, with A back by
 /// `rise` after its held return: a loss over a minute ([`HOLD_REPEAT`]
 /// here) after that return but less than that after the `rise` needs
 /// `rise`.
@@ -2028,7 +2027,7 @@ per_family!(as98_ping_unanswered);
 /// probe targets): A goes `down` and stays so; the diagnostic batch 30 s
 /// after the `down` succeeds and the finding appears with the remedy first
 /// and the family in its example; ICMP back, A `up` and the finding gone.
-/// NetworkManager's portal case runs in package 12c.
+/// NetworkManager's portal case runs in m9.
 fn as98_ping_unanswered(fam: Family) -> Result<()> {
     let t = topology();
     let f = t.start_polywan(&config(fam, &ab(), ""))?;
@@ -2115,7 +2114,7 @@ per_family!(as81_a_single_line_carries_traffic_without_the_hold);
 
 /// AS-81 with A the only line (a laptop on Wi-Fi), under the default
 /// `all_down_policy = "ready"`: a loss refused the hold (A `up` less than a
-/// minute since its held return, owner's decision 30) leaves A `down`, yet
+/// minute since its held return) leaves A `down`, yet
 /// A is back among the balancing members within 1 s of its carrier's
 /// return and carries new connections long before its `rise` (10 rounds
 /// here) brings it `up`: the refusal costs a single line no traffic.

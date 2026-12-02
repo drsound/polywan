@@ -127,14 +127,14 @@ struct PathRuntime {
     hold_reread: Option<u64>,
     /// The path has returned through the hold in this run: a loss of
     /// carrier is held again only once it has been `up` a minute without
-    /// interruption (owner's decision 30; `since_ms` holds since when).
+    /// interruption (`since_ms` holds since when).
     hold_returned: bool,
     /// The diagnostic batch of the current `down` episode (FR-PROBE-6).
     batch: crate::batch::Batch,
     /// The link state last reported (`path_link_changed`, FR-DISC-5).
     link: Option<LinkState>,
-    /// The values last observed, which address and gateway events compare
-    /// (E8): kept while the path is not ready.
+    /// The values last observed, which address and gateway events compare:
+    /// kept while the path is not ready.
     observed: Observed,
 }
 
@@ -357,7 +357,7 @@ impl Removed {
         Removed::Rule(r.family, r.priority, r.shape.clone())
     }
 
-    /// The artifact `artifact_repaired` names (E7).
+    /// The artifact `artifact_repaired` names.
     fn artifact(&self) -> String {
         match self {
             Removed::Rule(family, priority, shape) => {
@@ -697,7 +697,7 @@ struct NftFlight {
     configured: BTreeSet<Assignment>,
     /// A table replacement (`Change::Replace`), which resets the counters
     /// and gives the structural baseline; an element transaction does
-    /// neither (design D10).
+    /// neither.
     replace: bool,
     /// The count of third-party changes of the table when it started: a
     /// change observed meanwhile is repaired by another replacement.
@@ -765,7 +765,7 @@ enum ReloadPhase {
         checked: ReloadMeta,
     },
     /// The manifest is written; the API manager serves the prepared
-    /// listeners (A10): the reload commits once it has.
+    /// listeners: the reload commits once it has.
     Committing {
         seq: u64,
         api: u64,
@@ -810,7 +810,7 @@ struct NftFindings {
     sip_iptables: Vec<Finding>,
     /// The offload scanner's findings (FR-OFL-7, FR-CT-4).
     scan: Vec<Finding>,
-    /// The traffic-control reading's (FR-OFL-7, owner O7).
+    /// The traffic-control reading's (FR-OFL-7).
     tc: Vec<Finding>,
 }
 
@@ -832,7 +832,7 @@ impl NftFindings {
 
 /// Replaces `old` with `new`, each lasting finding keeping its first time;
 /// logs the findings that appear and those that clear, except those with a
-/// lifecycle event, whose log line logs them (E9): [`crate::incident`]
+/// lifecycle event, whose log line logs them: [`crate::incident`]
 /// derives `detection_changed` at publication, the state events
 /// (`overlay_changed`, `vpn_default_changed`, `offload_changed`) carry
 /// their codes. Returns whether anything changed.
@@ -1015,7 +1015,7 @@ struct Daemon {
     inspection_full: bool,
     /// An inspection asked for while one was in flight, and whether it
     /// serves a full reconciliation: it follows the completion, whose
-    /// listing may predate the change that asked (CG-R3).
+    /// listing may predate the change that asked.
     inspect_after: Option<bool>,
     /// Scopes whose settings the persistence lane is applying, with the
     /// job's sequence number; a reload forgets them, so that a completion of
@@ -1233,8 +1233,7 @@ struct Daemon {
     /// A reload committed whose generation is not applied yet: its
     /// retirement follows (FR-OFL-5).
     offload_reload: bool,
-    /// Other senders' rtnetlink messages that could not be decoded
-    /// (security review 11a 3b1, I1).
+    /// Other senders' rtnetlink messages that could not be decoded.
     undecodable: u64,
     /// A retirement just completed: the next pass that finds the nftables
     /// lane free goes before the next retirement, so that one waiting
@@ -1324,7 +1323,7 @@ struct Daemon {
     tail_complete: bool,
     /// The IPv6 rules at B + 466 (interface, table) at the last pass: a
     /// change re-arms the sweep, so that one run while the main table's
-    /// rule still stood is followed by another (Codex 19h-I1).
+    /// rule still stood is followed by another.
     exceptions_bound: BTreeSet<(String, u32)>,
     /// The table last applied and the assignments it holds.
     nft_applied: Option<(Arc<nft::Table>, BTreeSet<Assignment>)>,
@@ -1611,7 +1610,7 @@ fn retention_event(uplink: &str, family: Family, edge: &discover::retain::Edge) 
     .path(uplink, family)
 }
 
-/// `udp_unlabelled_flows`'s texts (FR-UDP-5; to the owner, T2).
+/// `udp_unlabelled_flows`'s texts (FR-UDP-5).
 /// A removed uplink's flows are reset without naming it (its name is
 /// no longer configured; the reserved ids are covered).
 fn unlabelled_texts(uplink: &str, configured: bool, family: Family, n: u64) -> (String, String) {
@@ -1631,7 +1630,7 @@ fn unlabelled_texts(uplink: &str, configured: bool, family: Family, n: u64) -> (
     )
 }
 
-/// `udp_undeclared_flows`'s texts (FR-UDP-5 as amended; to the owner):
+/// `udp_undeclared_flows`'s texts (FR-UDP-5 as amended):
 /// `from`, the interfaces with their counts, by name.
 fn undeclared_texts(uplink: &str, family: Family, from: &[(String, u64)]) -> (String, String) {
     let n: u64 = from.iter().map(|(_, n)| n).sum();
@@ -1744,7 +1743,7 @@ fn reset_answer(dry_run: bool, done: &crate::flows::Reset) -> crate::doc::answer
         dry_run,
         counts,
         uplinks,
-        // A5: a reset that stopped partway reports its counts so far.
+        // A reset that stopped partway reports its counts so far.
         stopped: done.error.clone(),
     }
 }
@@ -1958,7 +1957,7 @@ pub async fn run(opts: Options) -> Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("initial dump: {e}"))?;
     // The WireGuard devices are read before the first pass,
-    // whose table then carries their transports (CG-F2).
+    // whose table then carries their transports.
     let (mut devices, mut peers) = crate::overlay::read_devices(&cfg, &system).await;
     let mut derived = crate::overlay::derive(&cfg, &system, &devices);
     crate::overlay::mark_waiting(&mut derived, &peers, &BTreeSet::new());
@@ -2022,7 +2021,7 @@ pub async fn run(opts: Options) -> Result<()> {
         }
     };
     // FR-GRP-1, Availability: the child's test before any bpf() call of
-    // the daemon (F1) and before any mutation; a missing feature with
+    // the daemon and before any mutation; a missing feature with
     // terminal policies on a slice exits with 78, a transient failure with
     // 1.
     let group_check = if opts.dry_run {
@@ -2738,10 +2737,10 @@ struct TableInputs {
     /// The derived selectors and those of the observed escapes, which stay
     /// whatever the derivations show, so that an observed escape never
     /// outlives its element: at a restart before a derivation, and while a
-    /// lost overlay's escapes are withdrawn (FR-REC-2, CG-F2).
+    /// lost overlay's escapes are withdrawn (FR-REC-2).
     transports: BTreeSet<(u32, u32)>,
     /// The local networks' elements (FR-KS-12), derived from the view
-    /// before every table build (CG-F2).
+    /// before every table build.
     local: BTreeMap<(UplinkId, Family), Vec<ipnet::IpNet>>,
     /// The open bootstrap windows (FR-KS-10).
     windows: Vec<nft::Window>,
@@ -3018,7 +3017,7 @@ pub async fn check_system(cfg: &Resolved, without_manifest: bool, runtime_dir: &
         &system,
         &checks::forwarding(sysctl::read),
     ));
-    // FR-KS-1, FR-KS-6 and FR-POL-6's lists (design D13).
+    // FR-KS-1, FR-KS-6 and FR-POL-6's lists.
     f.extend(detect::unmanaged_egress(cfg, &identification, &system));
     f.extend(detect::kill_switch_families(cfg, &identification, &system, true));
     // FR-DISC-10 (without the running daemon's health: every IPv4 path
@@ -3258,7 +3257,7 @@ async fn offload_checks(
             },
             &scope,
         );
-        // A failed listing is said, not only logged (owner): the
+        // A failed listing is said, not only logged: the
         // approved "cannot tell" text.
         if let Err(e) = listing {
             found.push(scan::Found {
@@ -3759,7 +3758,7 @@ impl Daemon {
             Ok(listing) => {
                 // The structure against the listing recorded after the last
                 // replacement, the runtime sets' elements against the
-                // desired ones (FR-REC-6, design D10).
+                // desired ones (FR-REC-6).
                 let differs = match (&listing, &self.nft_listing, &self.nft_applied) {
                     (None, _, _) => true,
                     (Some(l), Some(recorded), applied) => {
@@ -4031,7 +4030,7 @@ impl Daemon {
     }
 
     /// External mode's comparison of the loaded table with the derivation
-    /// (FR-FW-2, FR-KS-8, design D11).
+    /// (FR-FW-2, FR-KS-8).
     fn compare_external(&mut self, l: &nftctl::Listing) {
         // The table compared carries the derived transports (the export
         // writes them, `observed_snapshot`).
@@ -4983,7 +4982,7 @@ impl Daemon {
     /// forwarding (operational state, master, MTU, address, name; a device
     /// appearing or going), and the bridge's own messages about a listed
     /// port (its STP state among them, which the port's own message does
-    /// not carry: Codex's note on `br_root_port_block`).
+    /// not carry, see `br_root_port_block`).
     fn offload_trigger(&mut self, m: &RouteNetlinkMessage, port: u32, bridge_family: bool) {
         let cause = match m {
             RouteNetlinkMessage::NewRoute(_)
@@ -5079,7 +5078,7 @@ impl Daemon {
     }
 
     /// What the neighbour subscription forwards (FR-OFL-5
-    /// D6, owner O2), only the watched devices' entries: a different
+    /// D6), only the watched devices' entries: a different
     /// link-layer address, another port, or an unknown address while the
     /// cache may miss one, retires; a dump's parts fill without retiring,
     /// and its end lets offload install its objects (the first) and
@@ -5191,7 +5190,7 @@ impl Daemon {
     }
 
     /// Runs the neighbour subscription while offload can be active
-    /// (security review 11a 3b2, I3) and keeps the devices it watches: every
+    /// and keeps the devices it watches: every
     /// device of an eligible stack, suspended ones included, and of a
     /// flowtable installed or being installed. A subscription that starts
     /// begins with an empty cache, and offload's
@@ -5269,7 +5268,7 @@ impl Daemon {
     }
 
     /// Runs the traffic-control subscription with the neighbours' on the
-    /// same devices (FR-OFL-7, owner O7). A device added to the watched
+    /// same devices (FR-OFL-7). A device added to the watched
     /// ones is read before offload admits on it, as a new scope is
     /// inspected; one removed drops its findings.
     fn tc_follow(&mut self, can_run: bool, watched: BTreeSet<u32>) {
@@ -5294,7 +5293,7 @@ impl Daemon {
                     generation,
                     watched,
                     // No bpf() call before an availability child survived one
-                    // in this sandbox (F1): the gate of the last test.
+                    // in this sandbox: the gate of the last test.
                     gate,
                     move |r| {
                         let tx = tx.clone();
@@ -6225,7 +6224,7 @@ impl Daemon {
         // The table applied, as acknowledged, holds no element for the
         // line, whatever its deadline: after a suspend the deadline on
         // CLOCK_BOOTTIME can pass while the kernel's element lives on, until
-        // the end's transaction removes it (Codex).
+        // the end's transaction removes it.
         let routing = self.applied_routing();
         let gate_absent = self
             .nft_applied
@@ -7272,7 +7271,7 @@ impl Daemon {
 
     /// With the kill switch on in managed mode: whether the installed
     /// table holds the window's authorisation, unexpired (FR-KS-4, read
-    /// from the applied routing only, CG-R12); `None` without it.
+    /// from the applied routing only); `None` without it.
     fn portal_authorised(&self, id: UplinkId) -> Option<bool> {
         crate::portal::authorises(&self.cfg).then(|| {
             self.applied_routing()
@@ -7393,7 +7392,7 @@ impl Daemon {
         let _ = reply.send(answer);
     }
 
-    /// E1: the committed reloads whose application completed (the applied
+    /// The committed reloads whose application completed (the applied
     /// generation includes them, the handshakes are confirmed).
     fn check_reload_applied(&mut self) {
         let applied = self.applied_generation;
@@ -7477,7 +7476,7 @@ impl Daemon {
             self.probe_standby(key.family);
         }
         // The line keeps its own fields (the uplink's id, the states):
-        // the central line skips this type (E9).
+        // the central line skips this type.
         info!(uplink = key.uplink.get(), family = %key.family, from = ?t.from, to = ?t.to, reason = %t.reason, "path state changed");
         crate::metrics::Totals::count(
             &mut self.totals().transitions,
@@ -8194,7 +8193,7 @@ impl Daemon {
     fn nm_device(&self, uplink: UplinkId) -> Option<&crate::managers::Device> {
         // A matched device only: an absent interface-identified uplink has
         // its configured name but no device; a new
-        // incarnation's evidence comes from a read started after it (C12).
+        // incarnation's evidence comes from a read started after it.
         let name = &self.identification.device(crate::identify::Block::Uplink(uplink))?.name;
         if self.stale_evidence(uplink) {
             return None;
@@ -9125,7 +9124,7 @@ impl Daemon {
             self.sockets_due = true;
             self.status_dirty = true;
         }
-        // Logged when emitted (E9).
+        // Logged when emitted.
         self.pending_events.extend(events);
         self.vpn.copies()
     }
@@ -9189,9 +9188,8 @@ impl Daemon {
 
     /// FR-PROBE-6's `ping_unanswered`: a ready path `down` whose last
     /// diagnostic batch succeeded. NetworkManager's portal state joins in
-    /// package 12c (unknown counts as no portal); the login remedy first
-    /// while the kill switch is on and `overlay_not_connecting` names the
-    /// line.
+    /// (unknown counts as no portal); the login remedy comes first while the
+    /// kill switch is on and `overlay_not_connecting` names the line.
     fn ping_unanswered(&self) -> Vec<detect::Detection> {
         self.paths
             .iter()
@@ -9284,7 +9282,7 @@ impl Daemon {
     /// of undeclared interfaces when owed, once the kill switch's artifacts
     /// are installed: its stages in the applied table (managed mode) and
     /// every family's unmanaged-family tail, so that no exception created
-    /// before them outlives the sweep (Codex D38-R1).
+    /// before them outlives the sweep.
     fn dispatch_exceptions(&mut self) {
         let managed = self.cfg.manages(Family::V6);
         // Only under the kill switch (FR-ROUTE-4 (c), INV-7).
@@ -9989,7 +9987,7 @@ impl Daemon {
                     .as_ref()
                     .and_then(|prev| crate::hold::Hold::start(prev, d, boottime_ms));
                 match hold {
-                    // Owner's decision 30: a link flapping is held once.
+                    // A link flapping is held once.
                     Some(_) if crate::hold::too_soon(p.hold_returned, p.since_ms, boottime_ms) => {
                         info!(uplink = key.uplink.get(), family = %key.family, "carrier lost after less than a minute up since the line last came back (it has returned through the roaming hold before): no hold, the usual passed rounds bring it back");
                     }
@@ -10023,7 +10021,7 @@ impl Daemon {
     /// its table is read again (FR-DISC-5). The re-read is
     /// queued here if the pass has not queued it yet; its
     /// arm checks the hold again on the table as read, where a route still
-    /// past its expiry is confirmed and ends the hold (C20, Fable F8).
+    /// past its expiry is confirmed and ends the hold.
     fn defer_expiry(&mut self, key: PathKey) -> bool {
         let family = key.family;
         let Some(p) = self.paths.get(&key) else { return false };
@@ -10054,8 +10052,8 @@ impl Daemon {
             Some(_) => true,
             None => {
                 // The next one sent, which holds what `reread` holds then:
-                // a read already in flight may predate the expiry (F9), and
-                // one queued again by others never hides it (C22).
+                // a read already in flight may predate the expiry, and
+                // one queued again by others never hides it.
                 self.reread.insert((family, table));
                 self.dirty = true;
                 if let Some(p) = self.paths.get_mut(&key) {
@@ -10420,8 +10418,8 @@ impl Daemon {
         // The observed escapes' selectors stay in the table (FR-REC-2).
         let mut transports = reconcile::escaped_transports(&self.system, self.layout, self.protocol);
         transports.extend(self.overlays.transports());
-        // The local networks from the whole view, before the table (FR-KS-12,
-        // CG-F2): startup, resynchronisations, replacements and repairs
+        // The local networks from the whole view, before the table (FR-KS-12):
+        // startup, resynchronisations, replacements and repairs
         // re-derive them by construction.
         self.derive_local();
         let local = if self.cfg.routing.overlay_kill_switch_allow_local_network {
@@ -10446,7 +10444,7 @@ impl Daemon {
         // With the kill switch on, the repair of PolyWAN's
         // own table (missing or altered, its structure unchanged) waits for
         // nothing unrelated: missing rules fail closed, a missing filter
-        // leaks. Not for a confirming read (CG-R4), an unrelated rule's
+        // leaks. Not for a confirming read, an unrelated rule's
         // backoff nor FR-DISC-7's gate.
         let repair = managed
             && self.cfg.routing.overlay_kill_switch
@@ -10557,7 +10555,7 @@ impl Daemon {
         // installed, never held, and a hold it made obsolete goes.
         let protocol = self.protocol;
         // The kill switch's artifacts are never held while it is on, also
-        // when it was enabled after the hold (FR-KS-8, CG-R6).
+        // when it was enabled after the hold (FR-KS-8).
         let (layout, kill_switch, kinds) = (
             self.layout,
             self.cfg.routing.overlay_kill_switch,
@@ -10569,7 +10567,7 @@ impl Daemon {
         });
         self.held_routes.retain(|h| desired.routes.get(&h.key()) == Some(h));
         // A landing that an addition's `goto` targets is installed before
-        // it, never held (FR-ROUTE-3, CG-R5): the hold goes, as for a change.
+        // it, never held (FR-ROUTE-3): the hold goes, as for a change.
         let targets: BTreeSet<(Family, u32)> = ops
             .iter()
             .filter_map(|op| match op {
@@ -10602,7 +10600,7 @@ impl Daemon {
         // independent). Backoffs of operations no longer wanted are dropped.
         // (The keys are formatted only when a backoff exists.)
         // A confirming read's backoff lasts while a read is owed or in
-        // flight (CG-R2): only its success ends it.
+        // flight: only its success ends it.
         if !self.backoffs.is_empty() {
             let wanted: BTreeSet<String> = ops.iter().map(op_key).collect();
             let reading = !self.reread.is_empty()
@@ -10714,7 +10712,7 @@ impl Daemon {
     /// that the diff installs the route after the table; a valid
     /// authorisation lets an extension keep it, and withdrawals stay early.
     /// While a change of the table is in flight the installed windows are
-    /// unknown (CG-R12): an authorisation seen installed for this window
+    /// unknown: an authorisation seen installed for this window
     /// is taken to last, since the window's element only changes its
     /// deadline while the window lasts, so that an extension never
     /// withdraws the route. The route's re-addition after
@@ -10953,7 +10951,7 @@ impl Daemon {
             &authorised,
             &self.windows.expired(),
         );
-        // Logged when emitted (E9).
+        // Logged when emitted.
         for e in events {
             self.pending_events.push(e);
             self.status_dirty = true;
@@ -11088,7 +11086,7 @@ impl Daemon {
     /// lane. A replacement carrying the offload objects counts as a
     /// retirement covering the events pending now (FR-OFL-2), whose
     /// handlers name their causes; with none pending, the start's first is
-    /// `startup` (CG-F6), a later one `otherwise` or a configuration change
+    /// `startup`, a later one `otherwise` or a configuration change
     /// (`config`). One without the objects needs none. A change carrying
     /// the objects while the kernel may hold old ones is applied in two
     /// phases (FR-OFL-5 as amended): the startup's first replacement over
@@ -11183,7 +11181,7 @@ impl Daemon {
                 }
                 // A replacement without the objects discharges the
                 // pending events at its verified success, not at its
-                // dispatch (security review 11a 3b1, M2).
+                // dispatch.
                 if retirement {
                     debug!(replace, phased, offload_only, "offload retirement begins");
                 }
@@ -11212,15 +11210,14 @@ impl Daemon {
     /// configured interface's eligibility under the generator's names, the
     /// objects the table carries (none while inactive or suspended as a whole),
     /// the state's transition reported
-    /// once (`offload_changed`, damped by package 13). A difference of the
+    /// once (`offload_changed`, damped). A difference of the
     /// offload objects alone is replaced at once, before any unrelated
     /// barrier of the pass (FR-OFL-7).
     fn offload_plan(&mut self) {
         // A hold of the table's repairs suspends offload: PolyWAN cannot
-        // vouch for a table it does not repair (security review 11a 3b1,
-        // M2); its objects are removed by name (`dispatch_removal`).
+        // vouch for a table it does not repair; its objects are removed by name (`dispatch_removal`).
         self.offload_reason(Code::OwnershipConflict, self.held_table);
-        // D11: more than 60 retirements begun within
+        // More than 60 retirements begun within
         // 30 s, until 60 s pass with at most 6; only while offload can run.
         // Inactive offload forgets its counts, and with them the wake at
         // a storm's end.
@@ -11246,7 +11243,7 @@ impl Daemon {
         // The plan waits for the first read of the system's inputs and for
         // a new PPP device's (IMPL-4: read off the State's thread), so that
         // no transient reason is reported meanwhile; never behind a read
-        // that outlived its deadline (security review 11a 3c, L2): a device
+        // that outlived its deadline: a device
         // it cannot answer for is unidentified.
         if rt.read_pending(&configured) && !rt.read_flight.as_ref().is_some_and(|f| f.answered) {
             return;
@@ -11426,7 +11423,7 @@ impl Daemon {
         let now = std::time::Instant::now();
         rt.retire.event(cause, now, installed);
         // While the objects are out, the retirements this event would
-        // have begun keep the storm's count (D11).
+        // have begun keep the storm's count.
         if !installed {
             rt.storm.uninstalled_event(now);
         }
@@ -11469,7 +11466,7 @@ impl Daemon {
 
     /// Dispatches the retirement whose batch is due (FR-OFL-5): only with
     /// nothing in flight on the nftables lane and the
-    /// installed table known (security L3 of 11a-3a: never on a table a
+    /// installed table known (never on a table a
     /// repair must replace), on the objects of the table applied. A
     /// structural change that is pending replaces the whole table instead,
     /// which retires and covers the batch; without installed objects there
@@ -11499,7 +11496,7 @@ impl Daemon {
 
     /// Removes the offload objects by their fixed names when they must go
     /// and neither a retirement nor a replacement can remove them now
-    /// (FR-OFL-9, security review 11a 3b1 M2): while the kernel may hold
+    /// (FR-OFL-9): while the kernel may hold
     /// them, a due batch or an unwanted object set (a suspension) that a
     /// held table, a failing replacement's backoff or the spacing after
     /// lost nftables notifications holds back; a hold of the table's
@@ -11625,14 +11622,13 @@ impl Daemon {
     }
 
     /// The applied-routing snapshot: the one entry
-    /// point of the packages that decide on what is installed (9, 10, 12;
-    /// CG-F3). It settles while a batch, an nftables change or a
-    /// retirement is outstanding, while an outcome is uncertain (a
+    /// point of the code that decides on what is installed. It settles while
+    /// a batch, an nftables change or a retirement is outstanding, while an
+    /// outcome is uncertain (a
     /// confirming read, rule or own-table re-reads owed or in flight, a
     /// resynchronisation), and while a lost notification's replacement is
     /// owed (IMPL-4, `applied::Outstanding`). The windows are those of the
-    /// table applied, only while nothing says it is not the one installed
-    /// (CG-R12).
+    /// table applied, only while nothing says it is not the one installed.
     fn applied_routing(&self) -> applied::Routing {
         let tables = self.layout.tables();
         let own = |s: &BTreeSet<(Family, u32)>| s.iter().any(|(_, t)| tables.contains(t));
@@ -12001,7 +11997,7 @@ impl Daemon {
                 }
                 // What the kernel holds is unknown (a transaction may have
                 // committed before the failure): no longer the table
-                // applied, until a replacement succeeds (CG-R15).
+                // applied, until a replacement succeeds.
                 self.nft_missing = true;
                 self.offload_inventory_lost(&flight);
                 let op = match flight.retire_only() {
@@ -12100,7 +12096,7 @@ impl Daemon {
     /// transaction since no old object remains in the table, or, on a kernel
     /// whose flush is conditional and with no barrier committed, in two
     /// with the barrier (`unfenced`); a retirement's retry
-    /// counts as the retirement (T17). When the retry already failed, a
+    /// counts as the retirement. When the retry already failed, a
     /// retirement suspends offload; a replacement whose table without the
     /// objects committed shows that the kernel refused the objects.
     fn phased_failure(&mut self, flight: NftFlight, error: String, listing: Option<nftctl::Listing>, removed: bool) {
@@ -12225,7 +12221,7 @@ impl Daemon {
         self.pending_events
             .push(failure_event(&f.op, f.kind, f.errno, f.extack.as_deref()));
         self.apply_failed(&f.op);
-        // E1: a reload whose generation is not yet applied is partial, as
+        // A reload whose generation is not yet applied is partial, as
         // its answer.
         let applied = self.applied_generation;
         let hit: Vec<_> = self
@@ -12408,7 +12404,7 @@ impl Daemon {
                 self.inspect_nft(false);
                 self.dirty = true;
             }
-            // Other software's changes are package 11's (FR-OFL-5).
+            // Other software's changes are offload's (FR-OFL-5).
             _ => {}
         }
     }
@@ -12602,7 +12598,7 @@ impl Daemon {
                             self.offload_overrun();
                             self.full_reconciliation();
                         }
-                        // Security review 11a 3b1, I1: possibly another
+                        // Possibly another
                         // program's route or rule (FR-OFL-5), counted; the
                         // next full reconciliation's dump shows the view.
                         Notification::Undecodable(n) => {
@@ -13075,7 +13071,7 @@ impl Daemon {
         self.file_differs_since = None;
         self.file_findings.clear();
         let new = Arc::unwrap_or_clone(config);
-        // E1: an earlier reload that no pass took yet is applied with this
+        // An earlier reload that no pass took yet is applied with this
         // one: superseded. One whose target is set completes on its own.
         let superseded: Vec<_> = self.reload_applying.extract_if(.., |r| r.target.is_none()).collect();
         for r in superseded {
@@ -13138,7 +13134,7 @@ impl Daemon {
         self.cancel_recovery();
         // FR-KS-10: a window newly possible (the kill switch or the option
         // turned on) is decided by a read from now on, not by the peers
-        // read before (Codex NM-I11).
+        // read before.
         let opted = |c: &Resolved, i: &str| {
             c.routing.overlay_kill_switch && c.overlays.iter().any(|o| o.interface == i && o.bootstrap_dns)
         };
@@ -13172,7 +13168,7 @@ impl Daemon {
             .retain(|k| self.cfg.uplink(k.uplink).is_some_and(|u| u.path(k.family).is_some()));
         // An unchanged identification keeps its devices, not its findings:
         // a reload that turns the kill switch on or off changes an unguarded
-        // conflict's severity (Codex Mythos r3).
+        // conflict's severity.
         if self.identify().is_none() {
             self.refresh_identity_findings();
         }
@@ -13238,7 +13234,7 @@ impl Daemon {
         self.bus.select("email", Some(email_selection(&self.cfg)));
         self.notify_config.send_replace(Arc::new(self.cfg.notify.clone()));
         info!("the reloaded configuration is committed; PolyWAN applies it");
-        // `partial` once the application completes with a failed step (E1).
+        // `partial` once the application completes with a failed step.
         self.last_reload = Some(status::LastReload {
             at: events::now_rfc3339(),
             result: ReloadResult::Applied,
@@ -13299,14 +13295,14 @@ impl Daemon {
                     let full = std::mem::take(&mut self.inspection_full);
                     let after = self.inspect_after.take();
                     // A listing that arrives while a transaction is in flight
-                    // may predate it, and is discarded (design D10); one more
+                    // may predate it, and is discarded; one more
                     // follows its completion. A listing taken before a third
                     // party's change that the State has seen since, or
                     // before an application dispatched since (the inspection
                     // lane runs beside the nftables lane
                     // D5), is stale: it must not cancel the repair that
                     // change requires; it is taken again. One asked
-                    // for meanwhile follows (CG-R3).
+                    // for meanwhile follows.
                     let inspected = ruleset.is_ok() && table.is_ok();
                     // An application in flight now was dispatched after the
                     // listing: stale, and the listing taken again follows
@@ -13465,7 +13461,7 @@ impl Daemon {
                 self.schedule_recovery(self.planned);
                 self.status_dirty = true;
                 // The generation that includes the command's change (FR-API-3)
-                // and the committed reload's (E1).
+                // and the committed reload's.
                 if self.planned
                     && let Some(Active::Applying {
                         target: target @ None, ..
@@ -13579,7 +13575,7 @@ impl Daemon {
                         .filter(|r| r.reply.is_some())
                         .map(|r| r.since + crate::api::RESET_WAIT),
                 )
-                // D11: a storm's end once its retirements age out.
+                // A storm's end once its retirements age out.
                 .chain(self.offload.storm.next_wake().map(Instant::from_std))
                 // FR-OFL-5: a batch's beginning; one already due waits for
                 // the completion that holds it.
@@ -13605,7 +13601,7 @@ impl Daemon {
             // FR-PROBE-4: the next round's start, a deadline of the loop
             // only: it never makes a pass.
             let wake_any = self.next_round().map_or(wake_any, |r| r.min(wake_any));
-            // The WireGuard reads due, likewise (Fable NM-F7): the loop
+            // The WireGuard reads due, likewise: the loop
             // dispatches them, a read that changes something asks for a pass.
             let wake_any = self
                 .overlays
@@ -13768,7 +13764,7 @@ impl Daemon {
             return;
         }
         // Under a hold (FR-COEX-4) the table is not replaced: by name only
-        // (security review 11a 3c, I5).
+        // (FR-COEX-4).
         if !self.held_table {
             let inputs = TableInputs {
                 windows: Vec::new(),

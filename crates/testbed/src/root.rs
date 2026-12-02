@@ -1,4 +1,4 @@
-//! A borrowed router namespace (the `vm` level, package 8).
+//! A borrowed router namespace (the `vm` level).
 //!
 //! In a virtual machine the router under test is the machine itself: its
 //! root network namespace, whose uplinks are NICs with permanent hardware

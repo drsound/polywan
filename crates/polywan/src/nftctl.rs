@@ -114,7 +114,7 @@ const FENCE: Duration = Duration::from_secs(10);
 /// writing children and count the change as another process's). Bounded:
 /// past [`FENCE`] it fails and the change stops there: a retirement still
 /// in transit may be a process group not yet reaped, which could still
-/// commit (CG-R14), so no other run may start.
+/// commit, so no other run may start.
 pub async fn fence() -> Result<(), String> {
     let wait = async {
         loop {
@@ -381,8 +381,7 @@ async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: D
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // Its own process group: a script's `nft` child ends with it
-        // (CG-R13).
+        // Its own process group: a script's `nft` child ends with it.
         .process_group(0)
         .kill_on_drop(true)
         .spawn()
@@ -414,8 +413,8 @@ async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: D
             crate::subprocess::drain(stderr.take(), &mut err).await;
         };
         tokio::join!(read_out, read_err);
-        // Nothing of its process group may still commit once it is retired
-        // (CG-R13): the group is killed once the child has exited and
+        // Nothing of its process group may still commit once it is retired:
+        // the group is killed once the child has exited and
         // before it is reaped, while its PID, so the group's number, cannot
         // be taken by another process (as 19h C2 for hooks).
         let killed = match child_pid {
@@ -434,7 +433,7 @@ async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: D
     let succeeded = matches!(&outcome, Ok(Ok((status, _, _, _))) if status.success());
     let retire = child_pid.and_then(|pid| RETIRE.get().map(|tx| (pid, tx.clone())));
     if let Ok(Ok(_)) = outcome {
-        // A script's `nft` left running was ended with the group (CG-R13);
+        // A script's `nft` left running was ended with the group;
         // without the unreaped wait (waitid failed), the reaped group is only
         // probed, never signalled by its number, which another group may
         // have taken: what is left is tracked until it goes.
@@ -542,7 +541,7 @@ fn send_retirement(tx: &tokio::sync::mpsc::UnboundedSender<(u32, bool)>, pid: u3
 }
 
 /// [`hold_retirement`]'s test for a child or group that outlived the reap
-/// bound (CG-R14): it keeps killing both until the child is reaped, then
+/// bound: it keeps killing both until the child is reaped, then
 /// only probes the group (a kill by number after the reap could reach
 /// another group; the members were killed before it).
 fn held(mut child: tokio::process::Child, pid: u32, mut reaped: bool) -> impl FnMut() -> bool + Send + 'static {
@@ -559,7 +558,7 @@ fn held(mut child: tokio::process::Child, pid: u32, mut reaped: bool) -> impl Fn
 /// Keeps a retirement in transit (when the daemon's retirer exists: `tx`)
 /// while `gone` (which keeps killing) says
 /// that something of the child can still commit, checked every second,
-/// then sends it (CG-R14). Applications wait meanwhile ([`retiring`]): the
+/// then sends it. Applications wait meanwhile ([`retiring`]): the
 /// caller has counted it in transit. The group stays tracked as overdue
 /// until then (IMPL-12).
 fn hold_retirement(
@@ -611,7 +610,7 @@ pub async fn apply(nft: &Path, transaction: &str) -> Result<(), String> {
 /// A listing of PolyWAN's table, split for the comparisons of FR-REC-6:
 /// the structure, compared with the listing recorded after the last
 /// replacement, and the elements of the runtime sets, compared with the
-/// desired elements (design D10).
+/// desired elements.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listing {
     pub structure: Value,
@@ -843,10 +842,10 @@ pub async fn iptables_raw(
     Ok(out)
 }
 
-/// What the offload scanner reads besides the ruleset ("11b session 7"):
+/// What the offload scanner reads besides the ruleset:
 /// the named sets and verdict maps the rules reference,
 /// iptables-nft's saved tables whose `xt` options matter, iptables-legacy's
-/// tables and the loaded ebtables-legacy tables (owner O8, O9).
+/// tables and the loaded ebtables-legacy tables.
 #[derive(Clone, Debug, Default)]
 pub struct ScanSources {
     pub sets: Vec<Value>,
@@ -942,7 +941,7 @@ pub async fn generation() -> Option<u32> {
 /// are those the kernel lists for PolyWAN's namespace, so that no read
 /// loads a module; ebtables-legacy has no such list, and reading a table
 /// whose module is loaded creates it, empty, in PolyWAN's namespace when
-/// only another namespace used it (owner O8). A table that
+/// only another namespace used it. A table that
 /// `ip{,6}tables-nft-save` cannot list (an error, or a table it calls
 /// incompatible, which it reports with success) has the options of its
 /// `xt` expressions read from the kernel instead, when its rules there are
@@ -1204,7 +1203,7 @@ fn merged(mut v: Vec<(u128, u128)>) -> Vec<(u128, u128)> {
 }
 
 /// The runtime sets whose listed elements differ from the desired ones of
-/// `desired` at `now_ms` (FR-REC-6, design D10): an element not desired is
+/// `desired` at `now_ms` (FR-REC-6): an element not desired is
 /// drift (a third party opening a window included), a desired one missing
 /// too, except a window element past its deadline (FR-KS-7), which the
 /// kernel may still list or have removed.
@@ -1324,7 +1323,7 @@ mod tests {
     use super::*;
 
     /// The attribution tests share the registry of children and the count
-    /// of retirements in transit: one at a time (CG-R17).
+    /// of retirements in transit: one at a time.
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -1491,7 +1490,7 @@ mod tests {
     #[tokio::test]
     async fn a_run_ends_what_its_script_left_in_the_group() {
         // A private directory of its own, created here or the test fails:
-        // an existing one could be another account's (Codex).
+        // an existing one could be another account's.
         let dir = std::env::temp_dir().join(format!(
             "polywan-nftctl-left-{}-{}",
             std::process::id(),
@@ -1551,7 +1550,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// CG-R14: while something of a child can still commit, its retirement
+    /// While something of a child can still commit, its retirement
     /// stays in transit (no application starts); it is sent once nothing
     /// is left.
     #[test]
@@ -1602,7 +1601,7 @@ mod tests {
         assert!(!assigns(&listing, "ipv4", "lan2", 0x20000), "named only by a NAT rule");
     }
 
-    /// FR-REC-6, design D10: counters never make a listing differ; the
+    /// FR-REC-6: counters never make a listing differ; the
     /// runtime sets' elements leave the structure.
     #[test]
     fn normalisation_zeroes_counters_and_splits_runtime_elements() {

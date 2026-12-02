@@ -134,9 +134,9 @@ pub struct Window {
     pub deadline_ms: u64,
 }
 
-/// What the generator reads besides the configuration: the observed system
-/// (design D5). Package 9 fills the transports, the local networks and the
-/// bootstrap windows, 12 the names of interfaces identified by
+/// What the generator reads besides the configuration: the observed system.
+/// It carries the transports, the local networks and the
+/// bootstrap windows, the names of interfaces identified by
 /// `permanent_mac` and the portal window.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
@@ -196,7 +196,7 @@ impl Table {
 
     /// Whether `other` differs from this table at most in its runtime sets'
     /// elements (FR-FW-5): the change between them is then an elements
-    /// transaction (CG-R7). A generated record or
+    /// transaction. A generated record or
     /// evidence set has no elements (the ruleset writes them).
     pub fn same_structure(&self, other: &Table) -> bool {
         self.flowtable == other.flowtable && self.same_besides_flowtable(other)
@@ -365,7 +365,7 @@ impl Table {
     /// forward or postrouting hook names (jumps and verdict maps followed),
     /// except the window sets, whose exceptions concern router-originated
     /// traffic, and the sets the ruleset writes (FR-OFL-5's own element
-    /// changes Q5 and F13, security I2 of 11a-3a): a
+    /// changes): a
     /// change of their elements retires.
     pub fn forwarded_sets(&self) -> BTreeSet<String> {
         let mut todo: Vec<&Chain> = self
@@ -675,8 +675,8 @@ pub enum Change {
 }
 
 impl Change {
-    /// The change from `applied`, the table last applied, to `desired`
-    /// (CG-R7): the elements of the runtime sets that
+    /// The change from `applied`, the table last applied, to `desired`:
+    /// the elements of the runtime sets that
     /// differ, as their own transaction, when nothing else does; the whole
     /// table otherwise, and always for a `repair` (the table missing or
     /// altered, or its notifications lost).
@@ -780,8 +780,8 @@ pub const OFFLOAD_REMOVAL_CHAINS: [&str; 3] = ["ofl_admit", "ofl_add", "ofl_evid
 /// The transaction that removes the offload objects by their fixed names
 /// (FR-OFL-9, S11a): valid whatever the configuration
 /// and the interfaces, so that it is prepared at startup for
-/// `remove-offload` and applied at once when a retirement cannot be
-/// (security review 11a 3b1, M2). After it nothing is admitted or recorded
+/// `remove-offload` and applied at once when a retirement cannot be done.
+/// After it nothing is admitted or recorded
 /// and the flowtable is gone; the per-slot chains and the evidence sets
 /// stay, unreferenced and inert, until the next replacement. A chain it
 /// flushes is added first (`add chain` changes nothing when the chain

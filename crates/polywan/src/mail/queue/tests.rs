@@ -423,7 +423,7 @@ fn across_a_reboot_due_times_follow_the_system_clock_within_15_minutes() {
     assert_eq!(c.backlog.as_ref().unwrap().due.boot, 10_000 + 15 * MIN);
 }
 
-/// Owner's decision 36 (d): the kernel's synchronisation state is not
+/// The kernel's synchronisation state is not
 /// read; across a reboot only a clock before the build or going backwards
 /// makes a duration uncertain.
 #[test]

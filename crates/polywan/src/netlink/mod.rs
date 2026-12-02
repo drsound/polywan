@@ -311,7 +311,7 @@ pub enum Notification {
     Overrun,
     /// The count of other senders' messages of a datagram that could not
     /// be decoded (a non-strict subscription): they may be routes or rules
-    /// that the view misses (security review 11a 3b1, I1).
+    /// that the view misses.
     Undecodable(u64),
 }
 
@@ -354,7 +354,7 @@ pub struct Subscription {
     buf: Box<[u8]>,
     /// Whether a message of another sender that cannot be decoded, which
     /// may be a lost notification, ends the subscription with an error at
-    /// once (security review 11a 3b2 I4); otherwise it is
+    /// once; otherwise it is
     /// skipped.
     strict: bool,
 }
@@ -544,7 +544,7 @@ pub(crate) fn fuzz_decode(datagram: &[u8]) {
 
 /// Runs a dump on a socket of its own, read directly, handing each message
 /// to `each` as it is decoded, so that its size never costs memory beyond
-/// one datagram (security review 11a 3b2, M2); `each` returning `Break`
+/// one datagram; `each` returning `Break`
 /// ends it early (closing the socket ends the kernel's dump). Returns
 /// whether the kernel flagged the dump as interrupted. A message that
 /// cannot be decoded, or no answer for `idle`, fails the dump. With strict

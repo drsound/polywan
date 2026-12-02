@@ -351,7 +351,7 @@ pub fn blocks_of(config: &crate::config::Config) -> Vec<(Block, Identity)> {
 }
 
 /// Why a device of a declared uplink's identity conflict is left out of
-/// the kill switch's guard (FR-KS-1, the owner's choice of 2026-11-26).
+/// the kill switch's guard (FR-KS-1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unguarded {
     /// A downlink also claims it: guarding it would cut the router off
@@ -397,7 +397,7 @@ pub fn identify(
             continue;
         };
         // Only while the block has no device: never for a VLAN on an
-        // adapter that works (the owner's choice, 2026-11-05); a matched
+        // adapter that works; a matched
         // device that is a port is a [`Port`] (FR-CFG-12).
         let deviceless = !matches!(matched.get(block), Some(Match::Device(_)));
         for l in links.values() {

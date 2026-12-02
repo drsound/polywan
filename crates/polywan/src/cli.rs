@@ -742,7 +742,7 @@ pub async fn reload(socket: &Path, if_digest: Option<&str>, json: bool) -> Resul
     };
     let v = &r.value;
     // FR-CFG-8: `busy` may have been taken; the client cannot tell from
-    // the message, so the outcome is `unknown` (A2).
+    // the message, so the outcome is `unknown`.
     if r.status == StatusCode::SERVICE_UNAVAILABLE && v["error"]["code"] == "busy" {
         if json {
             print_unknown_reload();
@@ -842,7 +842,7 @@ pub async fn reset_udp_flows(socket: &Path, uplink: Option<&str>, dry_run: bool,
             n(c, "refused")
         );
     }
-    // A5: the counts so far of a reset that could not complete.
+    // The counts so far of a reset that could not complete.
     if let Some(why) = v["stopped"].as_str() {
         bail!("reset-udp-flows: stopped before it completed: {why}");
     }
@@ -1104,7 +1104,7 @@ mod tests {
     use crate::doc::Code;
     use crate::doc::testing::expect_code;
 
-    /// The follower's cursor (PK17-2, PK17-5): the last event, past events
+    /// The follower's cursor: the last event, past events
     /// left out for their size, and from scratch after a restart, also
     /// when the new run's first page is empty.
     #[test]

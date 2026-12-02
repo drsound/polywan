@@ -16,7 +16,7 @@ COLLECTOR=10.98.0.1
 # The peer side of each pair (provider A, B, C, the LAN client): moved into
 # its namespace by the fixture, never managed by the machine's own network
 # manager. The router side of each pair (…:01) is a line the machine's
-# manager configures, as its users would (D5 change).
+# manager configures, as its users would.
 PEER_MACS="bc:24:11:f8:0b:02 bc:24:11:f8:0c:02 bc:24:11:f8:0d:02 bc:24:11:f8:0e:02"
 
 # cloud-init's first boot may still be installing or upgrading packages:

@@ -737,7 +737,7 @@ mod tests {
         v6.extend_from_slice(&0u32.to_ne_bytes());
         assert_eq!(endpoint(&v6), Ok(Some("[2001:db8::1]:51820".parse().unwrap())));
         assert_eq!(endpoint(&[0; 16]), Ok(None), "AF_UNSPEC: no endpoint");
-        // Malformed, never taken for an absent endpoint (Codex NM-I3).
+        // Malformed, never taken for an absent endpoint.
         assert!(endpoint(&sockaddr4([198, 51, 100, 1], 443)[..6]).is_err(), "truncated");
         assert!(endpoint(&v6[..20]).is_err(), "truncated IPv6");
         let mut other = 99u16.to_ne_bytes().to_vec();

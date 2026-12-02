@@ -229,7 +229,7 @@ impl Machine {
     /// Readiness change (FR-HEALTH-3): losing readiness is immediate; a path
     /// that becomes ready again starts `down` and needs `rise` passed rounds.
     /// A path that stays not ready takes the current cause as its reason,
-    /// with no transition (FR-API-6, owner's decision 33).
+    /// with no transition (FR-API-6).
     pub fn set_ready(&mut self, ready: bool, reason: Reason) -> Option<Transition> {
         if ready == self.ready {
             if !ready {
@@ -316,7 +316,7 @@ mod tests {
 
     const H: Hysteresis = Hysteresis { fall: 2, rise: 3 };
 
-    /// Owner's decision 33 (FR-API-6): a path that stays not ready shows
+    /// FR-API-6: a path that stays not ready shows
     /// the current cause, with no transition; a ready path keeps the reason
     /// of its last transition.
     #[test]

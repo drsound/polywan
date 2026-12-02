@@ -12,7 +12,7 @@
 //! id" and gives no selector. When the status socket answers, each unit
 //! shows the group that has attached its control group (matched by path).
 //! Names come from directories any user can create, so every name is
-//! shown printable (C3); a name that is not UTF-8 is not an application
+//! shown printable; a name that is not UTF-8 is not an application
 //! and is left out.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -154,7 +154,7 @@ fn user_name(uid: u32) -> Option<String> {
 /// Fills each unit's group from a status document (FR-API-6's `groups`),
 /// by exact path: the tree's names are unit names (no character the status
 /// would alter), so equal paths are the same control group, unless it was
-/// made again since the status was published (C10).
+/// made again since the status was published.
 pub fn correlate(l: &mut Listing, status: &serde_json::Value) {
     let mut by_cgroup: BTreeMap<String, String> = BTreeMap::new();
     for g in status["groups"]["groups"].as_array().into_iter().flatten() {
@@ -276,7 +276,7 @@ mod tests {
         }
     }
 
-    /// D9: what the daemon's tree watches, parsed with its parser; units
+    /// What the daemon's tree watches, parsed with its parser; units
     /// elsewhere and other users' misplaced managers left out; unparsed
     /// names listed apart; groups from the status by control group.
     #[test]
@@ -348,7 +348,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// C10: a user's list beyond the walk's bound is said to be cut.
+    /// A user's list beyond the walk's bound is said to be cut.
     #[test]
     fn fr_grp_4_a_cut_list_says_so() {
         let root = std::env::temp_dir().join(format!("polywan-applications-cut-{}", std::process::id()));

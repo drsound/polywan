@@ -22,7 +22,7 @@ use super::program::{self, Error as ProgError};
 use crate::model::{FieldValue, FwMask};
 use crate::subprocess;
 
-/// The test's deadline (D6).
+/// The test's deadline.
 pub const DEADLINE: Duration = Duration::from_secs(10);
 
 /// What is missing when groups are unavailable, for the message and its
@@ -293,7 +293,7 @@ fn child_env() -> Vec<(String, String)> {
 /// Runs the child under this process's sandbox and reads its report;
 /// `program` is the generated program to verify (`None`: only whether
 /// `bpf` is allowed). Abandoned test pins, this child's included when it
-/// failed, are removed afterwards (D6).
+/// failed, are removed afterwards.
 pub async fn run(program: Option<(FwMask, FieldValue)>) -> Outcome {
     let mut args = vec!["internal".to_owned(), "group-test".to_owned()];
     match program {
@@ -402,7 +402,7 @@ mod tests {
         }
     }
 
-    /// F1: a child killed by the filter means `bpf` is refused, and groups
+    /// A child killed by the filter means `bpf` is refused, and groups
     /// unavailable; a deadline is transient.
     #[test]
     fn fr_grp_1_parent_reads_the_end() {
@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(fine.groups, Some(Groups::Available));
     }
 
-    /// F8: the missing capability is named from the effective set.
+    /// The missing capability is named from the effective set.
     #[test]
     fn fr_grp_1_capability_classification() {
         let eperm = ProgError::Syscall {

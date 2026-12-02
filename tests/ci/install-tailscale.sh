@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the Tailscale and headscale releases the namespace suite runs
-# (package 9's scenarios: tailscaled with a self-hosted control server),
+# (the overlay scenarios: tailscaled with a self-hosted control server),
 # from the projects' release files, checked against their published SHA-256,
 # into /usr/local/bin, or the directory given (a root filesystem's). x86_64
 # only: the suite's other machines provision their own.

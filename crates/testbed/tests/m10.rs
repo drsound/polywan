@@ -1,4 +1,4 @@
-//! Package 13 acceptance scenarios (SPEC.md §14.3): the watchdog's
+//! Acceptance scenarios (SPEC.md §14.3): the watchdog's
 //! heartbeat at the namespace level (AS-86's keep-alive cases), with the daemon
 //! under test (`POLYWAN_DAEMON_BIN`) in the
 //! router namespace, started directly with a recording notification socket
@@ -1054,7 +1054,7 @@ fn as85_the_shutdown_flush_fails_and_the_state_survives_a_restart() -> Result<()
     f.wait_log(&t, "email submission failed", 2, Duration::from_secs(15))
         .with_context(|| evidence(&stub, &f))?;
     // The log first: a retry counted in the calls logs its failure after
-    // this offset (Codex SF-4).
+    // this offset.
     let since = f.log().len();
     let before = stub.calls()?.len();
     let status = f.stop()?;
@@ -1063,7 +1063,7 @@ fn as85_the_shutdown_flush_fails_and_the_state_survives_a_restart() -> Result<()
     // FR-MAIL-3: a running ordinary submission finishes, then the backlog
     // is submitted once. Under load on min the stop came when the next
     // retry was due (2026-11-23): that retry ran first, then the flush's
-    // attempt. The log tells them apart (Codex SF-4): one flush attempt,
+    // attempt. The log tells them apart: one flush attempt,
     // and with two attempts the retry's failure logged before it.
     let during = &calls[before..];
     let log = f.log()[since..].to_owned();
@@ -1353,7 +1353,7 @@ fn as85_startup_outages() -> Result<()> {
 }
 
 // ---------------------------------------------------------------------
-// Hooks (package 13c: FR-HOOK-2, FR-HOOK-3).
+// Hooks (FR-HOOK-2, FR-HOOK-3).
 
 /// AS-93 (FR-HOOK-2, hook part): one recording hook for every type gets an
 /// event with an uplink and a family and no code (a path going down) and an

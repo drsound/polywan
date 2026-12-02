@@ -741,7 +741,7 @@ impl Polywan {
     /// then two-phase offload changes of 1 to 2 s per nft transaction: AS-67
     /// and AS-88 at dbcd8e1), and the CLI answered `busy` with the request
     /// taken, as FR-API allows. That answer is followed to the reload's own
-    /// outcome (Codex QG-1, QG-2): among the events after a cursor taken
+    /// outcome: among the events after a cursor taken
     /// before the call, read on the control socket (a reload can remove the
     /// status socket, AS-51), the `config_reloaded` whose `new` is the
     /// digest of the file written, `applied` within [`RELOAD_APPLIED`] of
@@ -901,9 +901,9 @@ impl Polywan {
     }
 
     /// Waits for the `count`-th `config_reloaded` in the log: emitted when a
-    /// reload's application completes (FR-EV-1 as amended in package 17b),
+    /// reload's application completes (FR-EV-1),
     /// a pass and its nftables and offload changes after the commit, which
-    /// under the gate's load on min took over 5 s (package 17's gate). On a
+    /// under the gate's load on min took over 5 s (the gate). On a
     /// timeout, the reloads' log lines since the start (commit, rejection,
     /// applications), so that a slow application tells itself apart from
     /// a missing event.

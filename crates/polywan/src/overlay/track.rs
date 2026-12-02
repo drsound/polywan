@@ -123,7 +123,7 @@ struct Tunnel {
     read_at: Option<(Instant, SystemTime)>,
     up: bool,
     /// A WireGuard tunnel, whose traffic the reads show (Tailscale's state
-    /// is tailscaled's to report, package 9c).
+    /// is tailscaled's to report).
     wireguard: bool,
 }
 
@@ -340,7 +340,7 @@ impl Tracker {
     }
 
     /// A notification concerns the WireGuard overlay on `interface`: a
-    /// read is owed (D5).
+    /// read is owed.
     #[cfg(test)]
     pub fn touched(&mut self, interface: &str) {
         let r = self.reads.entry(interface.to_owned()).or_default();
@@ -407,7 +407,7 @@ impl Tracker {
     }
 
     /// A route notification: the WireGuard overlays whose link it goes
-    /// through, or whose derived table it is in, are read again (D5).
+    /// through, or whose derived table it is in, are read again.
     pub fn touch_route(&mut self, r: &ObservedRoute) {
         if self.current.is_empty() {
             return;
@@ -493,9 +493,9 @@ impl Tracker {
     /// The bootstrap windows of `interfaces` are to be decided by a read
     /// of their peers asked for from now on: a window became possible (the
     /// kill switch or `bootstrap_dns` turned on), whose trigger the peers
-    /// read before must not consume (FR-KS-10, Codex NM-I11). Meanwhile
+    /// read before must not consume (FR-KS-10). Meanwhile
     /// [`Tracker::peers`] answers nothing for them; the wait for an endpoint
-    /// keeps what was read (NM-I17). WireGuard devices only (NM-I18).
+    /// keeps what was read. WireGuard devices only.
     pub fn read_peers_again(&mut self, interfaces: &[String]) {
         for i in interfaces {
             if !self
@@ -546,7 +546,7 @@ impl Tracker {
                 self.devices
                     .insert(interface.to_owned(), (ifindex, Device::Read(d.header)));
                 // A read in flight when a window became possible decides
-                // nothing for the window; the owed read does (NM-I11).
+                // nothing for the window; the owed read does.
                 match self.refresh.get(interface) {
                     Some(Some(seq)) if *seq == job.seq => {
                         self.refresh.insert(interface.to_owned(), None);
@@ -1015,8 +1015,7 @@ impl Tracker {
     /// endpoint is due: a deadline of the State's loop only, which
     /// dispatches the reads (a read that changes something asks for a pass
     /// itself), so that a long wait reads once a second without a pass
-    /// every second (Fable NM-F7). One already due wakes the loop shortly
-    /// (Codex NM-I22).
+    /// every second. One already due wakes the loop shortly.
     pub fn next_read(&self) -> Option<Instant> {
         let now = Instant::now();
         self.reads
@@ -1031,8 +1030,7 @@ impl Tracker {
     /// When a read's retry or poll (a tunnel's, an open window's), a
     /// refusal's grace, a not-connecting observation or a wait's report is
     /// due: deadlines of a pass. The wait's report stays due until a pass
-    /// has evaluated it (the State drops deadlines before its last pass,
-    /// Codex NM-I21).
+    /// has evaluated it (the State drops deadlines before its last pass).
     pub fn next_wake(&self) -> Option<Instant> {
         let reads = self
             .reads
@@ -1057,7 +1055,7 @@ impl Tracker {
             .filter_map(|t| t.failing_since().map(|s| s + NOT_CONNECTING))
             .filter(|at| *at > Instant::now());
         // Only reports not published yet: a published one's past deadline
-        // would hide another's (Codex NM-I24).
+        // would hide another's.
         let endpoints = self
             .endpoint_since
             .iter()

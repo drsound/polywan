@@ -1,4 +1,4 @@
-//! Package 14 acceptance scenarios (SPEC.md §14.3): group programs on
+//! Acceptance scenarios (SPEC.md §14.3): group programs on
 //! control groups of real system units (AS-88's namespace cases), with the
 //! daemon under test (`POLYWAN_DAEMON_BIN`) in the router namespace and
 //! groups selected by `unit`: transient services (`sleep infinity`,
@@ -1771,7 +1771,7 @@ fn as89_the_generator_writes_the_handshakes() -> Result<()> {
     Ok(())
 }
 
-// AS-90's namespace cases (package 15): the launcher and `attach NAME
+// AS-90's namespace cases: the launcher and `attach NAME
 // --pid`, with real scopes of the host's managers. A root launcher asks the
 // system manager over the system bus; a user's launcher needs the user's
 // message bus, which server installs lack (they show the remedy) and
@@ -2336,7 +2336,7 @@ fn as90_a_users_launch_over_its_message_bus() -> Result<()> {
     Ok(())
 }
 
-// AS-91's namespace cases (package 16, first part): the applications of
+// AS-91's namespace cases: the applications of
 // the test user's manager, the tree PolyWAN watches, and the following of
 // moved scopes. The user's units are started through its manager's private
 // socket (`systemd-run --user`), which needs no user bus; a user's launch
@@ -2344,9 +2344,9 @@ fn as90_a_users_launch_over_its_message_bus() -> Result<()> {
 // the test VMs, Ubuntu 26.04 has one out of the box; Debian 13 (cur) has
 // one only because `dbus-user-session` was installed there on purpose (a
 // substitute: Debian server installs lack it, as on Debian 12, min), so
-// that following also runs on a Debian. The status's findings for
-// following and watch limits come with package 16b: these cases read the
-// attachments and the daemon's log.
+// that following also runs on a Debian. These cases read the attachments
+// and the daemon's log; the status's findings for following and watch
+// limits are expected by other tests.
 
 /// A local policy sending the `application` group `id` through `uplink`.
 fn app_policy(name: &str, id: &str, uplink: &str) -> String {
@@ -2528,7 +2528,7 @@ fn as91_applications_are_attached_by_their_id() -> Result<()> {
                 .is_some_and(|a| a.iter().any(|u| u["cgroup"] == unparsed.as_str())),
         "{l}"
     );
-    // The manager restarted (N5).
+    // The manager restarted.
     drop((s1, s2, s3, s4));
     testbed::netns::host("systemctl", ["restart", &format!("user@{uid}.service")])?;
     f.wait_status(
@@ -2621,7 +2621,7 @@ fn as91_an_overflow_is_recovered_by_a_walk() -> Result<()> {
     Ok(())
 }
 
-/// AS-91 (package review, Codex's view 10, security H1): a manager's watch
+/// AS-91: a manager's watch
 /// quota (64) exceeded by slices made in `app.slice` is shown as
 /// `scope_watch_limit`, and an application started in a slice that is not
 /// watched is found by the walk every 30 s; a slice nested deeper than
@@ -3104,7 +3104,7 @@ const UNMATCHED_WITHIN: Duration = Duration::from_secs(10);
 /// wrapper that exits before its child moves, and a scope no launch
 /// explains, not followed and reported as unmatched in the status; a
 /// scope started after the report window, while a launch scope lives,
-/// not reported (owner's decision 46).
+/// not reported.
 #[test]
 #[ignore = "needs root and systemd: run with tests/vm/run-suite.sh"]
 fn as91_moved_scopes_are_followed() -> Result<()> {
@@ -3178,8 +3178,8 @@ fn as91_moved_scopes_are_followed() -> Result<()> {
     };
     wait_attached(&t, f, key, &launch_scope)?;
     // From the restart on, unmatched scopes are reported within 10 s of a
-    // launch instead of a minute (owner's decision 46; following's unit
-    // tests cover the minute).
+    // launch instead of a minute (following's unit tests cover the
+    // minute).
     f.set_env(
         "POLYWAN_TEST_UNMATCHED_WITHIN_MS",
         &UNMATCHED_WITHIN.as_millis().to_string(),
@@ -3243,7 +3243,7 @@ fn as91_moved_scopes_are_followed() -> Result<()> {
     );
     // Past the window, with the descendant's launch scope alive (a
     // launched browser left open): a scope of the user's own is not
-    // reported (owner's decision 46).
+    // reported.
     std::thread::sleep(
         (last_launch + UNMATCHED_WITHIN + Duration::from_secs(1)).saturating_duration_since(std::time::Instant::now()),
     );

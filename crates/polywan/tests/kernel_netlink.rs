@@ -607,7 +607,7 @@ async fn offload_eligibility_reads_the_kernels_links() {
     assert_eq!(
         inputs.eligibility("ofvf", true, None),
         Eligibility::Eligible(set(&["ofvf", "ofp0", "ofr0"])),
-        "a VLAN-filtering bridge too (11c)"
+        "a VLAN-filtering bridge too"
     );
     // The port that sends its own VLAN tagged holds it back before 6.19,
     // not from 6.19; a trunk port does not (PLAT-6).

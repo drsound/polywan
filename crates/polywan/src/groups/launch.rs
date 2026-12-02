@@ -103,7 +103,7 @@ fn no_manager(uid: u32, user_manager_exists: &dyn Fn(u32) -> bool) -> Refusal {
 }
 
 /// PolyWAN's own control group is never attached, nor one around it; when
-/// it cannot be read nothing is (Codex d2: never fail open).
+/// it cannot be read nothing is (never fail open).
 fn outside_own(path: &str, own: Option<&str>) -> Result<(), Refusal> {
     match own.filter(|o| cgroup::components(o).is_some()) {
         // FR-GRP-1: answered `attachment_failed`, like a handshake.
@@ -119,7 +119,7 @@ fn outside_own(path: &str, own: Option<&str>) -> Result<(), Refusal> {
     }
 }
 
-/// `POST /v1/launch` (D3): the caller's own control group `path` may be
+/// `POST /v1/launch`: the caller's own control group `path` may be
 /// attached for its launch. `own` is PolyWAN's control group.
 pub fn launch_scope(
     caller: Caller,
@@ -157,7 +157,7 @@ pub fn launch_scope(
     }
 }
 
-/// `attach NAME --pid PID` (D4): the control group `path` of a process of
+/// `attach NAME --pid PID`: the control group `path` of a process of
 /// `target_uid` may be attached at `caller`'s request.
 pub fn pid_target(
     caller: Caller,
@@ -223,7 +223,7 @@ pub fn user_manager_exists(uid: u32) -> bool {
 
 // The launcher's side (D1, D2).
 
-/// The user's message bus (D1): `$XDG_RUNTIME_DIR/bus` when that directory
+/// The user's message bus: `$XDG_RUNTIME_DIR/bus` when that directory
 /// is the caller's own (`owner` its owner's uid), otherwise the runtime
 /// directory systemd-logind gives the user, `/run/user/UID` (`sudo -u` and
 /// `runuser` keep the invoking user's variable).
@@ -249,7 +249,7 @@ fn address_value(path: &Path) -> String {
     out
 }
 
-/// The transient scope's unit name for a launch into `group` (D2).
+/// The transient scope's unit name for a launch into `group`.
 pub fn scope_name(group: &str, random: u32) -> String {
     format!("polywan-{group}-{random:08x}.scope")
 }
@@ -453,7 +453,7 @@ async fn start_scope(group: &str) -> Result<String, String> {
             }
         })?;
     // The control group is the criterion; the job's end wakes the
-    // launcher, and a poll beside it covers a lost signal (F9).
+    // launcher, and a poll beside it covers a lost signal.
     let in_scope = || {
         let here = cgroup::Process::current().and_then(|p| p.cgroup()).unwrap_or_default();
         (here.rsplit('/').next() == Some(name.as_str()), here)

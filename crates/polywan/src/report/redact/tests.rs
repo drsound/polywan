@@ -467,7 +467,7 @@ fn non_ascii_text_keeps_its_characters() {
     );
 }
 
-/// A control character written out in a finding's summary (PK17-3/4)
+/// A control character written out in a finding's summary
 /// leaves what follows it to the address rule: `\u{a}` ends with a
 /// character that is not a word character.
 #[test]

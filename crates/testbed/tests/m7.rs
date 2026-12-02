@@ -1,4 +1,4 @@
-//! Flow offload (package 11, SPEC.md §4.8.1), with the daemon under test
+//! Flow offload (SPEC.md §4.8.1), with the daemon under test
 //! (`POLYWAN_DAEMON_BIN`) in the router namespace.
 
 mod common;
@@ -326,9 +326,9 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
 /// AS-73 (part): a neighbour's new link-layer address on a listed device
 /// retires (`neighbour`), and so does its return; a state change with the
 /// same address does not (FR-OFL-5); a neighbour the
-/// cache does not know retires (O2). A VXLAN device's forwarding entries,
+/// cache does not know retires. A VXLAN device's forwarding entries,
 /// which carry a remote address, a port and a VNI, are decoded: the strict
-/// subscription goes on (security review 11a 3b2, I-b).
+/// subscription goes on.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as73_a_neighbours_new_address_retires() -> Result<()> {
@@ -632,8 +632,7 @@ fn as73_retirements_wait_for_an_application_in_flight() -> Result<()> {
 /// AS-74 (part, FR-OFL-9): a failed retirement is retried once at once;
 /// when the retry fails too, offload is suspended with
 /// `offload_retirement_failed` and its objects are removed by name at once,
-/// while the table's replacement waits for its backoff (security review
-/// 11a 3b1, M2); it resumes at the next full reconciliation that finds the
+/// while the table's replacement waits for its backoff; it resumes at the next full reconciliation that finds the
 /// table consistent.
 #[test]
 #[ignore = "needs root and network namespaces"]
@@ -1286,7 +1285,7 @@ fn kernel_vlan_filtering_bridge(shape: Shape, protocol: &str) -> Result<()> {
         let listed = r.sh("nft list table inet m7kb")?;
         Ok(counters(&listed))
     };
-    // The frame on the wire (Fable's lesson of 11c: delivery is no proof,
+    // The frame on the wire (delivery is no proof,
     // a Linux host takes an untagged frame on the VLAN's lower device):
     // IPv4 from the container's servers arriving untagged at its eth0 (nft
     // reads a stripped tag back into the link-layer header).
@@ -1859,7 +1858,7 @@ fn as74_a_failing_removal_for_a_suspension_waits_for_its_backoff() -> Result<()>
 /// whole table, counted as the retirement's retry, so that offload is never
 /// suspended although the injection stays armed for every change of the
 /// objects alone; with it disarmed, the next suspension and resumption
-/// work from what that replacement installed. Then (T92) a resumption's
+/// work from what that replacement installed. Then a resumption's
 /// change held before it runs, offload suspended meanwhile by a traffic-
 /// control filter (read apart from nftables, so even while the change is
 /// in flight), the change committing and failing: the table is repaired
@@ -1934,7 +1933,7 @@ fn as74_a_change_of_the_objects_that_commits_and_fails_is_retried_by_a_replaceme
         log_tail(&f)
     );
     assert_eq!(f.status()?["offload"]["state"], "active");
-    // T92: the resumption's change held, offload suspended meanwhile.
+    // The resumption's change held, offload suspended meanwhile.
     suspend("held")?;
     std::fs::write(&hold, change)?;
     faults.arm_matching_after(change)?;
@@ -2890,7 +2889,7 @@ fn leak_context(
     out
 }
 
-/// The kill switch's question (owner, 11b): connections accelerated while
+/// The kill switch's question: connections accelerated while
 /// their entries lack the OFFLOAD flag are caught by the kill switch's
 /// enablement like the others. Flows run direct (the overlay absent, the
 /// kill switch off) and are accelerated; retirements under load leave some
@@ -3128,7 +3127,7 @@ fn as72_a_path_withdrawal_catches_connections_accelerated_without_their_flag() -
     Ok(())
 }
 
-/// AS-72 (part, ns; FR-OFL-3, owner O6): PPP devices identified by their
+/// AS-72 (part, ns; FR-OFL-3): PPP devices identified by their
 /// pppd. Provider C's PPPoE line, started with `call` and a peers file, is
 /// eligible with its Ethernet device listed; a PPP link over a
 /// pseudo-terminal (the kind of a serial line) is not PPPoE, and a PPP
@@ -3850,7 +3849,7 @@ fn as72_eligible_devices_are_accelerated() -> Result<()> {
 /// accelerated in each family and both directions: towards the server
 /// counted at the LAN, the replies at the device under `wanb`. Frames on
 /// the wire, counted where provider B receives them, carry the line's
-/// framing (Fable's lesson of 11c: delivery is no proof, since provider B
+/// framing (delivery is no proof, since provider B
 /// forwards a frame that arrives untagged on its VLAN's lower device):
 /// tagged with the line's VLAN over the VLAN, untagged over the bridges,
 /// the counter of the expected framing growing.
@@ -5030,7 +5029,7 @@ fn as74_a_retirement_storm_suspends_until_a_quiet_minute() -> Result<()> {
     Ok(())
 }
 
-/// FR-CFG-8 and FR-OFL-8 (owner): online `check-config`
+/// FR-CFG-8 and FR-OFL-8: online `check-config`
 /// whose `nft list ruleset` fails while the other listings work says that
 /// it cannot tell whether the ruleset suits offload, and still accepts.
 #[test]

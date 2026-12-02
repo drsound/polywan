@@ -858,10 +858,7 @@ mod tests {
         assert_eq!(by("ens1").address_note, Some("differs_from_permanent"));
         let vlan = l.iter().find(|i| i.kind == "vlan").unwrap();
         assert_eq!(vlan.name, "eth x", "printable");
-        assert_eq!(
-            vlan.line, None,
-            "a name the configuration does not accept has no line (C11)"
-        );
+        assert_eq!(vlan.line, None, "a name the configuration does not accept has no line");
         let t = text(&Listing {
             interfaces: l.clone(),
             config: ConfigRead::Read,

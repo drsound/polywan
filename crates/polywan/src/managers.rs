@@ -1,5 +1,4 @@
-//! The managers' reader (design note `core-gate-nm-reader.md`, settled at
-//! the core gate): a read-only connection to the system message bus, when
+//! The managers' reader (settled at the core gate): a read-only connection to the system message bus, when
 //! one exists, reads NetworkManager's connectivity check
 //! settings (FR-KS-13). It runs in its own task on the I/O runtime and
 //! feeds the State's inbox; it never delays readiness or a pass.
@@ -10,7 +9,7 @@
 //! NetworkManager, a failed call or an expired deadline make the view
 //! unknown, which raises nothing.
 //!
-//! Package 12 adds each
+//! It also reads each
 //! NetworkManager device's connectivity (FR-PORTAL-3, FR-PROBE-6) and DNS
 //! servers, systemd-resolved's per-link servers (`DNSEx`, `DNS` before
 //! v247), and the per-interface records of the file sources: Debian's
@@ -21,8 +20,8 @@
 //! own: one unreadable leaves the others. The State attributes what is read
 //! to uplinks ([`attribute`]); the reader knows no configuration.
 //!
-//! The active connections give FR-OFL-3's identification of PPP devices
-//! (owner O6): each activated connection's current IP interface, PPPoE
+//! The active connections give FR-OFL-3's identification of PPP devices:
+//! each activated connection's current IP interface, PPPoE
 //! with its parent device as applied (not the saved profile), any other
 //! type not PPPoE. The State asks for a read at each link or address
 //! change of a PPP device, so that a line coming up is identified.
@@ -145,7 +144,7 @@ pub struct Device {
 
 impl Device {
     /// FR-PORTAL-3: the device is behind a captive portal (`portal`, never
-    /// `limited`, which the kill switch causes, CG-R11).
+    /// `limited`, which the kill switch causes).
     pub fn portal(&self) -> bool {
         self.ip4 == Connectivity::Portal || self.ip6 == Connectivity::Portal
     }
@@ -161,7 +160,7 @@ pub struct Files {
 
 impl NetworkManager {
     /// FR-KS-13: its connectivity check runs (a URI configured and the
-    /// check enabled, CG-R11).
+    /// check enabled).
     pub fn checks_connectivity(&self) -> bool {
         self.check_available && self.check_enabled
     }
@@ -328,7 +327,7 @@ fn ip4_nameservers(raw: &[u32]) -> Vec<IpAddr> {
         .collect()
 }
 
-/// systemd-resolved's per-link servers by interface index (CG-R11):
+/// systemd-resolved's per-link servers by interface index:
 /// `DNSEx` (v247 and later), else `DNS`; the global ones (index 0) left
 /// out.
 async fn resolved(c: &zbus::Connection) -> zbus::Result<BTreeMap<u32, Vec<IpAddr>>> {
@@ -597,7 +596,7 @@ async fn read_all(c: &zbus::Connection, generation: u64) -> View {
 }
 
 /// The files alone: no bus, or its connection lost (the managers'
-/// evidence ends with it, CG-R11).
+/// evidence ends with it).
 async fn files_only(generation: u64) -> View {
     View {
         files: files().await,
@@ -610,7 +609,7 @@ type Streams = futures_util::stream::SelectAll<zbus::MessageStream>;
 
 /// The streams that call for a new read: the properties of NetworkManager's
 /// main interface, its devices and their IP configurations, and
-/// systemd-resolved's manager (CG-R11); the owners of both names.
+/// systemd-resolved's manager; the owners of both names.
 async fn streams(c: &zbus::Connection) -> zbus::Result<(Streams, Streams)> {
     let mut changed = Vec::new();
     for (sender, interface) in [
@@ -1022,7 +1021,7 @@ mod tests {
             ppp: None,
             devices: None,
         };
-        assert!(!nm.checks_connectivity(), "enabled without a URI (CG-R11)");
+        assert!(!nm.checks_connectivity(), "enabled without a URI");
         nm.check_available = true;
         assert!(nm.checks_connectivity());
     }
@@ -1137,10 +1136,7 @@ mod tests {
         let falls = pinned.replace("fallback = \"block\"\n", "");
         assert!(run(&falls).contains_key("fiber"), "a falling-through policy does not");
         let icmp = pinned.replace("destination = ", "protocol = \"icmp\"\ndestination = ");
-        assert!(
-            run(&icmp).contains_key("fiber"),
-            "a policy no DNS query matches (Codex PK12C-C4)"
-        );
+        assert!(run(&icmp).contains_key("fiber"), "a policy no DNS query matches");
         let other = pinned.replace("uplink = \"fiber\"", "uplink = \"lte\"");
         assert!(run(&other).contains_key("fiber"), "a policy keeping it on another line");
         let host = base

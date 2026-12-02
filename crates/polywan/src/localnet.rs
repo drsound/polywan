@@ -4,7 +4,7 @@
 //! directed broadcasts, less every prefix a declared overlay's tables
 //! route; with the on-link prefixes left out and why, for the status and
 //! for the classification of the kill switch's rejections. Pure: the table
-//! builder calls it synchronously before every table build (CG-F2).
+//! builder calls it synchronously before every table build.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -157,7 +157,7 @@ fn less(nets: Vec<IpNet>, cuts: &[IpNet]) -> Vec<IpNet> {
     for n in nets {
         let (first, last) = span(&n);
         // The merged cuts are disjoint and sorted: those overlapping `n`
-        // are found by a search (Codex: no scan of every cut per net).
+        // are found by a search (no scan of every cut per net).
         let mut inside: Vec<(u128, u128)> = Vec::new();
         let mut covered = false;
         for (a, b, _) in overlapping(&by_family[usize::from(!v4(&n))], first, last) {

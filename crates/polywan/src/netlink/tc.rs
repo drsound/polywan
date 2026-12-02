@@ -174,7 +174,7 @@ pub struct Classifier {
     pub verdict: Verdict,
 }
 
-/// A qdisc's verdicts: CAKE with a non-zero `fwmark` mask (owner O7; a
+/// A qdisc's verdicts: CAKE with a non-zero `fwmark` mask (a
 /// qdisc added again without the option shows `fwmark 0`), and CAKE with
 /// `nat` and a per-host isolation (measured on 7.1 and
 /// 6.1, per-host fairness behind masquerade went from 50/50 to 80/20 with
@@ -372,7 +372,7 @@ fn egress_parents(qdiscs: &[TcRaw], classes: &[TcRaw]) -> Result<Vec<u32>, Strin
 /// and classes, then the filters of every egress parent, those of a
 /// shared block included (they come with the block's index instead of the
 /// device's); at most [`OBJECTS_MAX`] objects, counted as
-/// they arrive (T62); and its TCX egress programs, which are no
+/// they arrive; and its TCX egress programs, which are no
 /// traffic-control objects, under `tcx` (limit FW11).
 pub async fn read(ifindex: u32, until: Instant, tcx: Tcx) -> Result<Vec<Classifier>, String> {
     let mut count = 0usize;
@@ -526,7 +526,7 @@ where
                     // reading, within one budget and up to
                     // REREADS times; those still changing are published as
                     // unread, so that their known causes stay, and read
-                    // again next (T63).
+                    // again next.
                     let until = Instant::now() + READ_BUDGET;
                     let mut reading = read_all(&devices, until, tcx).await;
                     let mut lost = false;

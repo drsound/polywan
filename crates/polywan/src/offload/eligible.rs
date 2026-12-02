@@ -1,8 +1,7 @@
 //! FR-OFL-3's eligibility of a configured interface,
 //! pure over the observed links and the PPP devices' identification: plain
 //! Ethernet devices (veth and Wi-Fi included), bridges whose ports are
-//! plain Ethernet or TAP devices (owner O1; VLAN-filtering ones too, measured
-//! in 11c; before 6.19 only while no port sends the
+//! plain Ethernet or TAP devices (VLAN-filtering ones too; before 6.19 only while no port sends the
 //! bridge's own VLAN tagged), VLANs (802.1Q) over plain Ethernet, and identified PPPoE devices whose
 //! sessions' devices are plain Ethernet or VLANs over plain Ethernet. Each
 //! eligible interface comes with its whole stack, which the flowtable lists
@@ -27,8 +26,7 @@ pub enum Eligibility {
 }
 
 /// Why a configured interface is not eligible (FR-OFL-3: the status shows
-/// it per interface), in the words and texts the owner approved (night
-/// decisions 18 and 23).
+/// it per interface), in its own words and texts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
     /// `offload = false` on its `[[uplink]]` or `[[downlink]]`.
@@ -258,7 +256,7 @@ impl Inputs<'_> {
 
     /// Plain Ethernet (FR-OFL-3): link type Ethernet, without a link kind
     /// (Ethernet cards, Wi-Fi) or a veth; with `tap`, a TAP device too (a
-    /// bridge's port, owner O1). A device without a kind that names another
+    /// bridge's port). A device without a kind that names another
     /// as its link is a DSA port (`IFLA_LINK` is its conduit): Linux before
     /// 6.2 gives DSA ports no kind.
     fn plain(&self, l: &ObservedLink, tap: bool) -> Result<(), Unsupported> {
@@ -325,7 +323,7 @@ impl Inputs<'_> {
     /// Ethernet (with its lower device). The line's own session must be
     /// listed; another session on a device offload cannot list is left out
     /// rather than refusing the line: any local user can open a session on
-    /// any device (security review 11a 3a, L1).
+    /// any device.
     fn pppoe(&self, l: &ObservedLink) -> Result<BTreeSet<String>, Reason> {
         let parent = match self.ppp.get(&l.name) {
             Some(PppIdentity::Pppoe { parent, .. }) => parent,

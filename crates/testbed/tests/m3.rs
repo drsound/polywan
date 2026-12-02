@@ -826,7 +826,7 @@ fn api_status_and_events_through_the_sockets() -> Result<()> {
         "{s}"
     );
     // FR-EV-1: `daemon_started` comes with readiness, after the events of
-    // the initial reconciliation (package 13), and once.
+    // the initial reconciliation, and once.
     let events = f.events()?;
     assert_eq!(
         events.iter().filter(|e| e.1 == "daemon_started").count(),
@@ -978,7 +978,7 @@ fn api_socket_lifecycle() -> Result<()> {
     ::polywan::doc::testing::expect_code_in_log(&f.log(), ::polywan::doc::Code::ListenerFailed);
     assert!(!closed.join("status.sock").exists());
     // Two replacements, the second failing: the first goes back, its old
-    // access kept, and its listener still serves (A4).
+    // access kept, and its listener still serves.
     let before = std::fs::metadata(&control)?;
     std::fs::write(&faults, format!("match:api: publish {}", status.display()))?;
     let mut both = polywan::ipv4(&ab());
@@ -1552,7 +1552,7 @@ fn testbed_reload_with_follows_a_busy_answer() -> Result<()> {
         took >= Duration::from_secs(9),
         "returned after {took:?}, before the application"
     );
-    // Another generation may follow C's addition (Codex QG-7): the reload's
+    // Another generation may follow C's addition: the reload's
     // own application advanced the applied one, and C is configured.
     let s = f.status()?;
     assert!(applied(&s) > before, "{s}");
@@ -2067,9 +2067,8 @@ fn as25_notification_tests() -> Result<()> {
 /// AS-07 (FR-HEALTH-2, FR-HEALTH-3, FR-MAIL-2), with the hour of the rate
 /// limit shortened to 12 s: while B's carrier flaps every 2 s for 60 s, B's
 /// first loss returns through the roaming hold, the next one, with B `up`
-/// less than a minute since that return, takes it down (owner's decision
-/// 30), and with `rise = 5` 2 s of carrier never bring it back: up once
-/// after the flapping; the emails carry these events within the coalescing
+/// less than a minute since that return, takes it down, and with `rise = 5` 2 s of carrier never
+/// bring it back: up once after the flapping; the emails carry these events within the coalescing
 /// window, with their headers. Then, with `max_per_hour = 3`
 /// and events every second, every 12 s window holds at most three
 /// notifications and one suppression notice, and a notification after the
@@ -3616,7 +3615,7 @@ fn all_blocked(r: &[testbed::traffic::ConnResult]) -> bool {
 /// on an authorised flow stays effective, an untracked datagram of an
 /// authorised flow is dropped, a foreign label bit beside PolyWAN's is
 /// preserved and the flow still authorised. The other cases (overlay
-/// states, transports, windows, derived local networks) are package 9's.
+/// states, transports, windows, derived local networks) are in m5.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn ks_core_withdrawn_state_passes_only_the_exceptions() -> Result<()> {
@@ -3872,7 +3871,7 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
     // deletion is repaired.
     // An own nft transaction (not a read) failing on the missing table:
     // the offload installation's or an application's failure line, with
-    // the missing object (Codex SF-5).
+    // the missing object.
     let own_failed = |log: &str| {
         log.lines().any(|l| {
             l.contains("nft failed")
@@ -3926,7 +3925,7 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
 /// is blocked on them in both directions: forwarded and router flows are
 /// rejected and never reach a provider, a new inbound connection to the
 /// router never completes; IPv4 is unaffected. The status and
-/// `check-config` messages are package 9's.
+/// `check-config` messages are in m5.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn ks_core_unmanaged_family_is_blocked() -> Result<()> {
@@ -4889,7 +4888,7 @@ fn as100_an_overlay_with_an_ipv6_endpoint_connects_through_an_uplink() -> Result
 /// the final guard, the table) are repaired within 1 s with
 /// `kill_switch_compromised`, while a local policy's rule stays held until
 /// the trial; the held local policy rule installs no transition guard. The
-/// final guard is among the kill switch's artifacts since the Mythos triage
+/// final guard is among the kill switch's artifacts
 /// (FR-KS-8): its removals still start the conflict.
 #[test]
 #[ignore = "needs root and network namespaces"]

@@ -1162,7 +1162,7 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
         "route repaired after {:?}",
         start.elapsed()
     );
-    // FR-EV-1 (package 17's E7): one `artifact_repaired` per artifact,
+    // FR-EV-1 : one `artifact_repaired` per artifact,
     // naming it.
     let word = match fam {
         Family::V4 => "ipv4",
@@ -1643,7 +1643,7 @@ per_family!(as19_reload_adds_removes_reorders_and_protects_ids);
 /// uses it (watched while the persistence lane is held); `status` shows
 /// every binding; `forget uplink` records
 /// its label clear and stays `incomplete`, the id reserved, until the
-/// clear exists (implementation package 10); a fresh state directory
+/// clear exists; a fresh state directory
 /// started twice with the same file gives the same ids. Overlays among
 /// the blocks reordered: m5 `as19_reordered_overlays_keep_their_ids`.
 fn as19_reload_adds_removes_reorders_and_protects_ids(fam: Family) -> Result<()> {

@@ -912,7 +912,7 @@ async fn readiness_barrier_reads_the_generated_assignments() {
     }
 }
 
-/// External firewall mode (FR-FW-2, FR-KS-8, design D11): every golden
+/// External firewall mode (FR-FW-2, FR-KS-8): every golden
 /// table, loaded and listed by this nftables, compares equal to its
 /// derivation, an administrator's additions included; a table exported
 /// before the ids, the lines, the policies or the kill switch changed does
@@ -1464,7 +1464,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Owner (2026-11-03): the options of iptables-nft's `xt` expressions read
+/// The options of iptables-nft's `xt` expressions read
 /// from the kernel mean what `iptables-nft-save`'s lines say, rule by rule,
 /// on this machine's kernel and architecture; with a native rule that
 /// `iptables-nft-save` cannot list in the same table (as Tailscale writes

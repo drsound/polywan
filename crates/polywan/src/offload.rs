@@ -32,7 +32,7 @@ use ppp::PppIdentity;
 
 use crate::netlink::msg::ObservedLink;
 
-/// Why offload is inactive (FR-API-6's reasons; owner O4 for `kernel`).
+/// Why offload is inactive (FR-API-6's reasons).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Inactive {
     /// `routing.flow_offload = "off"`.
@@ -81,7 +81,7 @@ pub struct Plan {
 
 /// The inactive reason that applies, the first in the order `off`,
 /// `external_mode`, `host_mode`, `kernel`: the configuration's choices
-/// first, which the user can change at once (the owner's choice).
+/// first, which the user can change at once.
 pub(crate) fn inactive(cfg: &Resolved, kernel: Option<&Release>) -> Option<Inactive> {
     if cfg.routing.flow_offload == FlowOffload::Off {
         Some(Inactive::Off)
@@ -101,7 +101,7 @@ pub(crate) fn inactive(cfg: &Resolved, kernel: Option<&Release>) -> Option<Inact
 /// active, the flowtable's devices (every eligible stack) and the eligible
 /// interfaces as the ends the admission pairs. The interfaces are named as
 /// in `names`, the generator's snapshot, so that the plan and the rest of
-/// the table always agree (package 12's `permanent_mac` names interfaces
+/// the table always agree (`permanent_mac` names interfaces
 /// by what the system shows); an interface the snapshot
 /// does not name is absent. `suspended` are the interfaces whose stacks
 /// leave the objects (FR-OFL-7's bridge filter), still eligible.
@@ -161,7 +161,7 @@ pub fn plan(
             }
             if collisions.contains(i.name.as_str()) || suspended.contains(&i.name) {
                 // Never an end for a name two interfaces claim (FR-CFG-12
-                // refuses it today; package 12's permanent addresses), nor
+                // refuses it today; permanent addresses), nor
                 // for a suspended bridge (FR-OFL-7).
                 continue;
             }
@@ -285,14 +285,14 @@ pub struct Runtime {
     pub kernel: Option<Release>,
     pub state: state::Offload,
     pub retire: retire::Retirements,
-    /// The retirement storm's counts (D11).
+    /// The retirement storm's counts.
     pub storm: storm::Storm,
     /// The last plan: each configured interface's eligibility (FR-OFL-3).
     pub plan: Option<Plan>,
     /// A replacement carrying the objects completed since the start: the
-    /// first one is the start's retirement (FR-OFL-5 `startup`, CG-F6).
+    /// first one is the start's retirement (FR-OFL-5 `startup`).
     pub started: bool,
-    /// The neighbour and forwarding-database cache (FR-OFL-5, owner O2),
+    /// The neighbour and forwarding-database cache (FR-OFL-5),
     /// and whether a dump of the watched devices completed since the
     /// subscription started: until then no object is installed.
     pub neigh: neigh::Cache,
@@ -304,14 +304,14 @@ pub struct Runtime {
     pub scanned: Option<scan::Scope>,
     /// The devices the subscription watches, and the subscription itself,
     /// running only while offload
-    /// can be active (security review 11a 3b2, I3), with the count of those
+    /// can be active, with the count of those
     /// started.
     pub neigh_watched: BTreeSet<u32>,
     pub neigh_task: Option<crate::netlink::neigh::Handle>,
     pub neigh_generation: u64,
     /// The device `offload_neighbour_overflow` names, while reported.
     pub neigh_overflow: Option<String>,
-    /// The traffic-control subscription (FR-OFL-7, owner O7), running with
+    /// The traffic-control subscription (FR-OFL-7), running with
     /// the neighbours' on the same devices, the count of those started,
     /// the devices it watches, and whether a reading covered them all:
     /// until then no object is installed, as for the scanner's scope.
@@ -399,7 +399,7 @@ pub struct Runtime {
     /// families.
     pub evidence_sets: evidence::SetCache,
     /// The system's inputs read off the State's thread (IMPL-4, [`read`]):
-    /// FR-OFL-3's PPP inputs (owner O6), the pppd finding of each
+    /// FR-OFL-3's PPP inputs, the pppd finding of each
     /// configured interface that is a PPP device and the devices
     /// `/proc/net/pppoe` lists, with the offsets between the wall and boot
     /// clocks the pppd reader compares with; and the UDP

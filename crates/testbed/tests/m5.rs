@@ -1,11 +1,11 @@
-//! Package 9 acceptance scenarios (SPEC.md §14.3): overlays, the VPN
+//! Acceptance scenarios (SPEC.md §14.3): overlays, the VPN
 //! default and the kill switch at run time, with the daemon under test
-//! (`POLYWAN_DAEMON_BIN`) in the router namespace. Session 9a: WireGuard
+//! (`POLYWAN_DAEMON_BIN`) in the router namespace. WireGuard
 //! overlays derived from the running system, their refusals, the overlay
-//! types at startup and reload, the kill switch's waiting states. Session
-//! 9b: the VPN default (AS-65's namespace part) and the detections of
+//! types at startup and reload, the kill switch's waiting states. The
+//! VPN default (AS-65's namespace part) and the detections of
 //! other software's rules, routes, marks and sockets (AS-66).
-//! Tailscale's own daemon runs in package 9c's scenarios; here its rule
+//! Tailscale's own daemon runs in its own scenarios; here its rule
 //! shapes are written by hand.
 //!
 //! They need root and the harness tools: `tests/vm/run-suite.sh`.
@@ -1118,7 +1118,7 @@ fn tailscale_router(
 /// stay within 5 s, from its first appearance and again after any loss
 /// (measured 55 ms once; a 17 s delay was hidden by a login slower than
 /// 20 s on min's load, since the derivation was awaited only after the
-/// login, Codex DOC3-R4). Stretches between samples taken elsewhere (a
+/// login). Stretches between samples taken elsewhere (a
 /// test's own waits) count whole, so the figure is an upper bound. One
 /// line with the times, tailscaled's state and the kill switch's
 /// rejections goes to the gate's output on every run, failures included.
@@ -5155,7 +5155,7 @@ fn as97_a_docker_like_container_on_a_host_under_the_kill_switch() -> Result<()> 
     Ok(())
 }
 
-/// FR-KS-12 with the VPN down (security review L1): wg0 carries
+/// FR-KS-12 with the VPN down: wg0 carries
 /// a private prefix; once wg0 is gone, a hostile network announcing that
 /// prefix on-link does not get it through the local-network exception, and
 /// neither after a restart while wg0 is still absent (the overlay record).
@@ -5491,7 +5491,7 @@ fn as102_a_zero_router_lifetime_moves_the_transport_at_once() -> Result<()> {
 
 /// AS-102: the same with a one-way stream from the server through the
 /// tunnel, which keeps WireGuard relearning the failed line's address as
-/// its source (why clearing that source once was not enough, package 19).
+/// its source (why clearing that source once was not enough).
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as102_the_transport_moves_under_an_inbound_stream() -> Result<()> {
@@ -5514,7 +5514,7 @@ fn as102_the_transport_moves_under_an_inbound_stream() -> Result<()> {
 /// (15 s) clears the source, then a new tuple leaves with the other line's.
 /// The server's passive keepalive, 10 s after the last data it received,
 /// still arrives on the failed line (it receives) and restarts that timer:
-/// 25.6 s measured three times (package 19).
+/// 25.6 s measured three times.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as102_a_filtering_provider_waits_for_wireguards_timer() -> Result<()> {
@@ -6144,7 +6144,7 @@ fn as64_the_next_overlay_takes_the_traffic_while_the_first_waits() -> Result<()>
     Ok(())
 }
 
-/// AS-70 (FR-KS-10, Codex NM-I11): the kill switch turned on by a reload
+/// AS-70 (FR-KS-10): the kill switch turned on by a reload
 /// while the peers read before (with the kill switch off) show an
 /// endpoint, the peer since replaced by one without, with no notification:
 /// the window's trigger waits for a fresh read and the window opens.

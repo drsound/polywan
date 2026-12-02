@@ -418,7 +418,7 @@ pub enum Done {
         seq: u64,
         result: Result<(), crate::api::PrepareError>,
     },
-    /// The API manager serves them (A10).
+    /// The API manager serves them.
     ApiCommitted {
         seq: u64,
         result: Result<(), crate::api::CommitError>,
@@ -673,7 +673,7 @@ impl Lanes {
         });
     }
 
-    /// Has the API manager serve preparation `id` (A10).
+    /// Has the API manager serve preparation `id`.
     pub fn commit_api(&self, seq: u64, api: crate::api::Api, id: u64) {
         let done = self.done.clone();
         self.handle.spawn(async move {

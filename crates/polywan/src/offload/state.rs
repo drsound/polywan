@@ -38,7 +38,7 @@ impl Reason {
 /// The incompatibilities PolyWAN can confirm (FR-OFL-1), which suspend in
 /// every mode, its own failures (FR-OFL-9), and the hold of its table's
 /// repairs during an ownership conflict (FR-COEX-4): PolyWAN cannot vouch
-/// for a table it does not repair (security review 11a 3b1, M2).
+/// for a table it does not repair.
 const CONFIRMED: [Code; 8] = [
     Code::OffloadNfqueue,
     Code::OffloadBridgeFilter,

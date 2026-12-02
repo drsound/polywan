@@ -143,8 +143,7 @@ fn eligibility_follows_the_device_kind() {
     // Plain Ethernet: a card, a veth, Wi-Fi as a bridge port.
     assert_eq!(c("eth0"), eligible(&["eth0"]));
     assert_eq!(c("veth0"), eligible(&["veth0"]), "a veth names its peer");
-    // A bridge: its ports, Ethernet, Wi-Fi and TAP; VLAN filtering or not
-    // (measured in 11c).
+    // A bridge: its ports, Ethernet, Wi-Fi and TAP; VLAN filtering or not.
     assert_eq!(c("br-lan"), eligible(&["br-lan", "eth2", "wlan0", "tap0"]));
     assert_eq!(c("br-vf"), eligible(&["br-vf"]));
     assert_eq!(
@@ -280,11 +279,10 @@ fn devices_below_a_configured_interface() {
     assert_eq!(text(Pppoe, false), "a device of the PPPoE line");
 }
 
-/// FR-OFL-3, owner O6: an identified PPPoE device lists every session's
+/// FR-OFL-3: an identified PPPoE device lists every session's
 /// device that offload can list, its own session's required; otherwise
 /// the PPP device is not eligible, with the reason. Another session on a
-/// device offload cannot list leaves the line eligible (security review
-/// 11a 3a, L1).
+/// device offload cannot list leaves the line eligible.
 #[test]
 fn pppoe_devices_list_every_session_device() {
     let over = |parent: &str| PppIdentity::Pppoe {
@@ -393,7 +391,7 @@ fn pppoe_sessions_are_read_from_the_kernel_table() {
     }
 }
 
-/// PLAT-6 (owner O4): the upstream release from its sources in order, and
+/// PLAT-6: the upstream release from its sources in order, and
 /// the floor.
 #[test]
 fn kernel_floor_reads_the_upstream_release() {
@@ -775,11 +773,11 @@ fn link_changes_that_retire() {
     assert!(!changed(&|_| {}));
 }
 
-/// Security review M2 of block 11a-3a: a device name nftables cannot list,
+/// A device name nftables cannot list,
 /// or more devices than a flowtable takes, make the interface not
 /// eligible, never the whole table fail; a bridge whose VLAN filtering the
 /// kernel does not report is eligible like any other (the setting no
-/// longer matters, 11c).
+/// longer matters).
 #[test]
 fn unlistable_stacks_are_not_eligible() {
     let mut links = links();

@@ -654,7 +654,7 @@ fn as86_the_unit_carries_the_watchdog() -> Result<()> {
     assert_eq!(unit.property("LimitCORE")?, "infinity");
     assert_eq!(unit.property("StartLimitIntervalUSec")?, "0");
     // No clock call beyond @system-service: PolyWAN does not read the
-    // clock's synchronisation state (owner's decision 36 (d)).
+    // clock's synchronisation state.
     let filter = unit.property("SystemCallFilter")?;
     for call in ["adjtimex", "clock_adjtime"] {
         assert!(

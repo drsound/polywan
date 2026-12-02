@@ -232,8 +232,7 @@ pub fn offload_ipsec_unfollowed(
     f
 }
 
-/// The offload scanner's findings (FR-OFL-7, FR-OFL-8, FR-CT-4; texts
-/// drafted in session 11b-7, awaiting the owner's approval):
+/// The offload scanner's findings (FR-OFL-7, FR-OFL-8, FR-CT-4):
 /// `conntrack_zone_unsupported` always, the offload codes only while
 /// offload could be active (`offload`).
 pub fn offload_scan(found: &[crate::offload::scan::Found], mode: FlowOffload, offload: bool) -> Findings {
@@ -333,7 +332,7 @@ pub fn offload_scan(found: &[crate::offload::scan::Found], mode: FlowOffload, of
     f
 }
 
-/// The traffic-control reading's findings (FR-OFL-7, owner O7), one per
+/// The traffic-control reading's findings (FR-OFL-7), one per
 /// code and interface: its first classifier and how many others. `rule`
 /// is the qdisc or filter (empty for a device that could not be read),
 /// `what` what it does, or why the device could not be read.
@@ -1336,7 +1335,7 @@ pub fn identification(config: &Resolved, identification: &Identification) -> Fin
     };
     // FR-KS-1: what the kill switch does with each device in a conflict,
     // as the ruleset does it; a device left unguarded makes the finding
-    // degraded (the owner's choice of 2026-11-26).
+    // degraded.
     let (guarded, unguarded) = identification.conflicted(config);
     let ks = config.routing.overlay_kill_switch;
     let guard = |names: &mut dyn Iterator<Item = &str>| -> (String, bool) {
@@ -1617,8 +1616,8 @@ pub fn ruleset(
 }
 
 /// FR-NAT-4: another table's source NAT that can give connections PolyWAN
-/// translates or routes another outcome than PolyWAN's own setting (the
-/// owner's decision after the home-lab inventory): a foreign `masquerade`
+/// translates or routes another outcome than PolyWAN's own setting (decided after the
+/// home-lab inventory): a foreign `masquerade`
 /// where PolyWAN masquerades gives the same address and is not reported,
 /// nor a foreign `snat` to the address PolyWAN's `snat` gives. One finding
 /// per chain and PolyWAN setting, naming the lines, the families when not
@@ -1828,7 +1827,7 @@ pub fn writers(ruleset: &Value, config: &Resolved) -> Findings {
     f
 }
 
-/// FR-UDP-5's `sip_helper` (text: to the owner, T1): the nftables rules
+/// FR-UDP-5's `sip_helper`: the nftables rules
 /// (`FAMILY TABLE CHAIN handle N`) and iptables-nft's (lines of
 /// `iptables-nft-save -t raw`) that may assign the kernel's SIP helper to
 /// forwarded traffic.
@@ -2057,7 +2056,7 @@ mod tests {
         }
     }
 
-    /// Package 17e: every producer of startup and `check-config` that gave
+    /// Every producer of startup and `check-config` that gave
     /// one text, with the inputs that make it report; the others are
     /// driven by their own tests, which the constructors' check covers.
     #[test]
@@ -2679,7 +2678,7 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    /// FR-NAT-4 after the home-lab inventory (owner's decision): Docker's,
+    /// FR-NAT-4 after the home-lab inventory: Docker's,
     /// libvirt's and Incus's masquerades over PolyWAN's masquerade are
     /// silent; a fixed-address SNAT, and PolyWAN's `snat` or `none`, warn,
     /// naming the chain's networks, the lines and the family.

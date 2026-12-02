@@ -1,4 +1,4 @@
-//! Detections that wait for their feature's runtime (design D13): pure
+//! Detections that wait for their feature's runtime: pure
 //! functions over the resolved configuration and the observed system,
 //! wired into startup, reload validation, the status and `check-config`.
 //! FR-POL-6's lists apply to the local policies, those of the kill switch

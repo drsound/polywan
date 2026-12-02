@@ -8,7 +8,7 @@
 //! deletion (FR-OFL-11: a bridge keeps the last port after ageing), each
 //! kind bounded at [`CAPACITY`], the oldest deleted entries evicted first.
 //! A notified entry the cache does not know also retires: it may be a
-//! client evicted earlier, back on another port (O2), or one a dump missed
+//! client evicted earlier, back on another port, or one a dump missed
 //! (a dump under changes can skip entries without saying so). Dumps fill
 //! the cache without retiring, except where they find another value than
 //! the cache's; a notification since a dump began
@@ -263,8 +263,7 @@ pub struct Cache {
     overflow: bool,
     overflow_in_dump: bool,
     /// The overflow may have started, ended or moved to another device
-    /// since [`Cache::take_overflow_change`] (security review 11a 3b2
-    /// confirmation, N4: the device is not searched at every entry).
+    /// since [`Cache::take_overflow_change`] (the device is not searched at every entry).
     overflow_changed: bool,
     /// A dump is wanted (to tell when the overflow ends).
     reseed: bool,
@@ -324,8 +323,7 @@ impl Cache {
     }
 
     /// Forgets everything (lost notifications: a dump that misses an entry
-    /// then leaves it unknown, never stale; security review 11a 3b2
-    /// confirmation, N2).
+    /// then leaves it unknown, never stale).
     pub fn reset(&mut self) {
         let overflow = self.overflow;
         *self = Cache::default();
@@ -496,7 +494,7 @@ mod tests {
     }
 
     /// A full cache evicts a chunk, the oldest deleted entries first; an
-    /// evicted entry notified again retires (O2); a live entry's eviction
+    /// evicted entry notified again retires; a live entry's eviction
     /// is an overflow until a dump fits, which asks for a dump.
     #[test]
     fn evictions_and_overflow() {
@@ -533,7 +531,7 @@ mod tests {
         assert!(c.observe(neighbour(2, 1, 1), false, false), "unknown again");
     }
 
-    /// Security review 11a 3b2 confirmation, N2: after lost notifications
+    /// After lost notifications
     /// nothing stale stays known; the overflow's end is reported.
     #[test]
     fn a_reset_forgets_everything() {

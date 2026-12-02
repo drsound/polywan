@@ -4,7 +4,7 @@
 //! enumerations equal in both directions to the registries generated from
 //! SPEC.md, and the documentation's examples valid against it. Also the
 //! configuration keys the parser accepts against §11.2, equal in both
-//! directions (impl-2.1 plan, principle 3).
+//! directions.
 
 use std::collections::BTreeSet;
 use std::fs;

@@ -697,7 +697,7 @@ mod tests {
             "a page ending before it"
         );
         assert_eq!(r.page(None, None, 1, RING_BYTES).latest, 6);
-        // A trailing event left out (PK17-2): `latest` names it, so that a
+        // A trailing event left out: `latest` names it, so that a
         // client's cursor moves past it and its next wait waits.
         r.push(7, StoredEvent::raw(EVENT_BYTES + 1));
         let p = r.page(Some("i1"), Some(6), 10, RING_BYTES);

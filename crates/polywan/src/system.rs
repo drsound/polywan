@@ -530,9 +530,8 @@ mod tests {
     use crate::plan::{Action, Rule, RuleKind};
 
     /// The bridge's messages about a port (`AF_BRIDGE`, no link kind)
-    /// neither replace nor remove the port's link (security review M1 of
-    /// block 11a-3a): a bond port stays a bond, a port leaving the bridge
-    /// stays in the view.
+    /// neither replace nor remove the port's link: a bond port stays a bond, a port leaving the
+    /// bridge stays in the view.
     #[test]
     fn bridge_family_link_messages_leave_the_link_alone() {
         use netlink_packet_route::link::{InfoKind, LinkAttribute, LinkInfo, LinkMessage};
