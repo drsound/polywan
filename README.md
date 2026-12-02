@@ -8,25 +8,25 @@
 
 Multi-WAN routing and failover for Linux.
 
-PolyWAN spreads new connections over several uplinks (interfaces connected to internet lines, usually from different providers), takes a failed one out of use and puts it back when it recovers.
+PolyWAN spreads new connections over several uplinks (interfaces connected to internet lines, usually from different providers). It takes a failed uplink out of use and puts it back when it recovers.
 
 ## What it does
 
-PolyWAN is a daemon for a general-purpose Linux distribution (Debian, Ubuntu, Fedora, Arch, Raspberry Pi OS, a virtual machine, etc.) with two or more internet uplinks: fibre plus a 5G or Starlink backup, two lines in an office, a laptop's Wi-Fi and a phone's tethering, a metered line kept for emergencies.
+PolyWAN runs as a daemon on a general-purpose Linux distribution (Debian, Ubuntu, Fedora, Arch, Raspberry Pi OS, a virtual machine, etc.) with two or more internet uplinks: fibre with a 5G or Starlink backup, two lines in an office, a laptop's Wi-Fi and a phone's tethering, or a metered line kept for emergencies.
 
-On a router or firewall, it routes the traffic of its internal networks (downlinks) and the router's own connections; on a single machine without downlinks, such as a laptop (host mode), it routes the machine's own connections.
+On a router or firewall, it routes the traffic of its internal networks (downlinks) and the router's own connections. On a single machine without downlinks, such as a laptop (host mode), it routes the machine's own connections.
 
 - **Load balancing**: new outgoing connections are spread over the healthy uplinks with the kernel's *multipath routing*, according to weights and priorities. Uplinks with the same priority form a tier, and a worse tier is used only when no uplink of a better one is usable: that's how a metered line stays idle until it's really needed.
 - **Failover**: an uplink that fails its health checks is taken out of use for new connections while another line that can take them is healthy, and put back when it recovers. New connections go over the remaining uplinks. Connections already on the failed line stay on it: those it no longer carries have to reconnect, and when another line can take them, UDP recovery ends its eligible forwarded UDP flows, such as calls and games, so that their next packet is routed again.
 - **Health checks**: each uplink is probed through its own interface, with ICMP echo or TCP handshakes to well-known public hosts. This way an uplink that looks "up" while its provider is cut off from the internet is detected as failed. Optional quality gates also take out an uplink that loses too many packets or is too slow.
 - **Pinned connections**: PolyWAN pins tracked connections to their selected path, and inbound connections are answered through the uplink they arrived on. UDP recovery can end eligible flows on a failed line so their next packet is routed again.
 - **Dual stack**: IPv4 and IPv6 are independent, so an uplink can be healthy for one family and failed for the other.
-- **Dynamic uplinks**: uplinks can be static, DHCP, SLAAC or PPP. PolyWAN doesn't configure interfaces: it observes what systemd-networkd, NetworkManager, ifupdown or pppd configure, and coexists with the operating system's own default routes.
-- **Policies**: forwarded traffic chosen by address, port or protocol, and the machine's own connections chosen by user, systemd service, launched program or desktop application, go through the uplinks you choose.
-- **VPNs and the kill switch**: declared WireGuard and Tailscale VPNs (overlays) carry the traffic routed to them, and the optional kill switch keeps that traffic from leaving through the lines outside the VPN.
-- **Flow offload**: forwarded connections are accelerated through the kernel's flowtable, while they keep their uplink, filtering and address translation.
+- **Dynamic uplinks**: uplinks can be static, DHCP, SLAAC or PPP. PolyWAN does not configure interfaces; it observes what systemd-networkd, NetworkManager, ifupdown or pppd configure, and coexists with the operating system's own default routes.
+- **Policies**: PolyWAN routes selected traffic through the uplinks you choose, matching forwarded traffic by address, port or protocol, and the machine's own connections by user, systemd service, launched program or desktop application.
+- **VPNs and the kill switch**: declared WireGuard and Tailscale VPNs (overlays) carry the traffic routed to them, and the optional kill switch prevents that traffic from leaving through the lines outside the VPN.
+- **Flow offload**: forwarded connections are accelerated through the kernel's flowtable while keeping their uplink, filtering and address translation.
 - **Maintenance and captive portals**: an uplink can be drained before working on it, and `polywan portal-login` opens a short window to log in to a hotel or café network on one line while the others keep working.
-- **Firewall**: marking and optional source NAT live in an nftables table owned by PolyWAN or, in external mode, in a ruleset you load yourself. PolyWAN adds no filtering verdicts except those of the kill switch and of local policies that block, and never touches other programs' rules, routes or tables; the few connection tracking entries and cached routes it removes are listed in the [security model](docs/security.md#what-polywan-reads-from-other-software-and-what-it-changes).
+- **Firewall**: marking and optional source NAT live in an nftables table owned by PolyWAN or, in external mode, in a ruleset you load yourself. PolyWAN adds no filtering verdicts except those of the kill switch and of local policies that block, and never touches other programs' rules, routes or tables. The few connection tracking entries and cached routes it removes are listed in the [security model](docs/security.md#what-polywan-reads-from-other-software-and-what-it-changes).
 - **Observability**: a status API and command line (`polywan status`, `events`, `drain`, `reload`, etc.), Prometheus metrics, event hooks, email notifications, and a redacted diagnostic report to attach when asking for help (`polywan bug-report`).
 - **Packaging**: one static binary, packages for Debian and Ubuntu, Fedora and RHEL, and Arch Linux, and a sandboxed systemd unit.
 
@@ -36,7 +36,7 @@ The details are in [How PolyWAN works](docs/how-it-works.md).
 
 - Linux 6.1 or later, on x86_64, aarch64 or armv7.
 - nftables 1.0.6 or later, for the managed firewall mode.
-- Root privileges. systemd is the supported service manager, but it isn't required.
+- Root privileges. systemd is the supported service manager, but it is not required.
 
 ## Quick start
 
@@ -51,9 +51,9 @@ systemctl enable --now polywan
 polywan status
 ```
 
-On Fedora and RHEL, on Arch Linux, and on other distributions with the static binary: see [Installation](docs/installation.md).
+For Fedora and RHEL, Arch Linux, and other distributions using the static binary, see [Installation](docs/installation.md).
 
-**Before you deploy**, read [Limits and compatibility](docs/limits.md), what PolyWAN does not do or does only under conditions, and the [security model](docs/security.md), what it runs with which privileges.
+**Before you deploy**, read [Limits and compatibility](docs/limits.md) (what PolyWAN does not do or does only under conditions) and the [security model](docs/security.md) (what it runs with which privileges).
 
 ## Documentation
 
@@ -74,13 +74,13 @@ On Fedora and RHEL, on Arch Linux, and on other distributions with the static bi
 
 ## Releases
 
-Packages (`.deb`, `.rpm`), the files of the Arch Linux package `polywan-bin`, static binaries and their debugging symbols are on the [releases page](https://github.com/drsound/polywan/releases), with checksums and attestations; the crate is on [crates.io](https://crates.io/crates/polywan). The changes of each release are listed in [CHANGELOG.md](CHANGELOG.md).
+The [releases page](https://github.com/drsound/polywan/releases) provides `.deb` and `.rpm` packages, the files for the Arch Linux package `polywan-bin`, static binaries and their debugging symbols, with checksums and attestations. The crate is on [crates.io](https://crates.io/crates/polywan), and [CHANGELOG.md](CHANGELOG.md) lists the changes in each release.
 
 ## Building
 
-With a Rust toolchain (1.89 or later), `cargo install --locked polywan` builds and installs the latest release from crates.io, with the dependency versions the release was tested with.
+With a Rust toolchain (1.89 or later), `cargo install --locked polywan` builds and installs the latest release from crates.io using the dependency versions it was tested with.
 
-From the source:
+From source:
 
 ```sh
 cargo build --release -p polywan
@@ -90,19 +90,21 @@ target/release/polywan check-config --offline --config config.toml
 
 ## Testing
 
-PolyWAN is built against a written specification, [SPEC.md](SPEC.md), frozen before the implementation of 2.1 began and amended as the work found new cases: 196 numbered requirements and 106 acceptance scenarios. Every scenario is carried by a test, a test script or a recorded validation, and each of the 134 conditions PolyWAN can report is expected by a test; CI fails when one is left without.
+PolyWAN is built against a written specification, [SPEC.md](SPEC.md), frozen before the implementation of 2.1 began and amended as the work found new cases. It defines 196 numbered requirements and 106 acceptance scenarios. Every scenario is carried by a test, a test script or a recorded validation, and each of the 134 conditions PolyWAN can report is expected by a test; CI fails when one is left without.
 
-The scenarios move real packets through network namespaces (a router, clients, three dual-stack providers with DHCP, carrier-grade NAT and PPPoE, and an internet with the probe targets and VPN servers), on the current and the minimum supported kernels and under the packaged unit. A second level runs 50 cases across ten virtual machine targets, each case on the targets it needs and from a clean state: Debian, Ubuntu, Fedora, AlmaLinux and Arch Linux, servers and desktops, x86_64 and emulated 32-bit ARM. What needs real hardware was validated once for 2.1 and recorded: a Raspberry Pi 4, real network cards with PPPoE lines, a laptop's adapters and a phone's tethering, Tailscale's official service. Sixteen studies measured the behaviour of the kernel and of other software that the design relies on, each before the code that depends on it, and ten fuzz targets feed the parsers of the inputs that come from outside ([fuzz/README.md](fuzz/README.md) lists them, and what is not fuzzed).
+The scenarios move real packets through network namespaces: a router, clients, three dual-stack providers with DHCP, carrier-grade NAT and PPPoE, and an internet with the probe targets and VPN servers. They run on the current and the minimum supported kernels and under the packaged unit. A second level runs 50 cases across ten virtual machine targets, each case on the targets it needs and from a clean state: Debian, Ubuntu, Fedora, AlmaLinux and Arch Linux, servers and desktops, x86_64 and emulated 32-bit ARM. What needs real hardware was validated once for 2.1 and recorded: a Raspberry Pi 4, real network cards with PPPoE lines, a laptop's adapters and a phone's tethering, and Tailscale's official service.
+
+Sixteen studies measured the behaviour of the kernel and of other software that the design relies on, each before the code that depends on it. Ten fuzz targets feed the parsers for external inputs ([fuzz/README.md](fuzz/README.md) lists them, and what is not fuzzed).
 
 [How PolyWAN is tested](docs/testing.md) describes each level, what the failures taught, and how to run the tests.
 
 ## Coming from Fault Tolerant Router 1.x
 
-PolyWAN, since 2.0, is a ground-up rewrite of Fault Tolerant Router in Rust. It keeps the purpose of 1.x, not its interface.
+PolyWAN, since 2.0, is a ground-up rewrite of Fault Tolerant Router in Rust by the same author. It keeps the purpose of 1.x, not its interface.
 
-It doesn't read 1.x YAML configurations, so the configuration has to be written anew, starting from the example it ships. However, it no longer needs hand-integrated iptables rules, nor a main routing table without default routes.
+PolyWAN does not read 1.x YAML configurations, so the configuration has to be written anew, starting from the example it ships. However, it no longer needs hand-integrated iptables rules or a main routing table without default routes.
 
-Version 1.x, the Ruby daemon published as the `fault_tolerant_router` gem, is preserved on the `legacy/ruby` branch and the `v1-ruby-final` tag. It's no longer developed.
+Version 1.x, the Ruby daemon published as the `fault_tolerant_router` gem, is preserved on the `legacy/ruby` branch and the `v1-ruby-final` tag. It is no longer developed.
 
 ## License
 
@@ -110,6 +112,6 @@ PolyWAN is licensed under either of the Apache License, Version 2.0 ([LICENSE-AP
 
 ## Contact
 
-Bugs, setup questions and feature requests go to the [issues](https://github.com/drsound/polywan/issues), with the diagnostic report of `polywan bug-report` when it applies; security reports go privately, as described in [SECURITY.md](SECURITY.md).
+Bugs, setup questions and feature requests go to [issues](https://github.com/drsound/polywan/issues), with the diagnostic report from `polywan bug-report` when it applies. Security reports go privately, as described in [SECURITY.md](SECURITY.md).
 
-PolyWAN is written and maintained by Alessandro Zarrilli (Firenze, Italy).
+Alessandro Zarrilli (Firenze, Italy) designs and maintains PolyWAN, a continuation of Fault Tolerant Router, which he wrote. Under his direction, Anthropic's Claude Fable wrote the specification, and Claude Opus wrote the code and the tests. OpenAI's Codex reviewed every part of the implementation, as well as the specification, the plans and the documentation ([how the work was reviewed](docs/testing.md#reviews)).

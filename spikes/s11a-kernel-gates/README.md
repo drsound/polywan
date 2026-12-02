@@ -69,7 +69,7 @@ The elements present right after each commit show that the dataplane was inserti
 - **(b) table `inet polywan` without offload objects**: exit 1, `No such file or directory` reported on all four statements; table unchanged.
 - **(c) no table**: exit 1, the same error on all four statements (the table position marked); nothing created.
 
-Hence `remove-offload` must establish the flowtable's absence first (D10, Fable F8): with the flowtable absent the script always fails. `nft -j list flowtables` lists `{"flowtable": {"family": "inet", "name": "ofl_ft", "table": "polywan", …, "prio": 2147483647, …}}` while it exists and only the `metainfo` object after the removal (exit 0 both times); `nft list flowtable inet polywan ofl_ft` exits 1 with `No such file or directory` once it is gone.
+Hence `remove-offload` must establish the flowtable's absence first (D10, a review finding): with the flowtable absent the script always fails. `nft -j list flowtables` lists `{"flowtable": {"family": "inet", "name": "ofl_ft", "table": "polywan", …, "prio": 2147483647, …}}` while it exists and only the `metainfo` object after the removal (exit 0 both times); `nft list flowtable inet polywan ofl_ft` exits 1 with `No such file or directory` once it is gone.
 
 ### Case 3 — helper refusal
 
@@ -129,9 +129,9 @@ On an affected kernel the fixup sets the entry's expiry to now, so it expires an
 - **Removal (D10)**: as designed; the absence check before running it is necessary, not a refinement.
 - **Helpers (D2)**: the design note's reference should read `nf_ct_ext_exist(ct, NF_CT_EXT_HELPER)`; the conclusion (no rule needed) stands.
 - **Priority (D8)**: the flowtable at 2147483647 works on both; a foreign ingress chain at exactly that priority on a listed device is ordered by registration time and flips at every retirement.
-- **Retirement and UDP timeouts**: cases 5 and 6. Owner (night decision 22 and its follow-up): with `"auto"` offload is suspended while the remaining lifetime (`nf_conntrack_udp_timeout_stream` minus `nf_flowtable_udp_timeout`) is below 60 s on a kernel before 6.14; `"on"` only warns.
+- **Retirement and UDP timeouts**: cases 5 and 6. Decided by the owner: with `"auto"` offload is suspended while the remaining lifetime (`nf_conntrack_udp_timeout_stream` minus `nf_flowtable_udp_timeout`) is below 60 s on a kernel before 6.14; `"on"` only warns.
 
-### Case 6 — a silent UDP flow across a retirement (added 2026-10-30, night decision 22's margin)
+### Case 6 — a silent UDP flow across a retirement (added 2026-10-30, for the margin of the owner's decision above)
 
 One IPv4 UDP flow sends every 100 ms until accelerated, then falls silent; a retirement follows at once (or none, the control); after the silence it sends again, and the conntrack id tells whether its entry survived. On 6.1.190: with the stream timeout at 45 s (15 s remaining after a retirement) a 10 s silence keeps the entry and a 20 s one ends it, and without a retirement 20 s keeps it; with the defaults (120 s, 90 s remaining) a 60 s silence keeps it and a 100 s one ends it, and without a retirement 100 s keeps it (the flowtable's own expiry after 30 s leaves the entry 90 s more, 120 s in all). On 7.1.13 every entry stays. So the remaining lifetime is exactly the difference, and with the defaults a retirement shortens a UDP connection's tolerated silence from 120 s to 90 s on kernels before 6.14 (a documented residual). 7 of 7 checks on each kernel, no kernel warning.
 

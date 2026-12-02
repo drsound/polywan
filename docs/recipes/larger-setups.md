@@ -1,6 +1,6 @@
 # Larger setups
 
-The packaged example has two uplinks and one LAN. This page shows a fuller configuration: an office with four uplinks (two fixed lines, a metered 5G backup and a business line reserved to the mail server), a LAN and a DMZ, policies, email and a hook, and metrics. Every part is described in the [configuration reference](../configuration.md).
+The packaged example has two uplinks and one LAN. This page shows a fuller configuration for an office with four uplinks: two fixed lines, a metered 5G backup and a business line reserved for the mail server. It also includes a LAN and a DMZ, policies, email, a hook and metrics. Every part is described in the [configuration reference](../configuration.md).
 
 ```toml
 # The default, written out: when every line fails its checks at once, keep using the best tier.
@@ -126,9 +126,9 @@ listen = "127.0.0.1:9750"
 
 Notes:
 
-- The 5G line carries only IPv4 here: IPv6 uses only the two fixed lines. When both lose their link, new IPv6 connections are rejected while IPv4 ones use the 5G line, and hosts with both families fall back to IPv4. When both are only failing their checks, IPv4 uses the healthy 5G line, while IPv6, which has no healthy uplink left, keeps using the fixed lines under `all_down_policy = "ready"`.
-- The business line has no `priority`: inbound connections to its addresses (port forwarding to the DMZ, see [port forwarding](port-forwarding.md)), its probes and the `smtp-out` policy use it; nothing else does. With `fallback = "block"`, mail waits in the server's queue while the line is down instead of leaving from an address with the wrong reverse DNS.
-- `max_loss = 0.2` makes a round fail when more than a fifth of the probes of the last six rounds were lost, even if enough targets still answer; after `fall` such rounds in a row the line is taken out of use.
+- The 5G line carries only IPv4 here; IPv6 uses only the two fixed lines. When both fixed lines lose their link, new IPv6 connections are rejected while new IPv4 connections use the 5G line, and hosts with both families fall back to IPv4. When both are only failing their checks, IPv4 uses the healthy 5G line. IPv6 has no healthy uplink left, so it keeps using the fixed lines under `all_down_policy = "ready"`.
+- The business line has no `priority`: nothing uses it except its probes, the `smtp-out` policy and inbound connections to its addresses (port forwarding to the DMZ; see [port forwarding](port-forwarding.md)). With `fallback = "block"`, mail waits in the server's queue while the line is down instead of leaving from an address with the wrong reverse DNS.
+- `max_loss = 0.2` causes a round to fail when more than a fifth of the probes in the last six rounds were lost, even if enough targets still answer. After `fall` such rounds in a row, the line is taken out of use.
 - Members of `monitoring` can read the status and events; members of `polywan` control the daemon (see [who can do what](../api.md#who-can-do-what)).
 
 ## What was tested

@@ -1,10 +1,10 @@
 # PPPoE
 
-A DSL or fibre line that needs a PPPoE session from the router, next to other uplinks. pppd establishes the session and creates a PPP interface; PolyWAN follows that interface by name, also when pppd recreates it after a reconnection.
+This recipe covers a DSL or fibre line that needs a PPPoE session from the router alongside other uplinks. pppd establishes the session and creates a PPP interface. PolyWAN follows that interface by name, including when pppd recreates it after a reconnection.
 
 ## pppd
 
-`/etc/ppp/peers/dsl`, for a PPPoE session over the Ethernet interface `wan2` (the modem's port), always named `ppp0`:
+The peer file `/etc/ppp/peers/dsl` configures a PPPoE session over the Ethernet interface `wan2` (the modem's port) and always names the resulting PPP interface `ppp0`:
 
 ```text
 plugin pppoe.so
@@ -24,33 +24,33 @@ lcp-echo-interval 10
 lcp-echo-failure 3
 ```
 
-The password goes in `/etc/ppp/chap-secrets` (or `pap-secrets`), readable by root only:
+The password goes in `/etc/ppp/chap-secrets` (or `pap-secrets`), readable only by root:
 
 ```text
 "customer@provider.example" * "SECRET"
 ```
 
-Start it with `pon dsl`, or at boot from `/etc/network/interfaces` (`auto dsl` / `iface dsl inet ppp` / `provider dsl`) or a systemd unit of your own.
+Start the session with `pon dsl`, or start it at boot from `/etc/network/interfaces` (`auto dsl` / `iface dsl inet ppp` / `provider dsl`) or a systemd unit of your own.
 
-- `noauth`: the router authenticates itself to the provider with the password in `chap-secrets`, but does not ask the provider to authenticate itself, which providers normally do not do. Without it, pppd demands that authentication whenever the router already has a default route, as it has through the other uplinks, and the session never comes up.
-- `unit 0` names the interface `ppp0`, so that the name in PolyWAN's configuration stays right across reconnections; another PPP link on the router takes another unit number.
-- `nodefaultroute`: PolyWAN needs no default route for IPv4 over a point-to-point link; it routes through `ppp0` directly. pppd's `defaultroute` is harmless if you want one, for the router's own use when PolyWAN is stopped.
-- `persist`, `maxfail 0` and `holdoff` make pppd reconnect forever; `lcp-echo-interval` and `lcp-echo-failure` make it notice a dead session in about 30 seconds. PolyWAN's probes usually notice it first and take the uplink out of use.
+- `noauth`: the router authenticates itself to the provider with the password in `chap-secrets`, without asking the provider to authenticate itself, which providers normally do not do. Without this option, pppd demands that authentication whenever the router already has a default route, as it does through the other uplinks, and the session never comes up.
+- `unit 0` names the interface `ppp0`, so that it continues to match PolyWAN's configuration across reconnections. Another PPP link on the router takes another unit number.
+- `nodefaultroute`: PolyWAN needs no default route for IPv4 over a point-to-point link because it routes through `ppp0` directly. pppd's `defaultroute` is harmless if you want a default route for the router's own use when PolyWAN is stopped.
+- `persist`, `maxfail 0` and `holdoff` make pppd reconnect indefinitely. `lcp-echo-interval` and `lcp-echo-failure` make it detect a dead session in about 30 seconds, though PolyWAN's probes usually notice it first and take the uplink out of use.
 - Debian 12's pppd (2.4.9) also accepts `plugin rp-pppoe.so`; `pppoe.so` is the name since pppd 2.5.
 
 ## IPv6 over PPP
 
-With `+ipv6`, pppd negotiates link-local addresses; the provider then sends Router Advertisements over the link, and the kernel must process them to configure an address and the default route. Because PolyWAN enables IPv6 forwarding on a router (see [Router Advertisements on the uplinks](ipv6.md#router-advertisements-on-the-uplinks)), the kernel ignores Router Advertisements on interfaces with the default `accept_ra = 1`; and because `ppp0` is created anew at each connection, the setting must be the default for new interfaces. In `/etc/sysctl.d/90-ppp-ra.conf`:
+With `+ipv6`, pppd negotiates link-local addresses. The provider then sends Router Advertisements over the link, and the kernel must process them to configure an address and the default route. Because PolyWAN enables IPv6 forwarding on a router, the kernel ignores Router Advertisements on interfaces with the default `accept_ra = 1`; see [Router Advertisements on the uplinks](ipv6.md#router-advertisements-on-the-uplinks). Since `ppp0` is created anew at each connection, the setting must be the default for new interfaces. Set it in `/etc/sysctl.d/90-ppp-ra.conf`:
 
 ```text
 net.ipv6.conf.default.accept_ra = 2
 ```
 
-This applies to every interface created afterwards, which is what a router normally wants on its uplinks; interfaces whose IPv6 a network manager configures (with `accept_ra = 0`) are unaffected. PolyWAN's IPv6 path on `ppp0` becomes ready once the provider's router has announced itself, with its link-local address as the gateway.
+This setting applies to every interface created afterwards, which is normally what a router wants on its uplinks. Interfaces where a network manager configures IPv6 with `accept_ra = 0` are unaffected. PolyWAN's IPv6 path on `ppp0` becomes ready once the provider's router has announced itself, with its link-local address as the gateway.
 
 ## With NetworkManager
 
-Where NetworkManager manages the router's interfaces, it starts and restarts pppd itself. `/etc/NetworkManager/system-connections/dsl.nmconnection`, owned by root with mode 0600 (it holds the password), for the modem's port with the hardware address `02:00:5E:10:00:01`:
+Where NetworkManager manages the router's interfaces, it starts and restarts pppd itself. Because the profile holds the password, `/etc/NetworkManager/system-connections/dsl.nmconnection` must be owned by root with mode 0600. The profile below targets the modem's port by its hardware address, `02:00:5E:10:00:01`:
 
 ```ini
 [connection]
@@ -83,11 +83,13 @@ addr-gen-mode=default
 route-metric=300
 ```
 
-Then `nmcli connection reload` and `nmcli connection up dsl`. `nmcli connection add type pppoe ifname wan2 con-name dsl username customer@provider.example password SECRET` makes a similar profile that finds the Ethernet device by its name instead of its hardware address, and writes `addr-gen-mode` itself. NetworkManager names the PPP interface `ppp0` when it is the only PPP link, which is the name PolyWAN's configuration below uses; NetworkManager handles the Router Advertisements on it, so the `accept_ra` setting above is not needed. See also the [NetworkManager recipe](networkmanager.md).
+Load and activate the profile with `nmcli connection reload` followed by `nmcli connection up dsl`. Alternatively, `nmcli connection add type pppoe ifname wan2 con-name dsl username customer@provider.example password SECRET` creates a similar profile that finds the Ethernet device by name instead of hardware address and writes `addr-gen-mode` itself.
+
+When this is the only PPP link, NetworkManager names the PPP interface `ppp0`, matching the name used in PolyWAN's configuration below. NetworkManager also handles Router Advertisements on the interface, so the `accept_ra` setting above is not needed. See also the [NetworkManager recipe](networkmanager.md).
 
 ## PolyWAN
 
-The PPPoE line as a third uplink, used only while both Ethernet uplinks are unusable:
+This configuration adds the PPPoE line as a third uplink, used only while both Ethernet uplinks are unusable:
 
 ```toml
 # The LAN.
@@ -134,7 +136,7 @@ The uplink's interface is `ppp0`, not `wan2`: the Ethernet interface under the s
 
 ## MTU
 
-A PPPoE session has an MTU of 1492. Path MTU discovery works through PolyWAN: the ICMP errors that report a smaller MTU belong to their connection and follow its uplink. Many routers also clamp the TCP maximum segment size of connections through the PPPoE link, which avoids depending on those ICMP errors; this is your firewall's job and was not part of PolyWAN's tests:
+A PPPoE session has an MTU of 1492. Path MTU discovery works through PolyWAN: the ICMP errors that report a smaller MTU belong to their connection and follow its uplink. Many routers also clamp the TCP maximum segment size of connections through the PPPoE link, which avoids depending on those ICMP errors. That is the firewall's job and was not part of PolyWAN's tests:
 
 ```text
 table inet mss {
@@ -147,18 +149,20 @@ table inet mss {
 
 ## Flow offload
 
-With [flow offload](../flow-offload.md#flow-offload) in effect (`routing.flow_offload = "auto"`, the default), PolyWAN accelerates the line's established connections once it knows the Ethernet device under the session, which the kernel does not tell. Here it reads it from the options of the line's pppd (`plugin pppoe.so` and `nic-wan2` in `/etc/ppp/peers/dsl`); a line of NetworkManager is identified through NetworkManager instead. The daemon's log confirms it:
+With [flow offload](../flow-offload.md#flow-offload) in effect (`routing.flow_offload = "auto"`, the default), PolyWAN accelerates the line's established connections once it knows the Ethernet device under the session, which the kernel does not report. In the pppd example above, PolyWAN reads that device from the line's pppd options (`plugin pppoe.so` and `nic-wan2` in `/etc/ppp/peers/dsl`). A line managed by NetworkManager is identified through NetworkManager instead. The daemon's log confirms this:
 
 ```text
 ppp0: a PPPoE line over wan2, as its pppd's options say
 ```
 
-and `polywan status --json` shows the uplink's `offload` as `eligible`. After editing the line's options, restart the connection (`poff dsl`, then `pon dsl`): PolyWAN does not trust options files changed after pppd started. On Linux 6.19 to 7.0 (Ubuntu 26.04's kernel among them) the line is not accelerated, with the reason `kernel_pppoe`, because these kernels send accelerated PPPoE packets without the provider's hardware address; its connections take the normal path, and from Linux 7.1 the line is accelerated. [PPPoE lines](../flow-offload.md#pppoe-lines) lists the cases PolyWAN cannot identify.
+`polywan status --json` also shows the uplink's `offload` as `eligible`. After editing the line's options, restart the connection (`poff dsl`, then `pon dsl`), because PolyWAN does not trust options files changed after pppd started.
+
+On Linux 6.19 to 7.0, including Ubuntu 26.04's kernel, the line is not accelerated, with the reason `kernel_pppoe`. Those kernels send accelerated PPPoE packets without the provider's hardware address, so the line's connections take the normal path. From Linux 7.1, the line is accelerated. [PPPoE lines](../flow-offload.md#pppoe-lines) lists the cases PolyWAN cannot identify.
 
 ## What was tested
 
-The acceptance suite runs a PPPoE uplink with pppd (`plugin pppoe.so`, `unit 0`, `noipdefault`, `+ipv6`, `persist`, MTU 1492) against an rp-pppoe server, on Debian 12, Debian 13 and Ubuntu 26.04, with kernel SLAAC through `net.ipv6.conf.default.accept_ra = 2`: IPv4 and IPv6 over the session, a path joining and leaving a multi-member active set, reconnections that recreate `ppp0`, ICMP errors and path MTU discovery through the 1492-byte link. In the suite, pppd's `ip-up` script also installs a default route through `ppp0`, as `defaultroute` would.
+The acceptance suite runs a PPPoE uplink with pppd (`plugin pppoe.so`, `unit 0`, `noipdefault`, `+ipv6`, `persist`, MTU 1492) against an rp-pppoe server on Debian 12, Debian 13 and Ubuntu 26.04, using kernel SLAAC through `net.ipv6.conf.default.accept_ra = 2`. The tests cover IPv4 and IPv6 over the session, a path joining and leaving a multi-member active set, reconnections that recreate `ppp0`, ICMP errors and path MTU discovery through the 1492-byte link. In the suite, pppd's `ip-up` script also installs a default route through `ppp0`, as `defaultroute` would.
 
-On real network cards, two PPPoE lines (one of them over an 802.1Q VLAN) and a third line were routed with flow offload on by a Raspberry Pi 4 (Linux 6.18) and by a laptop (Linux 7.3.4), against a provider's PPPoE server on another computer, over gigabit links: in both families every connection was accelerated and no frame had a bad checksum; when the provider ended a session under traffic, no frame with the ended session's number left after its end, new connections went to the other lines at once, and the line had a new session with a new address about 3 s later and carried traffic again once its probes confirmed it, about 13 s after the end.
+With flow offload on, a Raspberry Pi 4 (Linux 6.18) and a laptop (Linux 7.3.4) routed two PPPoE lines (one over an 802.1Q VLAN) and a third line on real network cards over gigabit links, against a provider's PPPoE server on another computer. In both address families, every connection was accelerated and no frame had a bad checksum. When the provider ended a session under traffic, no frame with that session's number left after its end, and new connections went to the other lines at once. The line had a new session with a new address about 3 s later and carried traffic again once its probes confirmed it, about 13 s after the session ended.
 
-The NetworkManager profile above (with the test's own address and credentials) runs in virtual machines of Ubuntu 26.04 (NetworkManager 1.54.3), Fedora 44 (1.56.1) and Arch Linux (1.58.1), carrying the router's traffic over three uplinks.
+The NetworkManager profile above, with the test's own address and credentials, runs on Ubuntu 26.04 (NetworkManager 1.54.3), Fedora 44 (1.56.1) and Arch Linux (1.58.1) virtual machines, carrying the router's traffic over three uplinks.

@@ -1,10 +1,10 @@
 # A VPN and the kill switch
 
-A router or a laptop whose traffic goes through a WireGuard VPN, started by wg-quick or by NetworkManager, or through a Tailscale exit node, with the kill switch keeping it from leaving through the lines when the VPN is down. How overlays and the kill switch work, and what they cannot cover, is in [VPNs and the kill switch](../vpns-and-kill-switch.md).
+A router or a laptop sends its traffic through a WireGuard VPN, started by wg-quick or by NetworkManager, or through a Tailscale exit node. The kill switch keeps that traffic from leaving through the lines when the VPN is down. [VPNs and the kill switch](../vpns-and-kill-switch.md) explains how overlays and the kill switch work, and what they cannot cover.
 
 ## WireGuard with wg-quick
 
-PolyWAN reads the VPN's routing from two lines of its file: a firewall mark and a routing table of its own. Add them under `[Interface]` in `/etc/wireguard/wg0.conf`, next to your keys, addresses and peers:
+PolyWAN reads the VPN's routing from two settings in its configuration file: a firewall mark and a routing table of its own. Add them under `[Interface]` in `/etc/wireguard/wg0.conf`, next to your keys, addresses and peers:
 
 ```ini
 [Interface]
@@ -16,7 +16,7 @@ Table = 51820
 FwMark = 0xca6c
 ```
 
-These values work with PolyWAN's defaults when nothing else on the machine uses them. Restart the VPN (`systemctl restart wg-quick@wg0`), declare it as below and run `polywan check-config`: if it reports [`overlay_not_derived`](../limits.md#overlay_not_derived) with other values, write the two lines its detail gives and restart the VPN again.
+These values work with PolyWAN's defaults when nothing else on the machine uses them. Restart the VPN (`systemctl restart wg-quick@wg0`), declare it as below and run `polywan check-config`. If it reports [`overlay_not_derived`](../limits.md#overlay_not_derived) with other values, write the two lines its detail gives and restart the VPN again.
 
 Declare the VPN and turn the kill switch on:
 
@@ -56,11 +56,13 @@ priority = 2
 [uplink.ipv6]
 ```
 
-If the `Endpoint` of `wg0.conf` is a name rather than an IP address, resolving it needs a DNS query, which the kill switch blocks on the lines unless another usable VPN or one of its exceptions lets it reach the resolver (a name in `/etc/hosts` needs none). If nothing does, write the address, or set `bootstrap_dns = true` in the `[[overlay]]` table, which lets the router's own DNS queries out for at most 2 minutes while the VPN starts ([servers given by name](../vpns-and-kill-switch.md#vpn-servers-and-control-servers-given-by-name)). On a dual-stack VPN started while a Tailscale exit node carries the traffic, wg-quick also needs an explicit `MTU` ([`overlay_mtu_missing`](../limits.md#overlay_mtu_missing)).
+If the `Endpoint` in `wg0.conf` is a name rather than an IP address, resolving it needs a DNS query, unless the name is in `/etc/hosts`. The kill switch blocks that query on the lines unless another usable VPN or one of the kill switch's exceptions lets it reach the resolver. If nothing does, write the IP address, or set `bootstrap_dns = true` in the `[[overlay]]` table, which lets the router's own DNS queries out for at most 2 minutes while the VPN starts ([servers given by name](../vpns-and-kill-switch.md#vpn-servers-and-control-servers-given-by-name)).
+
+On a dual-stack VPN started while a Tailscale exit node carries the traffic, wg-quick also needs an explicit `MTU` ([`overlay_mtu_missing`](../limits.md#overlay_mtu_missing)).
 
 ## WireGuard with NetworkManager
 
-The same two settings, in the connection's profile, with both families' route tables and without NetworkManager's own default-route rules:
+Configure the same two settings in the connection's profile, setting the route table for both families and turning off NetworkManager's own default-route rules:
 
 ```sh
 nmcli connection modify wg0 wireguard.fwmark 0xca6c \
@@ -69,11 +71,13 @@ nmcli connection modify wg0 wireguard.fwmark 0xca6c \
 nmcli connection up wg0
 ```
 
-Replace `wg0` with the connection's name or UUID when it differs from the interface's (`nmcli connection show` lists them). As with wg-quick, if `polywan check-config` reports `overlay_not_derived` with other values, its detail gives them in an `nmcli connection modify` command, which names the interface: substitute the connection's name or UUID there too. PolyWAN's configuration is the one above. NetworkManager installs the tunnel's routes before it resolves a server given by name; PolyWAN sends no default traffic into the VPN until it has a server address, so that the name can be resolved ([servers given by name](../vpns-and-kill-switch.md#vpn-servers-and-control-servers-given-by-name)). With the kill switch on, that resolution needs a way out, as for wg-quick: if no other usable VPN or exception lets the query reach the resolver, write the server's address, or set `bootstrap_dns = true` in the `[[overlay]]` table.
+Replace `wg0` with the connection's name or UUID when it differs from the interface name (`nmcli connection show` lists them). As with wg-quick, if `polywan check-config` reports `overlay_not_derived` with other values, its detail gives them in an `nmcli connection modify` command that names the interface; substitute the connection's name or UUID there too. PolyWAN's configuration is the same as above.
+
+NetworkManager installs the tunnel's routes before it resolves a server given by name. PolyWAN sends no default traffic into the VPN until it has a server address, so that the name can be resolved ([servers given by name](../vpns-and-kill-switch.md#vpn-servers-and-control-servers-given-by-name)). With the kill switch on, that resolution needs a way out, just as with wg-quick: if no other usable VPN or exception lets the query reach the resolver, write the server's address or set `bootstrap_dns = true` in the `[[overlay]]` table.
 
 ## A Tailscale exit node
 
-Tailscale needs no setting in its own configuration: PolyWAN reads the mark and the table that tailscaled uses. To use it instead of WireGuard, keep the lines of the configuration above and replace its `[[overlay]]`:
+Tailscale needs no setting in its own configuration: PolyWAN reads the mark and the table that tailscaled uses. To use Tailscale instead of WireGuard, keep the rest of the configuration above and replace its `[[overlay]]`:
 
 ```toml
 # The Tailscale interface.
@@ -81,17 +85,19 @@ Tailscale needs no setting in its own configuration: PolyWAN reads the mark and 
 interface = "tailscale0"
 ```
 
-Then choose the exit node, one that your tailnet's administrator has approved (its Tailscale address or name):
+Then choose an exit node approved by your tailnet's administrator, by its Tailscale address or name:
 
 ```sh
 tailscale up --exit-node=100.101.102.103
 ```
 
-Once PolyWAN has recognised the Tailscale overlay, tailscaled's marked connections (to its control server and relay servers, its DNS over HTTPS) leave the lines as its transport. Marked connections it opens before that, in the first moments after it starts, and unmarked ones routed through a line can be rejected, unless another usable VPN carries them or one of the kill switch's exceptions applies; Tailscale retries and normally connects within seconds ([what the kill switch blocks](../vpns-and-kill-switch.md#what-the-kill-switch-blocks-that-you-may-not-expect)). The tested version of Tailscale reached its official service through its own marked connections, without the system's DNS. If a self-hosted control server's name needs the system's resolver, and its queries cannot reach that resolver through another usable VPN or one of the kill switch's exceptions, give the server's IP address in `--login-server` or set `bootstrap_dns = true` on the overlay.
+Once PolyWAN has recognised the Tailscale overlay, tailscaled's marked connections leave the lines as its transport: traffic to its control server and relay servers, and its DNS over HTTPS. Marked connections that tailscaled opens before that, in the first moments after it starts, and unmarked ones routed through a line can be rejected unless another usable VPN carries them or one of the kill switch's exceptions applies. Tailscale retries and normally connects within seconds ([what the kill switch blocks](../vpns-and-kill-switch.md#what-the-kill-switch-blocks-that-you-may-not-expect)).
 
-A chosen exit node carries the default traffic; without one, Tailscale carries the tailnet's addresses and the subnet routes tailscaled has accepted, and other traffic routed through a line needs one of the kill switch's exceptions. The status warns when tailscaled has reported a state other than running for more than a minute under the kill switch ([`tailscale_not_connected`](../limits.md#tailscale_not_connected)).
+The tested version of Tailscale reached its official service through its own marked connections, without the system's DNS. If a self-hosted control server's name needs the system's resolver, and those queries cannot reach the resolver through another usable VPN or one of the kill switch's exceptions, give the server's IP address in `--login-server` or set `bootstrap_dns = true` on the overlay.
 
-On a router, the exit node must be able to route replies back to the devices' addresses. If your tailnet has no route back to them, translate the forwarded traffic on `tailscale0`, as the namespace tests do, with a table of your own; PolyWAN does not check that return path:
+A chosen exit node carries the default traffic. Without one, Tailscale carries the tailnet's addresses and the subnet routes that tailscaled has accepted, and other traffic routed through a line needs one of the kill switch's exceptions. The status warns when tailscaled has reported a state other than running for more than a minute under the kill switch ([`tailscale_not_connected`](../limits.md#tailscale_not_connected)).
+
+On a router, the exit node must be able to route replies back to the devices' addresses; PolyWAN does not check that return path. If your tailnet has no route back to them, translate the forwarded traffic on `tailscale0` with a table of your own, as the namespace tests do:
 
 ```sh
 nft -f - <<'EOF'
@@ -119,7 +125,7 @@ overlay_kill_switch_allow_local_network = true
 interface = "wg0"
 ```
 
-This applies on every network a line joins, public Wi-Fi included: to private destinations on the line's own network, and to the discovery and broadcast addresses listed in [the local network](../vpns-and-kill-switch.md#the-local-network), which describes what it trusts and what it lets out.
+This option applies on every network a line joins, including public Wi-Fi. It covers private destinations on the line's own network and the discovery and broadcast addresses listed in [the local network](../vpns-and-kill-switch.md#the-local-network), which describes what it trusts and what it lets out.
 
 ## A program that bypasses the VPN
 
@@ -138,16 +144,18 @@ uplink = "wifi"
 fallback = "block"
 ```
 
-Name lookups made by the system's shared resolver follow the resolver's own routing, through the VPN normally; DNS connections the program opens itself (its own DNS over HTTPS, for example) follow `calls-direct` and leave through the Wi-Fi. Launchers, services and applications are described in [local policies](../local-policies.md).
+Name lookups made by the system's shared resolver follow the resolver's own routing, normally through the VPN. DNS connections that the program opens itself, such as its own DNS over HTTPS, follow `calls-direct` and leave through the Wi-Fi. Launchers, services and applications are described in [local policies](../local-policies.md).
 
 ## Nothing to reach from the lines
 
-The kill switch lets out the replies of connections that arrive on a line, so that what you expose on it keeps working; a peer or a forged packet that sends first can use that to take a flow outside the VPN. When nothing should be reached from the lines (a laptop, a router that exposes no service), drop unsolicited traffic from them in your own firewall, as [connections that arrive on a line](../vpns-and-kill-switch.md#the-kill-switch) shows.
+The kill switch lets out replies to connections that arrive on a line, so that what you expose on it keeps working. A peer or a forged packet that sends first can use that behaviour to take a flow outside the VPN. When nothing should be reached from the lines, such as on a laptop or a router that exposes no service, drop unsolicited traffic from them in your own firewall, as [connections that arrive on a line](../vpns-and-kill-switch.md#the-kill-switch) shows.
 
 ## Checking
 
-`polywan status` shows the overlay and whether it is in use; `polywan status --details` shows the kill switch's state and what it blocked recently. It lists the destinations the kill switch blocked recently, up to 64, with the program when PolyWAN can tell it ([what the kill switch tells you](../vpns-and-kill-switch.md#what-the-kill-switch-tells-you)).
+`polywan status` shows the overlay and whether it is in use. `polywan status --details` shows the kill switch's state and lists up to 64 destinations it blocked recently, along with the program when PolyWAN can identify it ([what the kill switch tells you](../vpns-and-kill-switch.md#what-the-kill-switch-tells-you)).
 
 ## What was tested
 
-The configurations of this page are validated by the test suite; WireGuard started by wg-quick, and Tailscale with a self-hosted control server and an exit node, run in the namespace scenarios; WireGuard profiles of NetworkManager run on the virtual machine targets; Tailscale's official service (Tailscale 1.104.7) ran on a Raspberry Pi 4 router with three real lines, the kill switch on and an exit node: a cold start, restarts of `tailscaled` and of PolyWAN, and the loss of the line that carried its connection to the control server (it connected again through another line within about a second); a probe of the payload every 0.2 s recorded no failure during PolyWAN's restart nor during the line's loss, and the captures showed nothing but Tailscale's own connections and PolyWAN's probes on the lines. A study measured the official service before the code was written ([VPN coexistence](../../spikes/s11-vpn-coexistence/README.md)).
+The test suite validates the configurations on this page. WireGuard started by wg-quick, and Tailscale with a self-hosted control server and an exit node, run in the namespace scenarios. NetworkManager's WireGuard profiles run on the virtual machine targets.
+
+Tailscale's official service (Tailscale 1.104.7) ran on a Raspberry Pi 4 router with three real lines, the kill switch on and an exit node. Testing covered a cold start, restarts of `tailscaled` and of PolyWAN, and the loss of the line that carried Tailscale's connection to the control server; it connected again through another line within about a second. A probe of the payload every 0.2 s recorded no failure during PolyWAN's restart or during the line's loss, and the captures showed nothing on the lines except Tailscale's own connections and PolyWAN's probes. A study measured the official service before the code was written ([VPN coexistence](../../spikes/s11-vpn-coexistence/README.md)).

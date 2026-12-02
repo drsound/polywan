@@ -3,22 +3,22 @@
 PolyWAN reads one TOML file, `/etc/polywan/config.toml` by default (`--config PATH` selects another). The packages install a commented example as `/usr/share/doc/polywan/examples/config.toml`, and `polywan generate-config` prints the same text. The [recipes](recipes/) show complete configurations for common setups. 1.x YAML configurations are not read: write the configuration anew, starting from the example.
 
 - The file and every directory above it must be owned by root and not writable by group or others; otherwise the daemon refuses to start. The same applies to `firewall.nft_path` and `notify.email.sendmail`, and to the targets of symbolic links on the way.
-- Unknown keys are errors, reported with the file, line and key, as are invalid values: `polywan check-config` reports every problem at once, and `polywan check-config --offline` checks the file alone, without looking at the system.
+- Unknown keys and invalid values are errors, reported with the file, line and key. An unknown key stops parsing; once the file parses, `polywan check-config` reports the validation errors together. `polywan check-config --offline` checks the file alone, without looking at the system.
 - Durations are strings of one or more numbers with a unit, `ms`, `s`, `m` or `h`: `"500ms"`, `"5s"`, `"1m30s"`.
 - The file has no version key.
 
 ## Reloading
 
-`systemctl reload polywan` (or `polywan reload`, or SIGHUP) applies a changed file without a restart. The new configuration is validated completely first; if anything is wrong, the running configuration is kept and a `reload_failed` event is emitted. A valid configuration is applied as a set of differences: uplinks whose settings did not change keep their connections, and their probes keep running. [reload](api.md#reload) lists its outcomes.
+`systemctl reload polywan` (or `polywan reload`, or SIGHUP) applies a changed file without a restart. The new configuration is validated completely first; if anything is wrong, the running configuration is kept and a `reload_failed` event is emitted. When the configuration is valid, PolyWAN applies only the differences. Probes keep running on unchanged paths, and established connections on unchanged uplinks continue unless the reload changes a protection that applies to them, such as the kill switch or a terminal policy. [reload](api.md#reload) lists its outcomes.
 
 Every key can change on reload except:
 
 - the **structural settings** `routing.fwmark_mask`, `routing.table_base`, `routing.rule_priority_base`, `routing.route_protocol` and `firewall.mode`: they define the objects PolyWAN owns, and are recorded in the state directory. To change one, stop the daemon, run `polywan cleanup` (which removes everything with the recorded settings), change the file and start again. This interrupts routing through PolyWAN, and established connections break.
 - `state_dir`: see [state directory](#state-directory).
 
-`polywan check-config --config PATH` checks the candidate against the current system without applying its routing configuration: it allocates no number and writes nothing in the state directory. With `--json` it prints one object: `result` (`"accepted"` or `"rejected"`), `digest` (the SHA-256 of the bytes it read) and `findings`, each with its `code`, `severity` (`error`, `warning` or `info`), `object`, `summary`, `detail` and, where they apply, `file`, `line` and `key`. It exits with status 1 when a finding is an error.
+`polywan check-config --config PATH` checks the candidate against the current system without applying its routing configuration: it allocates no number and writes nothing in the state directory. With `--json`, it prints one object containing `result` (`"accepted"` or `"rejected"`), `findings` and, if it could read the file, `digest` (the SHA-256 of its bytes). Each finding has `code`, `severity` (`error`, `warning` or `info`), `object`, `summary` and `detail`, with `related`, `file`, `line` and `key` where they apply. It exits with status 1 when a finding is an error.
 
-Changes of the control socket, the status socket and the metrics listener are prepared before the new configuration is accepted (a socket that cannot be created rejects the reload) and close the connections of the endpoints they change. For changes of the control socket, restart instead of reloading (see [API](api.md#reload)).
+PolyWAN prepares changes to the control socket, the status socket and the metrics listener before accepting the new configuration; if it cannot create a socket, it rejects the reload. When the reload takes effect, PolyWAN closes existing connections to the changed endpoints. For changes of the control socket, restart instead of reloading (see [API](api.md#reload)).
 
 ## A minimal configuration
 
@@ -50,7 +50,7 @@ nat = "masquerade"
 
 Two IPv4 uplinks, the second used only when the first fails, with addresses and gateways discovered from the operating system and default health checks. Everything else has defaults.
 
-How the tables nest: each `[[uplink]]` (double brackets) starts a new uplink, and the `[uplink.ipv4]` (single brackets) that follows it belongs to that uplink, the one just started. That is why every uplink has its own `[uplink.ipv4]`, and `[uplink.ipv6]` when it carries IPv6: the table enables that family on the uplink and holds its settings. `[uplink.health]` belongs to the uplink just started in the same way. `[[downlink]]` and `[[policy]]` repeat like `[[uplink]]`, once per downlink or policy.
+How the tables nest: each `[[uplink]]` (double brackets) starts a new uplink, and the `[uplink.ipv4]` (single brackets) that follows it belongs to that uplink, the one just started. An uplink has its own `[uplink.ipv4]` table when it carries IPv4 and its own `[uplink.ipv6]` table when it carries IPv6. Each table enables that family on the uplink and holds its settings. `[uplink.health]` belongs to the uplink just started in the same way. `[[downlink]]` and `[[policy]]` repeat like `[[uplink]]`, once per downlink or policy.
 
 ## routing
 
@@ -62,13 +62,13 @@ How the tables nest: each `[[uplink]]` (double brackets) starts a new uplink, an
 | `routing.reconcile_interval` | `"60s"` | 10 s to 1 h |
 | `routing.on_shutdown` | `"keep"` | `"keep"`, `"cleanup"` |
 | `routing.table_base` | `1000` | 1 to 4294967103, the 192 tables from it excluding 253–255; structural |
-| `routing.rule_priority_base` | `1000` | 1 to 31800 (the 700 priorities from it end below 32500, where the kill switch's rules for a family no line enables begin); structural |
+| `routing.rule_priority_base` | `1000` | 1 to 31800 (the 700 priorities starting at this base end below 32500, where the kill switch starts its rules for any family that no line enables); structural |
 | `routing.route_protocol` | `249` | 5 to 255; structural |
 | `routing.fwmark_mask` | `0xff000000` | exactly 8 contiguous bits; structural; disjoint from `0x00ff0000` with a Tailscale overlay |
 | `routing.arp_interfaces` | `"uplinks"` | `"uplinks"`, `"all"`: where the ARP settings are written, on each uplink interface or through `net.ipv4.conf.all` |
 | `routing.multipath_hash` | `"addresses"` | `"addresses"`, `"layer4"`: what spreads new connections over the members of a multipath route |
 | `routing.flow_offload` | `"auto"` | `"auto"`, `"on"`, `"off"`; `"on"` needs `firewall.mode = "managed"` |
-| `routing.udp_recovery` | `true` | ends the forwarded UDP flows of a failed line so that they resume through another |
+| `routing.udp_recovery` | `true` | ends eligible forwarded UDP flows on a failed path when an alternative is available, so that their next packet is routed again |
 | `routing.overlay_kill_switch` | `false` | needs at least one `[[overlay]]`; see [the kill switch](vpns-and-kill-switch.md#the-kill-switch) |
 | `routing.overlay_kill_switch_allow_local_network` | `false` | lets the kill switch pass traffic to the private local networks of the lines, excluding TCP and UDP ports 53 and 853; needs `firewall.mode = "managed"`; see [the local network](vpns-and-kill-switch.md#the-local-network) |
 
@@ -78,11 +78,11 @@ How the tables nest: each `[[uplink]]` (double brackets) starts a new uplink, an
 
 `manage_sysctls` lets PolyWAN set forwarding, the multipath hash policy and the per-interface reverse-path, mark and link-down settings it needs (see [system settings](how-it-works.md#system-settings)). With `false`, PolyWAN changes none of them and warns at startup about every value that differs from what it needs.
 
-`reconcile_interval` is the period of the full reconciliation: PolyWAN re-reads its rules, routes and nftables table, repairs what differs, sets again the system settings another program changed, and looks for other programs' flowtables. Rules, routes and an nftables table that another program removes are repaired within a second, without waiting for it (see [keeping the kernel in line](how-it-works.md#keeping-the-kernel-in-line)).
+`reconcile_interval` is the period of the full reconciliation: PolyWAN re-reads its rules, routes and nftables table, repairs what differs, sets again the system settings another program changed, and looks for other programs' flowtables. PolyWAN normally restores its rules, routes and, in managed mode, its nftables table within a second of their removal, without waiting for the next full reconciliation. Repeated removals can suspend immediate repairs (see [keeping the kernel in line](how-it-works.md#keeping-the-kernel-in-line)).
 
-`on_shutdown = "keep"` leaves routing in place when the daemon stops, so that a restart or an upgrade causes no outage; `"cleanup"` removes everything at every stop, which interrupts routing through PolyWAN. See [starting, stopping and cleaning up](how-it-works.md#starting-stopping-and-cleaning-up); every stop also removes flow offload's flowtable.
+`on_shutdown = "keep"` leaves routing in place when the daemon stops, so that a restart or an upgrade causes no outage; `"cleanup"` removes everything at every stop, which interrupts routing through PolyWAN. At every stop, PolyWAN also attempts to remove the flowtable used for flow offload. See [starting, stopping and cleaning up](how-it-works.md#starting-stopping-and-cleaning-up).
 
-`table_base`, `rule_priority_base`, `route_protocol` and `fwmark_mask` only need changing when another tool already uses the same tables, rule priorities, routing protocol number or mark bits. PolyWAN refuses to start when it finds rules or routes of another tool in its ranges. Rules of other tools with a priority between 1 and `rule_priority_base` come before PolyWAN's, and PolyWAN's guarantees do not cover the traffic they match; startup and `check-config` list them. Nothing else may write the 8 mark bits of `fwmark_mask`, in packet or connection marks.
+`table_base`, `rule_priority_base`, `route_protocol` and `fwmark_mask` only need changing when another tool already uses the same tables, rule priorities, routing protocol number or mark bits. PolyWAN refuses to start when it finds another tool's routes in its tables or conflicting rules in its priority range. The kernel's VRF rule and any rule below the lowest priority PolyWAN needs produce a warning instead. Rules of other tools with a priority between 1 and `rule_priority_base` come before PolyWAN's, and PolyWAN's guarantees do not cover the traffic they match; startup and `check-config` list them. Nothing else may write the 8 mark bits of `fwmark_mask`, in packet or connection marks.
 
 ## firewall
 
@@ -90,11 +90,11 @@ How the tables nest: each `[[uplink]]` (double brackets) starts a new uplink, an
 |---|---|---|
 | `firewall.mode` | `"managed"` | `"managed"`, `"external"`; structural |
 | `firewall.nat_priority` | `100` | −149 to 400 |
-| `firewall.nft_path` | `"/usr/sbin/nft"` | absolute path, owned by root and not writable by others; a wrapper script ends with `exec nft "$@"`, and in any case lets `nft` exit before it returns (flow offload relies on it: the end of `nft` is when Linux has destroyed a removed flowtable) |
+| `firewall.nft_path` | `"/usr/sbin/nft"` | absolute path, owned by root and not writable by others; a wrapper script ends with `exec nft "$@"` and in any case lets `nft` exit before returning, because flow offload relies on Linux having destroyed a removed flowtable by the time `nft` exits |
 
-In `managed` mode PolyWAN installs and maintains the nftables table `inet polywan`. In `external` mode it never changes nftables: you load the output of `polywan export-nft` yourself, and again after every change of the configuration that changes it; PolyWAN reports a loaded table whose numbers or policies differ from the configuration as `external_ruleset_mismatch`. PolyWAN still runs `nft` in both modes, to read the ruleset for its checks. See [the nftables table](how-it-works.md#the-nftables-table).
+In `managed` mode PolyWAN installs and maintains the nftables table `inet polywan`. In `external` mode, PolyWAN never changes nftables. You load the output of `polywan export-nft` yourself and load it again whenever that output changes: after a configuration change that alters it, and with overlays whenever an overlay's transport changes. If the loaded table has numbers or policies that differ from the configuration, PolyWAN reports `external_ruleset_mismatch`. PolyWAN still runs `nft` in both modes, to read the ruleset for its checks. See [the nftables table](how-it-works.md#the-nftables-table).
 
-`nat_priority` is the priority of PolyWAN's source NAT chain in the postrouting hook; it must come after the marking chain at −150. Source NAT chains of all tables at that hook run in order of priority, the lowest first (chains of equal priority in an order that depends on when they were registered), and the first one that translates a connection decides its address for the connection's whole life: a NAT rule of your own ruleset at a priority below `nat_priority` takes precedence over PolyWAN's, and one above it applies only to connections PolyWAN does not translate.
+`nat_priority` is the priority of PolyWAN's source NAT chain in the postrouting hook; it must come after the marking chain at −150. At that hook, source NAT chains from all tables run in order of increasing priority number; chains with equal priority run in an order that depends on when they were registered. The first chain that translates a connection fixes its address for the lifetime of the connection. A NAT rule in your own ruleset with a priority number smaller than `nat_priority` runs before PolyWAN's and takes precedence, while one with a larger number applies only to connections that PolyWAN does not translate.
 
 ## Flow offload
 
@@ -116,13 +116,13 @@ interface = "br-guest"
 offload = false
 ```
 
-`flow_offload` chooses PolyWAN's own software flow offload, which forwards the packets of established connections between the downlinks and the uplinks through the kernel's flowtable, which saves processor time; [Flow offload](flow-offload.md#flow-offload) explains what it accelerates and what it changes.
+`flow_offload` controls PolyWAN's software flow offload. It saves processor time by forwarding eligible established TCP and UDP connections through the kernel's flowtable, either between a downlink and an uplink or between two downlinks. [Flow offload](flow-offload.md#flow-offload) explains what it accelerates and what it changes.
 
 - `"auto"` (the default) accelerates where it can, and suspends the acceleration by itself, with a warning, while it detects something incompatible (the causes are in [troubleshooting](troubleshooting.md#flow-offload-is-suspended)) and during storms of route or ruleset changes; it resumes by itself once the cause is gone.
-- `"on"` accelerates also where `"auto"` would suspend on a finding that PolyWAN cannot confirm, or on a storm: use it only after checking that the rules it warns about do not need every packet of established connections. What PolyWAN can confirm keeps offload off in every mode: NFQUEUE rules reached by established forwarded traffic, filtering of the bridge family on a listed bridge, conntrack zones other than the default, and another program's flowtable over a configured interface.
+- `"on"` also accelerates where `"auto"` would suspend on a storm or on a finding that PolyWAN cannot confirm. Use `"on"` only after checking that the rules PolyWAN warns about do not need every packet of established connections. In both `"auto"` and `"on"` modes, PolyWAN still suspends offload globally for conditions it can confirm: NFQUEUE rules reached by established forwarded traffic, conntrack zones other than the default, or another program's flowtable covering a configured interface. Filtering in the bridge family on a listed bridge suspends offload only on that bridge.
 - `"off"` never accelerates.
 
-Offload needs `firewall.mode = "managed"` (in external mode `"auto"` stays off with a note in the status, and `"on"` is refused), at least one `[[downlink]]` (in host mode there is nothing to accelerate, and `"on"` gives the warning `flow_offload_ignored`), and a kernel that has the fixes it relies on (the versions are in [kernels](limits.md#kernels)). `offload = false` on an `[[uplink]]` or a `[[downlink]]` keeps that interface's traffic on the normal path; which interfaces can be accelerated is in [Interfaces that can be accelerated](flow-offload.md#interfaces-that-can-be-accelerated).
+Offload needs `firewall.mode = "managed"`, at least one `[[downlink]]`, and a kernel that has the fixes it relies on (see [kernels](limits.md#kernels) for the versions). In external mode `"auto"` stays off with a note in the status and `"on"` is refused. In host mode there is nothing to accelerate, and `"on"` gives the warning `flow_offload_ignored`. `offload = false` on an `[[uplink]]` or a `[[downlink]]` keeps that interface's traffic on the normal path; which interfaces can be accelerated is in [Interfaces that can be accelerated](flow-offload.md#interfaces-that-can-be-accelerated).
 
 Keep other programs' flowtables off these interfaces and the devices below them: see [`foreign_flowtable`](limits.md#foreign_flowtable) for the diagnosis and the remedy.
 
@@ -178,7 +178,7 @@ nat = "masquerade"
 | `uplink.interface` | | an interface name, unique among uplinks, downlinks and overlays |
 | `uplink.permanent_mac` | | the device's permanent hardware address, unique; exactly one of `interface` and `permanent_mac` |
 | `uplink.offload` | `true` | `false`: the interface's traffic is never accelerated |
-| `uplink.priority` | none | 1 to 1000; lower numbers are preferred; absent: never used for new connections |
+| `uplink.priority` | none | 1 to 1000; lower numbers are preferred; absent: excluded from default balancing, but available to the policies and strategies that name the uplink |
 | `uplink.weight` | `1` | 1 to 256 |
 | `uplink.ipv4`, `uplink.ipv6` | absent | a table per family the uplink carries; at least one |
 | `uplink.health` | absent | overrides of the [health](#health) settings for this uplink |
@@ -187,7 +187,7 @@ nat = "masquerade"
 
 **Identity.** The `name` identifies the uplink for good. PolyWAN gives each uplink a number of its own (its id, stored in the marks of its connections) and records it in its state directory: new uplinks are numbered in the order of their blocks, and reordering the blocks never changes a number. When an uplink is removed from the configuration, its id stays reserved, because connections that still carry it are rejected rather than routed elsewhere; it comes back if the uplink returns under the same name, and `polywan forget uplink NAME` releases it (see [forget](api.md#forget)). Renaming an uplink is removing it and adding a new one with another id. Changing its `interface`, `priority`, `weight` or family tables is a normal reload.
 
-**Priority and weight.** New connections use the healthy uplinks of the best tier (the uplinks with the lowest `priority` value that has a healthy one), spread by weight: with weights 10 and 3, about 10 of every 13 new connections go to the first. Weights split connections, not traffic: one large download stays on the uplink it started on. An uplink without `priority` carries only inbound connections, its probes, the policies that name it and traffic bound to its address: use it for an uplink reserved to inbound services or to policies (see [the active set](how-it-works.md#the-active-set)).
+**Priority and weight.** For balancing, PolyWAN distributes new connections by weight across the healthy, eligible uplinks of the best tier (the lowest `priority` value that has at least one). With weights 10 and 3 and the default hash over addresses, about 10 of every 13 pairs of source and destination addresses go to the first uplink. Weights split connections, not traffic: one large download stays on the uplink it started on. An uplink without `priority` carries only inbound connections, its probes, the policies that name it and traffic bound to its address: use it for an uplink reserved to inbound services or to policies (see [the active set](how-it-works.md#the-active-set)).
 
 ### uplink.ipv4 and uplink.ipv6
 
@@ -200,11 +200,11 @@ nat = "masquerade"
 
 An empty `[uplink.ipv4]` table enables IPv4 with every default; with downlinks, `[uplink.ipv6]` needs `nat`. In host mode (no `[[downlink]]`) `nat` is refused in both families: nothing is translated.
 
-`source = "auto"` uses one of the interface's global addresses, preferring permanent over dynamic and primary over secondary addresses. The virtual address an IPsec client such as strongSwan installs on the line (a single permanent address outside the line's networks) is chosen only when the line has no address of its own. A static `source` must be present on the router; the path is ready only while it is. It may belong to another interface: an IPv6 provider that gives only a delegated prefix, and no address on the uplink, works with a static `source` taken from that prefix on the LAN interface and `nat = "snat"`. Two uplinks cannot share a static source.
+`source = "auto"` uses one of the interface's global addresses, preferring permanent over dynamic and primary over secondary addresses. PolyWAN uses the virtual address that an IPsec client such as strongSwan installs on the line (a permanent `/32` or `/128` address, without a peer, outside the line's networks) only when the line has no address of its own. If the line's own address is of the same kind, PolyWAN cannot distinguish the two (see [addresses](how-it-works.md#discovery)); set `source` explicitly in that case. A static `source` must be present on the router; the path is ready only while it is. It may belong to another interface: an IPv6 provider that gives only a delegated prefix, and no address on the uplink, works with a static `source` taken from that prefix on the LAN interface and `nat = "snat"`. Two uplinks cannot share a static source.
 
 `gateway = "auto"` takes the next hop from the uplink's default route in `routing.discovery_tables`; IPv4 point-to-point interfaces (PPP) need none. An IPv6 gateway is normally the link-local address of the provider's router, learnt from Router Advertisements. A static `gateway` must be inside a network connected to the interface, unless `gateway_onlink = true` declares it reachable on the link anyway.
 
-`nat` chooses the translation of traffic from the downlinks leaving through this uplink: `"masquerade"` to the uplink's current address, `"snat"` to the static `source` (required), `"none"` for routed setups. IPv6 has no default: [NAT](how-it-works.md#nat) explains the trade-off, and the [IPv6 recipe](recipes/ipv6.md) shows each choice. If your own nftables tables also translate traffic on the uplink interfaces, set `nat = "none"` on those paths: the first NAT chain that matches decides, and `check-config` warns about such rules. Site-to-site IPsec tunnels need no exception; [NAT](how-it-works.md#nat) says how to move the connections opened before a tunnel came up into it.
+`nat` chooses the translation of traffic from the downlinks leaving through this uplink: `"masquerade"` to the uplink's current address, `"snat"` to the static `source` (required), `"none"` for routed setups. IPv6 has no default: [NAT](how-it-works.md#nat) explains the trade-off, and the [IPv6 recipe](recipes/ipv6.md) shows each choice. If your own nftables tables also translate traffic on the uplink interfaces, set `nat = "none"` on those paths: the first NAT chain that matches decides, and `check-config` warns about such rules. Site-to-site IPsec tunnels need no exception. If connections were opened before a tunnel came up, [NAT](how-it-works.md#nat) says how to move them into the tunnel.
 
 ## health
 
@@ -267,9 +267,9 @@ targets = ["tcp:1.1.1.1:443", "tcp:8.8.8.8:443", "tcp:9.9.9.9:443"]
 
 ### Quality gates
 
-`max_loss`, `max_rtt` and `max_jitter` make a round fail, with the reason `quality_degraded`, when the link answers but badly. They are evaluated at the end of each round over the samples of the last `quality_window` rounds (every attempt that got a reply or timed out is a sample): the loss ratio over all samples, the median round-trip time of the replies, and the jitter, the median of the differences between consecutive round-trip times of the same target. The loss gate needs at least `quality_min_samples` samples, the round-trip and jitter gates at least 5 replies or 5 differences; until then they do not fail a round. With `max_loss` set, `quality_min_samples` must not exceed the number of targets times `quality_window`, or the loss gate could never be evaluated; without it the value is not used.
+`max_loss`, `max_rtt` and `max_jitter` make a round fail, with the reason `quality_degraded`, when the link answers but badly. At the end of each round, PolyWAN evaluates the gates over the samples from the last `quality_window` rounds, where every completed attempt counts as either a reply or a loss. It computes loss as the fraction of lost samples, round-trip time as the median round-trip time of the replies, and jitter as the median of the absolute differences between consecutive round-trip times for the same target. The loss gate needs at least `quality_min_samples` samples, the round-trip and jitter gates at least 5 replies or 5 differences; until then they do not fail a round. With `max_loss` set, `quality_min_samples` must not exceed `quality_window` times the smallest number of distinct target addresses among the enabled families; otherwise a window in which every target answers at the first attempt might not hold enough samples. Without `max_loss`, the value is not used.
 
-Because old samples stay in the window, a path taken down by a gate comes back only after `rise` passed rounds **and** once the window no longer violates the gate: recovery takes at least `rise` rounds and can take up to the whole window. The window counts rounds whatever their cadence: the statistics of a standby line span about `quality_window × standby_interval` (six minutes with the defaults), and the fast rounds after a failure fill the window faster.
+A round counts as passed only when at least `required_reachable` targets reply and no gate is violated, and each violating round resets the count of passed rounds. Because old samples stay in the window, a path taken down by a gate comes back only after `rise` consecutive passed rounds: once the link is good again and stays so, that takes at most `quality_window + rise - 1` rounds (8 with the defaults). The window counts rounds whatever their cadence: the statistics of a standby line span about `quality_window × standby_interval` (six minutes with the defaults), and the fast rounds after a failure fill the window faster.
 
 The statistics (loss, round-trip time, jitter) are computed and shown by `polywan status` and the metrics with or without gates. Without gates, a round ends as soon as its outcome is certain, so attempts still running then are not counted: the statistics describe completed attempts only, and favour faster targets. With gates enabled on a path, every attempt runs to its reply or its timeout, so that the samples are not biased.
 
@@ -307,7 +307,7 @@ fallback = "block"
 
 A local policy has exactly one of `user`, `unit`, `application` and `launcher`; at most 39 policies are local.
 
-A policy sends the new connections that match all of its conditions through its `uplink` or `strategy`: with `scope = "forwarded"` (the default) the connections forwarded from the downlinks, with `scope = "local"` the machine's own, selected by `user`, `unit`, `application` or `launcher`. Within each scope, policies are evaluated in order and the first that matches wins. While the uplink is not healthy or is drained, `fallback = "balance"` sends the matching connections where unmatched ones go (a VPN if one applies, otherwise the active set) and `"block"` rejects them. Policies do not apply to destinations routed by the main table (local networks, VPN routes). See [policies](how-it-works.md#policies) and [local policies](local-policies.md).
+A policy sends the new connections that match all of its conditions through its `uplink` or `strategy`: with `scope = "forwarded"` (the default) the connections forwarded from the downlinks, with `scope = "local"` the machine's own, selected by `user`, `unit`, `application` or `launcher`. Within each scope, policies are evaluated in order and the first that matches wins. While the uplink is unhealthy or drained, `fallback = "balance"` sends matching connections to the default stage: an applicable portal-login window first, then a VPN, then balancing over the active set. `fallback = "block"` rejects those connections. Routes of the main table and of overlays longer than `/1` for IPv4 or `/7` for IPv6, such as those to local networks and to a VPN's own networks, take precedence over a policy's choice of line. Policies do precede a VPN's default route, split or not. See [policies](how-it-works.md#policies) and [local policies](local-policies.md).
 
 ## Strategies
 
@@ -375,7 +375,7 @@ A hook is a program run for every event of the selected types (the types are lis
 
 - without a shell: `command` is the program and its arguments, as written;
 - as `notify.hook_user` with that user's primary group, no supplementary groups and no capabilities; the user must be a local account (see [users and groups](api.md#users-and-groups)), looked up again for each event: while it resolves to UID 0 or to primary group GID 0, no hook runs and the status shows the warning `hook_user_invalid`;
-- with the event as JSON on standard input, and in the environment `POLYWAN_EVENT` (the type), `POLYWAN_OBJECT` (`KIND:NAME`, split it at the first colon: a name can contain one), and `POLYWAN_UPLINK`, `POLYWAN_FAMILY`, `POLYWAN_OLD`, `POLYWAN_NEW`, `POLYWAN_REASON` and `POLYWAN_CODE` (the finding's code) each only when the event has that field, plus `PATH=/usr/sbin:/usr/bin:/sbin:/bin`; nothing else (a script that runs with `set -u` tests a variable before using it: `${POLYWAN_UPLINK:-}`);
+- with the event as JSON on standard input and a minimal environment that contains `PATH=/usr/sbin:/usr/bin:/sbin:/bin`, `POLYWAN_EVENT` (the event type) and `POLYWAN_OBJECT` (`KIND:NAME`). PolyWAN sets `POLYWAN_UPLINK`, `POLYWAN_FAMILY`, `POLYWAN_OLD`, `POLYWAN_NEW`, `POLYWAN_REASON` and `POLYWAN_CODE` (the finding's code) only when the event has the corresponding field, and sets no other variables; for the test event of `polywan notify-test` it sets only `PATH` and `POLYWAN_EVENT`. Split `POLYWAN_OBJECT` at the first colon because a name can contain one, and in scripts using `set -u`, allow for unset variables as in `${POLYWAN_UPLINK:-}`;
 - in a new process group, killed as a whole when `timeout` expires;
 - at most 4 at a time; events that find the queue full are dropped and counted (`polywan_events_dropped_total`).
 
@@ -408,7 +408,7 @@ The metrics listener serves Prometheus metrics at `/metrics`, without access con
 |---|---|---|
 | `state_dir` | `"/var/lib/polywan"` | absolute path without `..`, of a directory owned by root, not writable by group or others, as is every directory above it |
 
-`state_dir` is a top-level key: in TOML it must come before the first table of the file. It holds the manifest of what PolyWAN installed, the drain state and the health checkpoint (see [the state directory](how-it-works.md#the-state-directory)). Because `cleanup` removes and restores, as root, what the manifest records, the directory is trusted like the configuration: when it, or a directory above it, is not owned by root or is writable by group or others, startup, reload, online `check-config`, `cleanup` and offline `forget` refuse it; a directory that does not exist yet is checked through the one that will hold it. It cannot change on reload. To move it:
+`state_dir` is a top-level key: in TOML it must come before the first table of the file. It holds the manifest of what PolyWAN installed, the drain state and the health checkpoint (see [the state directory](how-it-works.md#the-state-directory)). Because `cleanup` runs as root and uses the manifest to decide what to remove and restore, PolyWAN trusts this directory like the configuration file. The state directory and every directory above it must be owned by root and must not be writable by group or others. Startup, reload, online `check-config`, `cleanup` and offline `forget` enforce these requirements. If the state directory does not exist yet, PolyWAN checks the existing directories above its intended location. It cannot change on reload. To move it:
 
 1. Stop the daemon, with `routing.on_shutdown = "keep"` so that routing stays in place.
 2. Move the whole directory, keeping its ownership (root), permissions (0700) and contents.
@@ -423,7 +423,7 @@ The file is the only source of the configuration: the API has no operation that 
 
 1. Take the advisory lock `/run/polywan/config.lock` (an exclusive `flock`), shared by every cooperating writer; it is not the daemon's instance lock. Hold it until the reload's result.
 2. Read the file and its digest (`polywan check-config --json` prints it, or compute the SHA-256 of the bytes). Change only the keys the program manages, keep the comments, and write policies as `[[policy]]` tables.
-3. Write the candidate into a new file in the same directory as the file `/etc/polywan/config.toml` resolves to (when the default path is a symbolic link, the link is kept and its target is replaced), owned by root and not writable by group or others, and flush it to disk.
+3. In the same directory as the file that `/etc/polywan/config.toml` resolves to, create a new file owned by root and not writable by group or others. Write the candidate to this file and flush it to disk. If the configuration path is a symbolic link, keep the link and replace its target in step 5.
 4. Validate it with `polywan check-config --config CANDIDATE`.
 5. Rename the candidate over the file only if the file's digest is still the one read in step 2, then flush the directory.
 6. Run `polywan reload --if-digest DIGEST --json` with the candidate's digest: the daemon refuses the reload, before doing anything, when the file it reads has another digest (`digest_mismatch`), so that it never applies a file the program did not write.

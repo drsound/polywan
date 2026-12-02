@@ -1,8 +1,10 @@
 # Spikes
 
-Experiments run before the code was written, to establish the kernel, nftables and Rust library behaviour that [SPEC.md](../SPEC.md) relies on (§15, "Experimental basis"), and, from S6 on, the behaviour of the software PolyWAN meets on real systems (WireGuard tools, Tailscale, NetworkManager, OpenVPN, desktops) and the cost of new features. Requirements that rest on one of these observations cite it by identifier (S1, S6a, S8b, ...). S1–S5 were the basis of 2.0; S6–S11 prepare 2.1: some run the released PolyWAN 2.0.0 next to other software, others emulate 2.1's rules by script, as S1 and S2 did.
+These experiments were run before the code was written to establish the kernel, nftables and Rust library behaviour that [SPEC.md](../SPEC.md) relies on (§15, "Experimental basis"). From S6 on, they also establish the cost of new features and the behaviour of the software PolyWAN meets on real systems: WireGuard tools, Tailscale, NetworkManager, OpenVPN and desktops. Requirements that rest on one of these observations cite it by identifier (S1, S6a, S8b, ...). S1–S5 were the basis of 2.0. S6–S11 prepare 2.1: some run the released PolyWAN 2.0.0 next to other software, while others emulate 2.1's rules by script, as S1 and S2 did.
 
-Each spike lives in its own directory with the scripts or crates that reproduce it and a `README.md` that records the environment, what was tested, the observed behaviour and the conclusions, including the changes to the specification they led to (by requirement identifier). The conclusions are incorporated in SPEC.md; the READMEs record the findings as they were observed, so a requirement may since have been refined. S1–S5 were written before the project was renamed PolyWAN: "FTR", `fault-tolerant-router` and the scripts' `ftr` names are the names of that time.
+Each spike lives in its own directory with the scripts or crates that reproduce it and a `README.md`. That `README.md` records the environment, what was tested, the observed behaviour and the conclusions, including the resulting changes to the specification by requirement identifier. The conclusions are incorporated in SPEC.md. Because the READMEs record the findings as they were observed, a requirement may since have been refined. S1–S5 were written before the project was renamed PolyWAN; "FTR", `fault-tolerant-router` and the `ftr` names in the scripts are the names of that time.
+
+In the 2.1 reports, "the owner" is the project's author, and "the reviewers" are the two AI models that reviewed the plans and reports: OpenAI's Codex and Anthropic's Claude Fable.
 
 ## 2.0
 
@@ -39,7 +41,7 @@ The namespace spikes ran on two environments:
 | minimum | Debian 12 | 6.1.0-53 | 1.0.6 | 6.1.0 |
 | latest | Debian 13 with trixie-backports | 7.1.13 | 1.1.3 for S1–S5, 1.1.7 for S6–S11 | 6.15.0 |
 
-The 2.1 READMEs record the minimum kernel's Debian version, 6.1.187-1: kernel facts that changed within the 6.1 stable series depend on it.
+The 2.1 READMEs record the Debian version of the minimum kernel, 6.1.187-1, because kernel facts that changed within the 6.1 stable series depend on it.
 
 Some spikes also ran on other machines:
 
@@ -56,18 +58,20 @@ Each README states the exact versions of the other software it used.
 
 ## Running them
 
-Scripts must run as root on a disposable Linux host. They create network namespaces whose names start with the spike identifier (for example `s1-router`) and remove them on exit; they never touch the host namespace unless their README says so (S6b and S7c run in the host namespace of a desktop; S8b's real-NIC arm moves physical devices into its namespaces and back). Rust crates are standalone (not part of the workspace), use edition 2024 and declare `#![forbid(unsafe_code)]`, except S7a's aya-ebpf variant of the eBPF program, which was written to find out whether it can do without `unsafe` (it cannot).
+The scripts must run as root on a disposable Linux host. They create network namespaces whose names start with the spike identifier, such as `s1-router`, and remove them on exit. They never touch the host namespace unless their README says so: S6b and S7c run in the host namespace of a desktop, and the real-NIC arm of S8b moves physical devices into its namespaces and back.
 
-Before publication, the scripts' comments were edited to remove private names, paths and host names, and a few personal defaults (the desktop user, Wi-Fi profile names, an access point's BSSID, a guard's probe addresses) became variables; host names in raw records were replaced by neutral ones. The SHA-256 recorded in each spike's `REVISION`, `MANIFEST` and output headers is that of the files as executed. Revisions cited as short commit hashes belong to the spikes' development history, which is not published; the files here are their final state.
+The Rust crates are standalone and not part of the workspace. They use edition 2024 and declare `#![forbid(unsafe_code)]`, with one exception: the aya-ebpf variant of the eBPF program in S7a, which was written to find out whether it can do without `unsafe`. It cannot.
+
+Before publication, comments in the scripts were edited to remove private names, paths and host names, and host names in raw records were replaced by neutral ones. For the same reason, a few personal defaults were turned into variables before publication: the desktop user, Wi-Fi profile names, an access point's BSSID and a guard's probe addresses. The SHA-256 recorded in each spike's `REVISION`, `MANIFEST` and output headers is that of the files as executed. Revisions cited as short commit hashes belong to the unpublished development history of the spikes; the files here are their final state.
 
 ## Open points
 
-What the 2.0 spikes left open, none of it needed for 2.0 (each 2.1 spike lists its own):
+Each 2.1 spike lists its own open points. The 2.0 spikes left the following items open, none of them needed for 2.0:
 
-- Upstream contributions to offer (S3): `netlink-proto` reply matching by port id, extended-ack parsing in `netlink-packet-core`, `rtnetlink` `RuleAddRequest::replace()` documentation.
+- Upstream contributions to offer (S3): reply matching by port id in `netlink-proto`, extended-ack parsing in `netlink-packet-core`, and documentation for `RuleAddRequest::replace()` in `rtnetlink`.
 - Relaxing FR-CT-2 for software flowtables (S2), since taken up by S8a and S8b. First, on both environments and families, with full-interface and downlink-only flowtables, and with egress assertions instead of client timeouts:
   1. AS-37 with the FR-REC-3 intermediate states;
-  2. gateway and source replacement, path withdrawal and re-creation, main-bypass routes;
+  2. gateway and source replacement, path withdrawal and re-creation, and main-bypass routes;
   3. policies, drain and UDP (AS-15, AS-16, AS-22) with re-admission after invalidation;
-  4. AS-30 and router traffic with fast-path hits, IPv6 mark-aware reverse-path filtering;
+  4. AS-30 and router traffic with fast-path hits, and IPv6 mark-aware reverse-path filtering;
   5. bridge, VLAN and PPPoE setups, including the direct transmit mode that skips route validation.
