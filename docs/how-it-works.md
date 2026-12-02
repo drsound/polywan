@@ -274,20 +274,7 @@ stateDiagram-v2
     down --> up: rise passed rounds<br/>in a row, or a<br/>roaming hold (carrier<br/>back within 5 s)
 ```
 
-```mermaid
-stateDiagram-v2
-    state up {
-        direction LR
-        passing: every round passes
-        failing: a round failed (fast rounds)
-        passing --> failing: a round fails,<br/>the path stays up
-        failing --> passing: a round passes
-    }
-    [*] --> up: ready at a cold start,<br/>its first round decides
-    [*] --> down: not ready
-    up --> down: fall failed rounds in a row, a failed deciding round,<br/>or not ready
-    down --> up: rise passed rounds in a row,<br/>or a roaming hold: carrier back within 5 s
-```
+A path that loses readiness needs `rise` passed rounds to come back. The one exception is the **roaming hold**: when a Wi-Fi client roams between access points, it loses its carrier for a fraction of a second up to about 3 s while its addresses and gateway stay unchanged. If a path was `up` when its carrier dropped, it comes back `up` at once (reason `carrier_restored`) provided the carrier returns within 5 s on the same device, none of its addresses were removed in the meantime, and its gateway was kept throughout; the 5 s window is measured on the clock that includes suspend, so a suspend never looks short. A round then runs at once to check the path, and if that round fails, the path goes `down` again at once without waiting for `fall`. The loss itself still takes the path's routes out within a second, and the return puts them back within a second. Anything else during the loss, such as an address or the default route being removed and added again (even with the same value), the device being replaced, or a carrier loss longer than 5 s, requires the ordinary `rise`.
 
 Once a path has come back through the hold, a later carrier loss is held only if the path has been `up` without interruption for at least a minute. A cable or modem that drops the link every few seconds is therefore held once, then stays `down` until it is stable for `rise` rounds, instead of coming back and dropping its connections on every reconnection. The same applies to roaming: a laptop that changes access point more than once a minute while walking through an office with many of them gets the hold at most once a minute, and the other roams cost the ordinary `rise`. PolyWAN forgets past holds when it restarts.
 
