@@ -231,7 +231,7 @@ async fn collect_all(o: &Options, now: SystemTime) -> Collected {
         _ => None,
     };
     // As root, what the file names (its nft_path) is used only when the
-    // file passes the startup's trust checks (FR-CFG-5, 19h A4); otherwise
+    // file passes the startup's trust checks (FR-CFG-5); otherwise
     // the default nft runs, and the check section says why.
     let trusted = valid
         .as_ref()
@@ -648,7 +648,7 @@ fn render_all(o: &Options, c: &Collected, r: &mut Redactor) -> (String, bool) {
             }
         ));
         s.line(&format!(
-            "redaction: {}hardware addresses become <mac-N>, mail addresses <email-N>, the servers PolyWAN reports <name-N>, the host's names <hostname> (also where an interface or object name matches), USB serial numbers <serial number>, hook arguments <argument removed>, credentials and keys <credential removed> and <private key removed>; private and link-local addresses, interface names and the configured names are kept.",
+            "redaction: {}hardware addresses become <mac-N>, mail addresses <email-N>, the servers PolyWAN reports <name-N>, the host's names <hostname> (also where an interface or object name matches), USB serial numbers <serial number>, hook arguments <argument removed>, credentials and keys <credential removed> and <private key removed>; private and link-local addresses, interface names (except the hardware address in a name formed from it, enx<mac-N>) and the configured names are kept.",
             if s.r.keeps_addresses() {
                 "public IP addresses are kept (--keep-addresses); "
             } else {

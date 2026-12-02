@@ -308,20 +308,23 @@ impl Redactor {
 
     /// A JSON value redacted as values: every string (keys included), never
     /// numbers; two keys that become equal keep both, the later suffixed.
+    /// Each key's next suffix is remembered, so that many keys that become
+    /// one cost linear time.
     pub fn json(&mut self, v: &Value) -> Value {
         match v {
             Value::String(s) => Value::String(self.text(s)),
             Value::Array(a) => Value::Array(a.iter().map(|e| self.json(e)).collect()),
             Value::Object(o) => {
                 let mut out = serde_json::Map::new();
+                let mut next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
                 for (k, e) in o {
                     let mut key = self.text(k);
                     if out.contains_key(&key) {
                         let base = key.clone();
-                        let mut n = 2;
+                        let n = next.entry(base.clone()).or_insert(2);
                         while out.contains_key(&key) {
                             key = format!("{base}~{n}");
-                            n += 1;
+                            *n += 1;
                         }
                     }
                     let value = match e {
@@ -423,12 +426,15 @@ fn serials(text: &str, hits: &mut Vec<Hit>) {
 /// (g): an interface name that systemd formed from a hardware address,
 /// `enx` followed by its twelve hexadecimal digits (the name USB network
 /// devices get from 73-usb-net-by-mac.link): the digits, named like the
-/// same address elsewhere (`enx<mac-1>`), the name otherwise kept.
+/// same address elsewhere (`enx<mac-1>`), the name otherwise kept. Any
+/// byte but a letter or a digit delimits it, an underscore included, so
+/// that the name is found inside other names too (`wan_enx<mac-1>_v4`).
 fn enx_names(text: &str, hits: &mut Vec<Hit>) {
     let h = text.as_bytes();
+    let alnum = |b: u8| b.is_ascii_alphanumeric();
     for (at, _) in text.match_indices("enx") {
         let (start, end) = (at + 3, at + 15);
-        if (at > 0 && word(h[at - 1])) || end > h.len() || (end < h.len() && word(h[end])) {
+        if (at > 0 && alnum(h[at - 1])) || end > h.len() || (end < h.len() && alnum(h[end])) {
             continue;
         }
         if !h[start..end].iter().all(|b| is_hex(*b)) {

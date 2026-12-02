@@ -335,7 +335,44 @@ fn interface_names_formed_from_a_hardware_address() {
             c.text("\"interface\": \"enx02a178602b71\""),
             "\"interface\": \"enx<mac-2>\""
         );
+        // Inside other names: nftables names join with underscores.
+        assert_eq!(
+            c.text("set wan_enxD037450A1B2C_v4 _enx02a178602b71"),
+            "set wan_enx<mac-1>_v4 _enx<mac-2>"
+        );
     }
+}
+
+/// Many keys that become one keep every value, in linear time: the case
+/// spellings of one enx name all become the same placeholder.
+#[test]
+fn colliding_json_keys_keep_every_value() {
+    let digits = "abcdefabcdef";
+    let mut o = serde_json::Map::new();
+    for bits in 0..1u32 << 12 {
+        let key: String = digits
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| {
+                if bits >> i & 1 == 1 {
+                    ch.to_ascii_uppercase()
+                } else {
+                    ch
+                }
+            })
+            .collect();
+        o.insert(format!("enx{key}"), Value::from(bits));
+    }
+    let mut c = Redactor::new(false);
+    let t = std::time::Instant::now();
+    let out = c.json(&Value::Object(o));
+    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+    let out = out.as_object().unwrap();
+    assert_eq!(out.len(), 1 << 12);
+    assert!(out.contains_key("enx<mac-1>") && out.contains_key("enx<mac-1>~4096"));
+    let mut values: Vec<u64> = out.values().map(|v| v.as_u64().unwrap()).collect();
+    values.sort_unstable();
+    assert!(values.iter().copied().eq(0..1u64 << 12));
 }
 
 /// A USB serial number of the interfaces' fixed-name advice is redacted,

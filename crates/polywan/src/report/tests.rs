@@ -246,6 +246,61 @@ fn the_report_redacts_every_section_with_one_context() {
     assert_eq!(gateway, 6);
 }
 
+/// An interface name formed from a hardware address, in every section and
+/// whatever its case or the form of the address, becomes one placeholder,
+/// also with the addresses kept (FR-API-9 (g)).
+#[test]
+fn interface_names_formed_from_a_hardware_address_in_every_section() {
+    const NAME: &str = "enxA0CEC8123456";
+    let mut c = collected();
+    let config = CONFIG.replace("eth0", NAME);
+    c.config = ConfigFile::Read {
+        capture: Capture {
+            bytes: config.as_bytes().to_vec(),
+            digest: crate::config::digest(config.as_bytes()),
+        },
+        size: config.len() as u64,
+        modified: None,
+    };
+    c.status = Ok(serde_json::json!({
+        "uplinks": {"enxa0cec8123456": {"interface": NAME, "mac": "a0:ce:c8:12:34:56"}},
+    }));
+    c.routes
+        .lines
+        .push(format!("ipv4 default via 192.168.8.1 dev {NAME} proto dhcp table main"));
+    c.nft = Ok(format!(
+        "table inet polywan {{\n\tset wan_{}_v4 {{\n\t\ttype ipv4_addr\n\t}}\n\tflowtable ft {{\n\t\tdevices = {{ {NAME}.10 }}\n\t}}\n}}",
+        NAME.to_lowercase()
+    ));
+    c.journal = Journal::Read {
+        lines: vec![format!(
+            "2026-11-14T00:00:00.000Z info carrier of /sys/class/net/{NAME}/carrier is 1"
+        )],
+        left_out: 0,
+        warnings: vec![],
+    };
+    for keep in [false, true] {
+        let mut r = context(&c, keep);
+        let (report, _) = render_all(&options(), &c, &mut r);
+        let lower = report.to_lowercase();
+        for gone in ["a0cec8123456", "a0:ce:c8:12:34:56"] {
+            assert!(!lower.contains(gone), "{gone} in\n{report}");
+        }
+        for name in ["Status", "Configuration", "Rules and routes", "nftables", "Journal"] {
+            assert!(section_of(&report, name).contains("enx<mac-1>"), "{name}:\n{report}");
+        }
+        assert!(
+            section_of(&report, "Status").contains("\"mac\": \"<mac-1>\""),
+            "{report}"
+        );
+        assert!(
+            section_of(&report, "nftables").contains("wan_enx<mac-1>_v4"),
+            "{report}"
+        );
+        assert!(section_of(&report, "nftables").contains("enx<mac-1>.10"), "{report}");
+    }
+}
+
 #[test]
 fn keep_addresses_keeps_public_addresses_only() {
     let c = collected();
