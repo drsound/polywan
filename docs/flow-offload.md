@@ -64,12 +64,17 @@ PolyWAN triggers a retirement on its own changes (reloads, policy and selection 
 A forwarded connection thus moves between the two paths, as often as changes require:
 
 ```mermaid
-flowchart LR
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+flowchart TD
     new(["New eligible forwarded connection"]) --> normal
-    normal["Normal path<br/>every packet passes PolyWAN's marks, the routing, every forward chain and the NAT"]
-    fast["Accelerated<br/>its packets go through the flowtable, with the route and the NAT it had when admitted"]
-    normal -- "admission: its next packet in the<br/>original direction, after packets<br/>passed in both directions" --> fast
-    fast -- "retirement:<br/>a change could route or<br/>filter it differently" --> normal
+    normal["<b>Normal path</b><br/>every packet passes PolyWAN's marks,<br/>the routing, every forward chain and the NAT"]
+    fast["<b>Accelerated</b><br/>its packets go through the flowtable, with<br/>the route and the NAT it had when admitted"]
+    normal -- "<b>admission</b><br/>its next packet in the<br/>original direction, after<br/>established packets passed<br/>both ways on this pair<br/>of interfaces" --> fast
+    fast -- "<b>retirement</b><br/>a change could route<br/>or filter it differently" --> normal
+    classDef pw fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef ok fill:#dcfce7,stroke:#16a34a,color:#111827
+    class normal pw
+    class fast ok
 ```
 
 What this means for connections:

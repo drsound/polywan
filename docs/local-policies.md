@@ -7,18 +7,25 @@ Groups require cgroup v2 and the kernel's BPF support, and are unavailable on Ra
 From who opens a connection to the line it takes:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 flowchart TD
     user["user<br/>an account's connections"]
     unit["unit<br/>a systemd service or slice"]
-    launcher["launcher<br/>programs started with polywan launch"]
+    launcher["launcher<br/>programs started<br/>with polywan launch"]
     app["application<br/>a desktop application"]
-    unit & launcher & app --> group["Group<br/>their control groups: every socket created there is marked"]
+    unit & launcher & app --> group["Group<br/>their control groups:<br/>every socket created there is marked"]
     user --> policy
-    group --> policy["The first local policy that matches decides"]
+    group --> policy["The first local policy<br/>that matches decides"]
     policy --> sel{{"Its selection has a selected line?"}}
-    sel -- yes --> line["Through its selected line or lines"]
-    sel -- "no, falling through" --> def["The default stage, like connections no policy claims"]
+    sel -- yes --> line["Through one of<br/>its selected lines"]
+    sel -- "no, falling through" --> def["The default stage, like<br/>connections no policy claims"]
     sel -- "no, terminal" --> rej["Refused"]
+    classDef pw fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef ok fill:#dcfce7,stroke:#16a34a,color:#111827
+    classDef no fill:#fee2e2,stroke:#dc2626,color:#111827
+    class policy pw
+    class line ok
+    class rej no
 ```
 
 ## Limits of local policies
@@ -84,10 +91,11 @@ sequenceDiagram
         A-->>S: success
         S->>U: starts the main process
         Note over U: its sockets are marked<br/>from the first
-    else unattached (groups unavailable, a conflict, no answer in time)
+    else unattached
+        Note over P: groups unavailable, a conflict,<br/>or a group that is not terminal<br/>whose manager is slow to answer
         P-->>A: unattached
         Note over S,U: With --fail-closed (a terminal policy) the service does not start.<br/>Without it, it starts without its group, with a warning.
-    else refused
+    else final refusal
         P-->>A: refused
         Note over S,U: The service does not start.
     end

@@ -101,13 +101,20 @@ When the mail program fails, PolyWAN keeps that message and every other message 
 The path of a notification with the default settings, from the event to the mail program's acceptance:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 flowchart TD
-    ev(["Selected events"]) --> batch["Collected for 30 seconds into one message"]
-    batch -- "at most 20 ordinary messages an hour" --> wait["Waiting, at most 8 messages"]
-    wait --> run["The mail program runs: one message at a time, 60 seconds to accept it"]
+    ev(["Selected events"]) --> batch["Collected for 30 seconds<br/>into one message"]
+    batch -- "at most 20 ordinary<br/>messages an hour" --> wait["Waiting<br/>at most 8 messages"]
+    wait --> run["<b>The mail program runs</b><br/>one message at a time,<br/>60 seconds to accept it"]
     run -- "exit status 0" --> ok(["Accepted"])
-    run -- "fails" --> delayed["Delayed<br/>one combined message, which later ones join"]
-    delayed -- "retried after 1, 5 and 15 minutes, then every 15 minutes; sooner when a line comes back, at most once a minute" --> run
+    run -- "fails" --> delayed["<b>Delayed</b><br/>one combined message,<br/>which later ones join"]
+    delayed -- "retried after 1, 5 and<br/>15 minutes, then every<br/>15 minutes; sooner when a<br/>line comes back, unless an<br/>outage summary is being<br/>collected" --> run
+    classDef pw fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef ok fill:#dcfce7,stroke:#16a34a,color:#111827
+    classDef wait fill:#fef3c7,stroke:#d97706,color:#111827
+    class run pw
+    class ok ok
+    class delayed wait
 ```
 
 While attempts fail, `polywan status --json` shows under `notifications.email` the number of delayed messages and the time at which sending began to fail, and that the last attempt failed. The warning [`email_failing`](limits.md#email_failing) names the remedy, the mail program's error is in the log (`journalctl -u polywan`), and `polywan notify-test` tries the mail program at once. `polywan_notifications_delayed` counts the delayed messages and `polywan_notifications_failed_total{channel="email"}` every failed attempt.
