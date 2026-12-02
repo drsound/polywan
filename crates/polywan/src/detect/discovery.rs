@@ -54,8 +54,7 @@ pub fn missing_prefixes(
         // the kernel notifies it up, with its carrier and still
         // `LOWERLAYERDOWN`, before it adds the connected routes of its
         // addresses, and operationally up (the link watch, under the same
-        // lock) only after (measured on 6.1; the intermittent-failures
-        // register, AS-41 G6).
+        // lock) only after (measured on 6.1, in AS-41's runs).
         if !link.usable() || operationally_down(link) {
             continue;
         }

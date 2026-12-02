@@ -1007,7 +1007,7 @@ mod tests {
         assert!(!candidate(&zoned, &path(Some(false)), &plan, &main), "a zone");
     }
 
-    /// D13's attribution: one uplink's value on every entry, all in the
+    /// The attribution: one uplink's value on every entry, all in the
     /// default zone.
     #[test]
     fn a_transport_names_its_line_only_when_single() {

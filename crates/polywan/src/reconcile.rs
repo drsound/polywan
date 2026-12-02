@@ -646,8 +646,8 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
     ops
 }
 
-/// The kinds of the kill switch's routing artifacts (FR-KS-8
-/// D11): the way out of the transports, which is the only way out under the
+/// The kinds of the kill switch's routing artifacts (FR-KS-8):
+/// the way out of the transports, which is the only way out under the
 /// kill switch: the escapes, the foreign-mark pairs, and every landing their
 /// `goto` rules target; the final guard (B + 699), without which a lookup
 /// that no PolyWAN table answers continues to the main table and can follow
@@ -690,7 +690,7 @@ pub fn kill_switch_kinds(layout: Layout) -> BTreeSet<RuleKind> {
 /// elements stay in the table until the escapes are gone (FR-REC-2). Only rules
 /// with an escape's whole shape count, and only a
 /// non-zero selector: a stray rule at an escape's priority never puts an
-/// element into the kill switch's transport sets (PKC-15).
+/// element into the kill switch's transport sets.
 pub fn escaped_transports(system: &System, layout: Layout, protocol: u8) -> BTreeSet<(u32, u32)> {
     system
         .rules

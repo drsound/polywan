@@ -416,7 +416,7 @@ async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: D
         // Nothing of its process group may still commit once it is retired:
         // the group is killed once the child has exited and
         // before it is reaped, while its PID, so the group's number, cannot
-        // be taken by another process (as 19h C2 for hooks).
+        // be taken by another process.
         let killed = match child_pid {
             Some(pid) if crate::subprocess::exited_unreaped(pid).await => {
                 kill_group(pid);
@@ -709,7 +709,7 @@ fn ours(f: &Value) -> bool {
 }
 
 /// A listed flowtable's devices: a single device is a string in the JSON
-/// listing, several are an array (S2 F14).
+/// listing, several are an array (S2).
 fn devices_of(dev: Option<&Value>) -> Vec<String> {
     match dev {
         Some(Value::String(d)) => vec![d.clone()],
@@ -1060,7 +1060,7 @@ async fn json(nft: &Path, args: &[&str]) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("nft JSON: {e}"))
 }
 
-/// Removes the `metainfo` object and every `handle` (S2 F9) and zeroes the
+/// Removes the `metainfo` object and every `handle` (S2) and zeroes the
 /// counters (FR-REC-6): the listing of an identical table then compares
 /// equal across replacements and while traffic flows.
 pub fn normalize(mut v: Value) -> Value {
@@ -1307,7 +1307,7 @@ pub fn assigns(listing: &Value, family: &str, interface: &str, value: u32) -> bo
 }
 
 /// Interfaces listed by flowtables, by table (FR-CT-2). A single device is
-/// a string in the JSON listing, several are an array (S2 F14).
+/// a string in the JSON listing, several are an array (S2).
 pub fn flowtable_devices(ruleset: &Value) -> Vec<(String, String)> {
     let mut v = Vec::new();
     for o in objects(ruleset) {

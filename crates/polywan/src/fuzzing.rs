@@ -1,9 +1,8 @@
-//! The entry points of the fuzz targets (`fuzz/`, R3 of the release
-//! plan): one function per target, taking the fuzzer's bytes and calling
-//! the production parsers of an input from outside the process the way
-//! their callers do, without I/O. A panic is a finding; so is a broken
-//! property where one is checked. Where a target covers several parsers,
-//! its first byte selects one.
+//! The entry points of the fuzz targets (`fuzz/`): one function per target,
+//! taking the fuzzer's bytes and calling the production parsers of an input
+//! from outside the process the way their callers do, without I/O. A panic is a
+//! finding; so is a broken property where one is checked. Where a target covers
+//! several parsers, its first byte selects one.
 //!
 //! Not an API (hidden from the documentation); the binary never calls it,
 //! so the linker leaves it out of the release build (`tests/gate.sh

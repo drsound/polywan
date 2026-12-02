@@ -1,4 +1,4 @@
-//! M1 acceptance scenarios (SPEC.md §14.3), IPv4, with the daemon
+//! Acceptance scenarios (SPEC.md §14.3), IPv4, with the daemon
 //! under test (`POLYWAN_DAEMON_BIN`) in the router namespace.
 //!
 //! They need root and the harness tools: `tests/vm/run-suite.sh`.
@@ -1261,7 +1261,7 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
     // defect, or a repair planned before the fourth removal was seen)
     // unless a full reconciliation (the periodic one, or one after lost
     // notifications) made it: the daemon logs one before its pass, and the
-    // log is read before each look at the rules (register G2, G6 min).
+    // log is read before each look at the rules.
     let window = Instant::now();
     let mut back = None;
     while window.elapsed() < Duration::from_millis(1500) {
@@ -2895,8 +2895,8 @@ fn as21_router_originated_traffic(fam: Family) -> Result<()> {
     t.clear_provider_rules(Uplink::C)?;
     // Its path route withdrawn: an IPv4 point-to-point path needs only its
     // address, so the address goes, and traffic bound to ppp0 still goes to
-    // the peer, through ppp0 only (§4.1.1). An IPv6 path needs a gateway
-    // (Q12): the Router Advertisement route goes, and the source guard of
+    // the peer, through ppp0 only (§4.1.1). An IPv6 path needs a gateway:
+    // the Router Advertisement route goes, and the source guard of
     // ppp0's address rejects the bound traffic.
     if fam == Family::V4 {
         let c = address(&t, fam, Uplink::C)?;

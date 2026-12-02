@@ -333,8 +333,7 @@ pub struct Runtime {
     pub xfrm_ready: bool,
     /// Whether the running subscription found no IPsec netlink interface,
     /// and whether the older PF_KEY interface was present at the last read
-    /// of offload's inputs: both make `offload_ipsec_unfollowed` (night
-    /// decision 28).
+    /// of offload's inputs: both make `offload_ipsec_unfollowed`.
     pub xfrm_unavailable: bool,
     pub pfkey: bool,
     /// PolyWAN's own failures (FR-OFL-9): whether the
@@ -382,8 +381,7 @@ pub struct Runtime {
     pub removal_failed: bool,
     pub failed_check: bool,
     /// The UDP stream timeout and the flowtable's UDP timeout last read
-    /// (seconds, PolyWAN's namespace), on a kernel before 6.14 only (night
-    /// decision 22).
+    /// (seconds, PolyWAN's namespace), on a kernel before 6.14 only.
     pub udp_timeouts: Option<(u64, u64)>,
     /// The evidence sets' failed updates (FR-OFL-4), the last sample of
     /// their occupancy and of the flowtable's connections, when the last
@@ -799,8 +797,8 @@ pub fn link_retires(old: &crate::netlink::msg::ObservedLink, new: &crate::netlin
 }
 
 /// Whether a resynchronisation's dump shows other routes, rules or
-/// nexthop objects than the view had (FR-OFL-5's re-reads
-/// F15): every fact of a route that a forwarding decision reads, its
+/// nexthop objects than the view had (FR-OFL-5's re-reads):
+/// every fact of a route that a forwarding decision reads, its
 /// remaining lifetime excepted (a countdown or a refresh decides nothing;
 /// a route that expires is gone from the dump).
 pub fn routing_differs(old: &crate::system::System, new: &crate::system::System) -> bool {

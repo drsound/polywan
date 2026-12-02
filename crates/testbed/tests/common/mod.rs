@@ -116,7 +116,7 @@ pub fn serve_in(t: &Topology, node: Node) -> Result<std::process::Child> {
 
 /// The configuration of a scenario variant over `uplinks`: IPv4 alone for
 /// the IPv4 variant; both families for the IPv6 variant, so that IPv6's
-/// artifacts coexist with IPv4's (the dual-stack variants of M2).
+/// artifacts coexist with IPv4's (the dual-stack variants).
 pub fn stack(fam: Family, uplinks: &[UplinkSpec]) -> String {
     polywan::config(uplinks, stack_families(fam), &HealthSpec::fast(), "", "")
 }
@@ -712,9 +712,8 @@ fn in_router<T: Send + 'static>(t: &Topology, f: impl FnOnce() -> Result<T> + Se
     .map_err(|_| anyhow::anyhow!("the reader in the router namespace panicked"))?
 }
 
-/// The router namespace's nftables generation (the D15 fixtures' capture:
-/// read before the listings, so that the kernel's dumps can be checked
-/// against them).
+/// The router namespace's nftables generation (the fixtures' capture: read before the
+/// listings, so that the kernel's dumps can be checked against them).
 pub fn nft_generation(t: &Topology) -> Result<u32> {
     in_router(t, || {
         ::polywan::netlink::nftables::generation_blocking().map_err(|e| anyhow::anyhow!("generation: {e}"))
@@ -722,7 +721,7 @@ pub fn nft_generation(t: &Topology) -> Result<u32> {
 }
 
 /// The kernel's dumps of the rules of iptables-nft's tables in the router
-/// namespace, as the D15 fixtures keep them: `[family, table, [datagram
+/// namespace, as the fixtures keep them: `[family, table, [datagram
 /// in hex…]]` for `filter`, `nat`, `mangle`, `raw` and `security` of `ip`
 /// and `ip6` (an absent table dumps no rule).
 pub fn xt_dumps(t: &Topology) -> Result<serde_json::Value> {

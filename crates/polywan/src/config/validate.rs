@@ -1764,7 +1764,7 @@ pub fn check_socket_path(path: &Path) -> Result<(), String> {
     {
         return Err("must name a file, without \".\" or \"..\" components".into());
     }
-    // The path reaches the handshake drop-ins' command lines (19h A3).
+    // The path reaches the handshake drop-ins' command lines.
     if path.as_os_str().as_encoded_bytes().iter().any(u8::is_ascii_control) {
         return Err("must not contain control characters".into());
     }

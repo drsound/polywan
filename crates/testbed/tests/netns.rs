@@ -51,7 +51,7 @@ fn router_ping(t: &Topology, uplink: Uplink, dst: IpAddr) -> Result<bool> {
 /// Steers LAN traffic of both families through one uplink with a rule and
 /// a table outside PolyWAN's default ranges (priority 90, table 90), and
 /// masquerades it: these checks of the harness run without the daemon,
-/// which routes only IPv4 until M2.
+/// which at that point routes only IPv4.
 fn steer_lan(t: &Topology, uplink: Uplink) -> Result<()> {
     let r = t.router();
     clear_steering(t)?;

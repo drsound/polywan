@@ -108,7 +108,7 @@ pub enum Failed {
 }
 
 /// The path of PolyWAN's own binary as the kernel reports it, without the
-/// ` (deleted)` an upgrade's replaced file shows (C7: paths, never inodes).
+/// ` (deleted)` an upgrade's replaced file shows (paths, never inodes).
 pub fn own_binary() -> Option<String> {
     let p = std::fs::read_link("/proc/self/exe").ok()?;
     let s = p.to_str()?;
@@ -149,7 +149,7 @@ pub fn expected(cfg: &Config) -> (BTreeMap<String, Expected>, Vec<String>) {
 }
 
 /// The handshakes read from a file that is TOML but not a valid
-/// configuration (FR-GRP-2, 19h A2), so that a rejected edit followed by a
+/// configuration (FR-GRP-2), so that a rejected edit followed by a
 /// manager reload or a boot keeps a terminal service's start block. Every
 /// `[[policy]]` table whose `unit` names a service registers it,
 /// whatever else the file holds; `--fail-closed` when one of its tables is

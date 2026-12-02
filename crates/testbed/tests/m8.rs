@@ -1099,7 +1099,7 @@ fn as41_a_downlink_prefix_at_runtime(fam: Family) -> Result<()> {
     // The report tells a transient finding (raised, then ended: the link
     // seen up with its address before its connected route) from a lasting
     // one: the events with their times, and the daemon's lines since the
-    // link came up (intermittent-failures register, G6 min).
+    // link came up.
     let events: Vec<String> = f
         .events_json(cursor)?
         .into_iter()

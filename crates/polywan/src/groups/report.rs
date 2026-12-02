@@ -56,8 +56,7 @@ pub fn status(s: &Snapshot) -> GroupsStatus {
                     .attached
                     .iter()
                     .map(|a| AttachedCgroup {
-                        // A user names a slice of their manager anything (C3,
-                        // L1).
+                        // A user names a slice of their manager anything.
                         cgroup: crate::status::text(&a.cgroup),
                         unit: a.unit.clone(),
                         in_place: a.in_place,
@@ -483,7 +482,7 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
             since.clone(),
         )));
     }
-    // One finding per launch, naming its scopes (F13: a finding is one
+    // One finding per launch, naming its scopes (a finding is one
     // object, the launch).
     let mut by_launch: BTreeMap<&str, Vec<&NotFollowed>> = BTreeMap::new();
     for n in &s.not_followed {

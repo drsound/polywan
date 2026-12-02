@@ -1039,7 +1039,7 @@ mod tests {
                 ),
             ),
             // An uplink named beside a mark; a range across the
-            // LAN (R19); a set less an exclusion (R20).
+            // LAN; a set less an exclusion.
             (
                 "inet marked",
                 &format!(

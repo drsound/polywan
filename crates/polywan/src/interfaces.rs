@@ -1,7 +1,6 @@
-//! `polywan interfaces [--json]` (§9, FR-CFG-12,
-//! C10, R2-6): the machine's network interfaces, read-only, without the
-//! daemon: one netlink dump of the links, the addresses and the main
-//! table's routes, as the Observer reads them.
+//! `polywan interfaces [--json]` (§9, FR-CFG-12): the machine's network
+//! interfaces, read-only, without the daemon: one netlink dump of the links,
+//! the addresses and the main table's routes, as the Observer reads them.
 //!
 //! The kind comes from `IFLA_INFO_KIND` (bridge, VLAN, WireGuard, the
 //! tunnels), PPP from the link type, Wi-Fi from sysfs (`wireless` or
@@ -340,7 +339,7 @@ fn kind_of(l: &ObservedLink, wifi: impl Fn(&str) -> bool) -> &'static str {
 /// `permanent_mac = "…"` when the matcher would match this device alone by
 /// its permanent address and the device did not choose that address
 /// (`chosen`), `interface = "…"` otherwise, when the configuration
-/// accepts its name (C11; such a name needs no quoting).
+/// accepts its name (such a name needs no quoting).
 fn line_for(l: &ObservedLink, links: &BTreeMap<u32, ObservedLink>, chosen: bool) -> Option<String> {
     if !chosen && let Some(Ok(mac)) = l.permanent_address.as_deref().map(<[u8; 6]>::try_from) {
         let identity = Identity::PermanentMac(MacAddr(mac));
@@ -768,7 +767,7 @@ mod tests {
         }
     }
 
-    /// AS-99 (D10, C10, R2-6): kinds, addresses and their notes, the line
+    /// AS-99: kinds, addresses and their notes, the line
     /// to copy only when the matcher accepts it alone, roles through the
     /// matcher, default routes of main.
     #[test]
@@ -991,7 +990,7 @@ mod tests {
         );
     }
 
-    /// A phone's USB tethering (H2, AS-99): a USB device whose permanent
+    /// A phone's USB tethering (AS-99): a USB device whose permanent
     /// address is locally administered is never offered `permanent_mac`;
     /// named `enx` and that address, it gets the fixed-name advice (by its
     /// serial number, by its vendor without a plain one, phone1 when phone0

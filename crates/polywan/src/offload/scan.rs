@@ -855,7 +855,7 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// The findings of a reached rule (FR-OFL-7, O5).
+    /// The findings of a reached rule (FR-OFL-7).
     #[allow(clippy::too_many_arguments)]
     fn judge(
         &mut self,

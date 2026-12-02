@@ -1,4 +1,4 @@
-//! TCX programs on the way out of a flowtable device (limit FW11): BPF programs
+//! TCX programs on the way out of a flowtable device: BPF programs
 //! attached with `BPF_TCX_EGRESS` (Linux
 //! 6.6+) are not traffic-control objects, so the traffic-control reading
 //! cannot see them, and one may classify by the packet mark that
@@ -22,7 +22,7 @@ use aya::programs::tc::{SchedClassifier, TcAttachType, TcError};
 use crate::netlink::tc::{Classifier, Verdict};
 use crate::offload::kernel::Release;
 
-/// Whether the reading may call `bpf()` (F1: never before an availability
+/// Whether the reading may call `bpf()` (never before an availability
 /// child survived one in the daemon's current sandbox).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gate {
@@ -172,7 +172,7 @@ mod tests {
         }
     }
 
-    /// C8's measured answers, classified.
+    /// The measured answers, classified.
     #[test]
     fn fw11_tcx_answers() {
         let k71 = Release::from_sources(None, "#1 SMP PREEMPT_DYNAMIC Debian 7.1.13-1", "7.1.13+deb13-amd64").unwrap();

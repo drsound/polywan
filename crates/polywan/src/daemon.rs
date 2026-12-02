@@ -858,7 +858,7 @@ fn replace_logging(old: &mut Vec<Finding>, new: Vec<Finding>, log: impl Fn(&Find
     true
 }
 
-/// The log line of an emitted event (FR-EV-3, E9): one per event, the
+/// The log line of an emitted event (FR-EV-3): one per event, the
 /// damped ones as damped (FR-EV-4), so that the log sees the events the
 /// ring and the notifiers see. `apply_failed` keeps its line where it fails,
 /// which also carries the error the event leaves out (FR-API-2), and
@@ -1099,7 +1099,7 @@ struct Daemon {
     status_dirty: bool,
     started: std::time::SystemTime,
     /// Artifacts a third party removed, by kind and name, each reported as
-    /// repaired once a pass leaves nothing to do (FR-COEX-3, E7).
+    /// repaired once a pass leaves nothing to do (FR-COEX-3).
     repairs: Vec<(RepairedKind, Removed)>,
     /// The totals of FR-MET-2, shared with the metrics' scrape.
     totals: Arc<Mutex<crate::metrics::Totals>>,
@@ -1227,8 +1227,8 @@ struct Daemon {
     selected: BTreeMap<(Number, Family), select::Selected>,
     drained: BTreeSet<UplinkId>,
     route_failed: BTreeMap<PathKey, (String, RouteFailure)>,
-    /// Offload's runtime: off, inactive and
-    /// suspended are its states.
+    /// Offload's runtime: its state is active, suspended, inactive (`off`
+    /// among the reasons) or removal_failed.
     offload: crate::offload::Runtime,
     /// A reload committed whose generation is not applied yet: its
     /// retirement follows (FR-OFL-5).
@@ -1238,8 +1238,7 @@ struct Daemon {
     /// A retirement just completed: the next pass that finds the nftables
     /// lane free goes before the next retirement, so that one waiting
     /// application of PolyWAN's dispatches first and retirements never
-    /// hold the lane back to back (FR-OFL-5; security
-    /// M1 of 3b1).
+    /// hold the lane back to back (FR-OFL-5).
     retire_yield: bool,
     /// Routing notifications were lost, or a dump was interrupted: owed
     /// until a resynchronisation's dump completes uninterrupted (FR-OFL-9's
@@ -1298,7 +1297,7 @@ struct Daemon {
     /// handshake checks confirm them (FR-GRP-2).
     groups_seq: u64,
     group_findings: Vec<Finding>,
-    /// Whether the traffic-control reading may call `bpf()` (F1, FW11).
+    /// Whether the traffic-control reading may call `bpf()`.
     tc_gate: crate::groups::tcx::Gate,
     /// The WireGuard servers given by name (FR-KS-9), the read in flight,
     /// and their findings.
@@ -1524,7 +1523,7 @@ fn link_event(uplink: &str, family: Family, old: LinkState, new: LinkState, fail
     NewEvent::new(EventBody::PathLinkChanged { old, new, failure }, message).path(uplink, family)
 }
 
-/// `path_address_changed`: the source and the local addresses (E8: the
+/// `path_address_changed`: the source and the local addresses (the
 /// source last observed on a ready path).
 fn address_event(
     uplink: &str,
@@ -3854,10 +3853,9 @@ impl Daemon {
     }
 
     /// The devices below the configured interfaces on the observed system,
-    /// the PPP devices as the last read identified them (FR-CT-2, night
-    /// decision 26): a configured PPP device not read yet has nothing below
-    /// it until it is. A reload identifies its proposed configuration's
-    /// own (`worker::ReloadContext`).
+    /// the PPP devices as the last read identified them (FR-CT-2): a configured
+    /// PPP device not read yet has nothing below it until it is. A reload
+    /// identifies its proposed configuration's own (`worker::ReloadContext`).
     fn devices_below(&self) -> BTreeMap<String, Vec<crate::offload::eligible::Below>> {
         let names = nft::Snapshot::of(&self.cfg, &self.identification);
         let configured = crate::offload::Runtime::ppp_configured(&names, &self.system.links);
@@ -4276,7 +4274,7 @@ impl Daemon {
             self.evidence_failures(now, &packets);
         }
         if self.cfg.routing.overlay_kill_switch {
-            // FR-MET-2's totals from the start (M2), by the epoch of the
+            // FR-MET-2's totals from the start, by the epoch of the
             // table the reading listed.
             let named: BTreeMap<String, u64> = packets
                 .iter()
@@ -5077,8 +5075,8 @@ impl Daemon {
             .any(|f| f.devices.iter().any(|d| d == name))
     }
 
-    /// What the neighbour subscription forwards (FR-OFL-5
-    /// D6), only the watched devices' entries: a different
+    /// What the neighbour subscription forwards (FR-OFL-5),
+    /// only the watched devices' entries: a different
     /// link-layer address, another port, or an unknown address while the
     /// cache may miss one, retires; a dump's parts fill without retiring,
     /// and its end lets offload install its objects (the first) and
@@ -5105,7 +5103,7 @@ impl Daemon {
             Neighbours::DumpBegins => rt.neigh.dump_begins(),
             // A dump that finds another value than the cache's retires.
             // Only the devices watched throughout the dump: one dropped
-            // since it began may have changed meanwhile (R33).
+            // since it began may have changed meanwhile.
             Neighbours::Dump(entries) => {
                 for e in entries {
                     if rt.neigh_watched.contains(&e.device()) && rt.neigh.observe(e.clone(), false, true) {
@@ -5503,8 +5501,7 @@ impl Daemon {
     /// zero lifetime are notified. A route of the kernel's Router
     /// Advertisement protocol counts even without a known expiry: a read
     /// within a clock tick of the expiry shows none. A report's entries
-    /// make one pass, and each interface's tables are looked up once
-    /// (19h C1).
+    /// make one pass, and each interface's tables are looked up once.
     fn router_advertisements(&mut self, report: Vec<crate::ra::Advertisement>) {
         let mut interfaces = BTreeSet::new();
         for a in report {
@@ -5819,7 +5816,7 @@ impl Daemon {
                 }
                 let p = self.paths.get_mut(&r.path).expect("checked above");
                 // A cause without a transition (a line down for quality
-                // that stops answering, O1): the pass that plans its
+                // that stops answering): the pass that plans its
                 // target generation.
                 self.dirty |= p.note_cause();
                 if let Some(t) = t {
@@ -6796,7 +6793,7 @@ impl Daemon {
         }
     }
 
-    /// Queues the evaluation of one uplink's failed paths (FR-UDP-3, D8):
+    /// Queues the evaluation of one uplink's failed paths (FR-UDP-3):
     /// families of one uplink share one dump.
     fn dispatch_recovery(&mut self, keys: Vec<(PathKey, crate::recovery::Judged)>) {
         let id = keys[0].0.uplink;
@@ -7125,7 +7122,7 @@ impl Daemon {
 
     /// FR-PORTAL-1: opens or extends the portal-login window on `name`;
     /// every refusal comes before any change. Answered once applied, with
-    /// what the state then shows (F8: the authorisation's sentence once the
+    /// what the state then shows (the authorisation's sentence once the
     /// table holding it is installed).
     fn start_portal(
         &mut self,
@@ -8938,7 +8935,7 @@ impl Daemon {
             }
             if !unchanged {
                 info!(uplink = key.uplink.get(), family = %key.family, ready = ?raw.ready.as_ref().map(|r| (r.source, r.gateway, r.ifindex)), "path discovery changed");
-                // FR-EV-1, E8: address and gateway changes of the observed
+                // FR-EV-1: address and gateway changes of the observed
                 // values, the source and gateway of a ready path kept while
                 // it is not ready; nothing at the first observation.
                 if let Some(u) = self.cfg.uplink(key.uplink) {
@@ -9189,7 +9186,8 @@ impl Daemon {
     /// FR-PROBE-6's `ping_unanswered`: a ready path `down` whose last
     /// diagnostic batch succeeded. NetworkManager's portal state joins in
     /// (unknown counts as no portal); the login remedy comes first while the
-    /// kill switch is on and `overlay_not_connecting` names the line.
+    /// kill switch is on and an overlay's transport, as last recorded, uses
+    /// the line.
     fn ping_unanswered(&self) -> Vec<detect::Detection> {
         self.paths
             .iter()
@@ -10467,7 +10465,7 @@ impl Daemon {
         // to the applied one meanwhile (FR-REC-3, FR-REC-9).
         // A retirement in flight is no barrier: it changes nothing the
         // orders rely on (assignments, structure), so routing operations
-        // never wait behind back-to-back retirements (security M1 of 3b1).
+        // never wait behind back-to-back retirements.
         // Withheld offload objects always make a step, which consumes them,
         // whatever an inspection found meanwhile.
         let withheld = self.offload.withheld.is_some();
@@ -10647,7 +10645,7 @@ impl Daemon {
         }
         // Leftovers the start could not remove go with a replacement too,
         // whatever the repair's conditions; never over a
-        // hold (FR-COEX-4), where the removal by name keeps retrying (R45).
+        // hold (FR-COEX-4), where the removal by name keeps retrying.
         let leftovers = managed && !self.held_table && self.offload.left_at_start && !self.backing_off(NFT_ATTEMPT);
         if (chain_held && with_table || gated) && (repair || leftovers) {
             runnable.push(Op::ApplyNft);
@@ -11267,7 +11265,7 @@ impl Daemon {
         // No acceleration before the neighbour cache is seeded: a client
         // that moved before the first dump would never retire; the
         // plan is computed meanwhile, the state reported once the
-        // dump completed or failed (R28).
+        // dump completed or failed.
         let pending =
             (!rt.neigh_synced && !self.neigh_resync) || rt.scanned.is_none() || !rt.tc_synced || !rt.xfrm_ready;
         let (mut objects, transition) = rt.objects(&self.cfg, &names, &inputs, pending);
@@ -11621,10 +11619,11 @@ impl Daemon {
         self.nft_flight.is_none() && !nftctl::retiring()
     }
 
-    /// The applied-routing snapshot: the one entry
-    /// point of the code that decides on what is installed. It settles while
-    /// a batch, an nftables change or a retirement is outstanding, while an
-    /// outcome is uncertain (a
+    /// The applied-routing snapshot: the one entry point of the code that
+    /// decides on what is installed. It settles while a batch or an nftables
+    /// change other than a retirement is in flight, while the transactions
+    /// of an ended child's retirement are still to be judged
+    /// (`nftctl::retiring`), while an outcome is uncertain (a
     /// confirming read, rule or own-table re-reads owed or in flight, a
     /// resynchronisation), and while a lost notification's replacement is
     /// owed (IMPL-4, `applied::Outstanding`). The windows are those of the
@@ -12366,7 +12365,7 @@ impl Daemon {
         match &e {
             Event::Transaction { tables, .. } if !ours(tables) => self.foreign_ruleset_changed(),
             // The kernel's own change of another table (an owner's table
-            // released, security L2 of 3b1).
+            // released).
             Event::Kernel(tables) if !ours(tables) => self.foreign_ruleset_changed(),
             Event::Overrun => self.offload_overrun(),
             _ => {}
@@ -12507,7 +12506,7 @@ impl Daemon {
         if let Some(g) = &self.groups {
             g.try_send(crate::groups::runtime::Command::Resync);
         }
-        // FW11: a TCX change raises no traffic-control notification; the
+        // A TCX change raises no traffic-control notification; the
         // same set watched again reads every device at once.
         if let Some(t) = &self.offload.tc_task
             && self.tc_gate == crate::groups::tcx::Gate::Query
@@ -12972,7 +12971,7 @@ impl Daemon {
         }
     }
 
-    /// Undoes the API preparation `id` (A10: never dropped, outside the
+    /// Undoes the API preparation `id` (never dropped, outside the
     /// State).
     fn api_rollback(&mut self, id: u64) {
         if let Some(api) = self.api.clone() {
@@ -13015,7 +13014,7 @@ impl Daemon {
         });
     }
 
-    /// The API manager published and serves the new listeners (A4, A10):
+    /// The API manager published and serves the new listeners:
     /// the reload commits; a failed publication, put back by the manager,
     /// fails it, and a manager that stopped stops the daemon.
     fn api_committed(&mut self, seq: u64, result: std::result::Result<(), crate::api::CommitError>) {
@@ -13299,8 +13298,8 @@ impl Daemon {
                     // follows its completion. A listing taken before a third
                     // party's change that the State has seen since, or
                     // before an application dispatched since (the inspection
-                    // lane runs beside the nftables lane
-                    // D5), is stale: it must not cancel the repair that
+                    // lane runs beside the nftables lane),
+                    // is stale: it must not cancel the repair that
                     // change requires; it is taken again. One asked
                     // for meanwhile follows.
                     let inspected = ruleset.is_ok() && table.is_ok();

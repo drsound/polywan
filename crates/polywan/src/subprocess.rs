@@ -159,7 +159,7 @@ pub async fn run(spec: &Spec) -> Outcome {
     // verbose child never blocks on a full pipe). The exited child is not
     // reaped yet: until it is, its PID, so its process group's number,
     // cannot be taken by another process, and killing the group reaches
-    // only the run's own processes (19h C2).
+    // only the run's own processes.
     let exited = async {
         let written = match stdin {
             Some(mut i) => {
@@ -460,7 +460,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_hook_stays_unreaped_while_its_group_can_be_killed() {
-        // 19h C2: a worker that left the group holds the output. Until the
+        // A worker that left the group holds the output. Until the
         // run ends the hook is a zombie, not reaped: its PID, so the
         // group's number, cannot be taken by another process.
         let dir = std::env::temp_dir().join(format!("polywan-unreaped-{}", std::process::id()));

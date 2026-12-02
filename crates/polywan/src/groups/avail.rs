@@ -1,9 +1,8 @@
-//! The availability test of groups (FR-GRP-1,
-//! C1): a short-lived child of PolyWAN's own binary (`polywan internal
-//! group-test`), run under the daemon's sandbox, so that a system-call
-//! filter that refuses `bpf` kills the child, not the daemon. The daemon
-//! makes no `bpf()` call before a child survived one in its current
-//! sandbox.
+//! The availability test of groups (FR-GRP-1): a short-lived child of PolyWAN's
+//! own binary (`polywan internal group-test`), run under the daemon's sandbox,
+//! so that a system-call filter that refuses `bpf` kills the child, not the
+//! daemon. The daemon makes no `bpf()` call before a child survived one in its
+//! current sandbox.
 //!
 //! The child first makes one harmless `bpf()` call and, when it returns,
 //! counts the system call as allowed; then, unless asked only that, it
@@ -26,7 +25,7 @@ use crate::subprocess;
 pub const DEADLINE: Duration = Duration::from_secs(10);
 
 /// What is missing when groups are unavailable, for the message and its
-/// remedy (FR-GRP-1, F8).
+/// remedy (FR-GRP-1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Missing {
@@ -43,7 +42,7 @@ pub enum Missing {
     CgroupV2,
     /// No BPF file system at `/sys/fs/bpf`.
     Bpffs,
-    /// The loader would attach without a link (C1; Raspberry Pi OS's
+    /// The loader would attach without a link (Raspberry Pi OS's
     /// kernel version misread by the loader).
     Loader,
     /// The kernel lacks something else groups need (the program refused,
@@ -218,7 +217,7 @@ fn transient(reason: impl Into<String>) -> Groups {
     Groups::Transient { reason: reason.into() }
 }
 
-/// Classifies a loader error by its system call and errno (F7, F8).
+/// Classifies a loader error by its system call and errno.
 fn classify(e: &ProgError, caps: Caps) -> Groups {
     let reason = e.to_string();
     if let ProgError::LoaderCannotLink { .. } = e {

@@ -939,7 +939,7 @@ fn a_lost_overlay_loses_lookups_then_escapes_then_its_element() {
     assert!(escaped_transports(&s, layout, 249).is_empty());
 }
 
-/// PKC-15: rules at the escapes' priorities without an escape's shape (a
+/// Rules at the escapes' priorities without an escape's shape (a
 /// guard-shaped rule, an unreachable one) or with a zero selector never
 /// contribute a transport selector, so that no such element enters the
 /// kill switch's transport sets.

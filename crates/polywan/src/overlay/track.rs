@@ -400,7 +400,7 @@ impl Tracker {
     }
 
     /// Every declared WireGuard overlay present is read again (a full
-    /// reconciliation, D5).
+    /// reconciliation).
     pub fn touch_all(&mut self) {
         self.touch_where(Overlay::is_wireguard);
         self.touch_undeclared(|_, _| true);

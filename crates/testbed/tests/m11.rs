@@ -2344,9 +2344,9 @@ fn as90_a_users_launch_over_its_message_bus() -> Result<()> {
 // the test VMs, Ubuntu 26.04 has one out of the box; Debian 13 (cur) has
 // one only because `dbus-user-session` was installed there on purpose (a
 // substitute: Debian server installs lack it, as on Debian 12, min), so
-// that following also runs on a Debian. These cases read the attachments
-// and the daemon's log; the status's findings for following and watch
-// limits are expected by other tests.
+// that following also runs on a Debian. These cases read the attachments,
+// the daemon's log and the status's findings for following and watch
+// limits.
 
 /// A local policy sending the `application` group `id` through `uplink`.
 fn app_policy(name: &str, id: &str, uplink: &str) -> String {
@@ -2404,7 +2404,7 @@ fn user_scope(user: (u32, u32), unit: &str, args: &[&str]) -> Result<(Running, S
 }
 
 /// A service `unit` of the test user's manager in `slice` (below
-/// `app.slice`, N4), started; its control group.
+/// `app.slice`), started; its control group.
 fn user_service(user: (u32, u32), unit: &str, slice: &str) -> Result<String> {
     let out = as_user(user, "systemd-run")
         .args(["--user", "--collect", "--quiet"])
@@ -2924,7 +2924,7 @@ fn as105_a_slice_takes_precedence_over_applications_and_launches() -> Result<()>
     };
     let api = |f: &Polywan, with_slice: bool| format!("{}{}", policies(with_slice), f.api_table("p15u", None));
 
-    // A start without pins, the scope alive (review A1's sequence).
+    // A start without pins, the scope alive.
     let f = &mut start_launchers(&t, &policies(true), "p15u")?;
     slice_wins(f, "a start without pins")?;
     refused(f, "a start without pins")?;

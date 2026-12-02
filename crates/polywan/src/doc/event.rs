@@ -1,7 +1,7 @@
 //! The contents of each event type (SPEC.md FR-EV-1): one variant per type,
 //! serialised with its `type`, whose reasons and enumerated values are the
-//! registry's types, so that a producer cannot publish a reason or a value
-//! that FR-EV-1 does not list. Contents that no producer fills yet are
+//! registry's types, so that, in the fields those types carry, a producer
+//! cannot publish a reason or a value that FR-EV-1 does not list. Contents that no producer fills yet are
 //! optional and absent; the code that emits the event fills them.
 
 use serde::Serialize;

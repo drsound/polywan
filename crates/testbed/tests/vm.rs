@@ -16,7 +16,8 @@
 //! `.rpm` and the AUR package's build directory (`aur/`). Without it, they
 //! install the static `polywan` binary built without the test hooks
 //! (`POLYWAN_DAEMON_BIN`, `POLYWAN_DAEMON_BIN_ARMV7` on armv7) by the
-//! installed-binary path; D8 6, which is about the packages, needs them.
+//! installed-binary path; the packaged-unit case, which is about the packages,
+//! needs them.
 //!
 //! Cases choose their targets by capability (the manifest
 //! `tests/vm/targets/capabilities.toml`, [`each_where`]), never by name:
@@ -32,7 +33,8 @@
 //! and runs the same cases where its manifest entry allows.
 //!
 //! What these cases leave to the other scenarios: the packages' lifecycle
-//! (AS-96); the group programs on the 32-bit kernel (AS-88), whose machine and control group IDs D8 7 proves.
+//! (AS-96); the group programs on the 32-bit kernel (AS-88), whose machine and
+//! control group IDs the armv7 case proves.
 
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -594,7 +596,7 @@ fn vm_targets_match_their_description() {
                         probed("provider C answers PPPoE discovery").and_then(|_| {
                             let s: PppoeSession = m.op("caps.pppoe", &())?;
                             Ok(format!(
-                                "a session from {}: {} and {} ({:?} configuration: D8 6)",
+                                "a session from {}: {} and {} ({:?} configuration)",
                                 s.pppd, s.ipv4, s.ipv6_link_local, c.pppoe
                             ))
                         }),
@@ -731,7 +733,7 @@ fn hotplug(m: &mut Machine) -> Result<String> {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_uplinks_have_permanent_addresses() {
-    // D8 2: the router-side NICs have a permanent hardware address
+    // The router-side NICs have a permanent hardware address
     // (`addr_assign_type` 0, IFLA_PERM_ADDRESS kept across an address
     // change); a veth has neither.
     each("vm_uplinks_have_permanent_addresses", |m, _| {
@@ -764,7 +766,7 @@ fn vm_uplinks_have_permanent_addresses() {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_nic_unplug_replug_and_another_port() {
-    // D8 3: a NIC unplugged and plugged back into its slot comes back with
+    // A NIC unplugged and plugged back into its slot comes back with
     // its name; plugged into another slot it gets another name and keeps
     // its permanent address; the NIC pairs are unaffected.
     each_where(
@@ -808,7 +810,7 @@ fn vm_nic_unplug_replug_and_another_port() {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_suspend_and_resume() {
-    // D8 4: with the fixture and the installed PolyWAN routing, a
+    // With the fixture and the installed PolyWAN routing, a
     // 10 s suspend to RAM is deep sleep in the same boot (the proof is
     // `Machine::suspend`'s: sleep state `deep`, the kernel's entry and
     // exit, CLOCK_BOOTTIME - CLOCK_MONOTONIC grown by 9 s or more); the
@@ -2628,7 +2630,7 @@ fn vm_common_rulesets_leave_offload_active() {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_power_loss_and_reboot() {
-    // D8 5: with the fixture and the installed PolyWAN
+    // With the fixture and the installed PolyWAN
     // enabled, data written and synced (its directory too) before a power
     // cut survives it; each power cut, reboot and reset gives a new boot
     // identifier; the journal shows the cut and the reset boots ended
@@ -3474,7 +3476,7 @@ fn vm_as85_outage_across_a_reboot_with_the_clock_set_back() {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_packaged_unit_routes_over_the_pairs() {
-    // D8 6: PolyWAN's package in the target's format, built from this
+    // PolyWAN's package in the target's format, built from this
     // revision as the release builds it (`tests/vm/run-vm.sh`): the `.deb`
     // installed by dpkg, the `.rpm` by dnf, the AUR package built by
     // makepkg and installed by pacman. Its unit, as packaged, enabled and
@@ -3498,7 +3500,7 @@ fn vm_packaged_unit_routes_over_the_pairs() {
     // teardown then leaves nothing running.
     assert!(
         packages().is_some(),
-        "D8 6 installs the packages: POLYWAN_VM_PACKAGES must name the directory tests/vm/run-vm.sh builds"
+        "the packaged-unit case installs the packages: POLYWAN_VM_PACKAGES must name the directory tests/vm/run-vm.sh builds"
     );
     each("vm_packaged_unit_routes_over_the_pairs", |m, c| {
         let spec = fixture_spec(c);
@@ -4208,7 +4210,7 @@ fn vm_machinery_recovers_from_failures() {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_armv7_control_group_ids_exceed_32_bits() {
-    // D8 7, the machine for AS-88's 32-bit kernel (SPEC.md §14.1 item 3,
+    // The machine for AS-88's 32-bit kernel (SPEC.md §14.1 item 3,
     // FR-GRP-1): on the emulated armv7 machine, a 32-bit kernel and
     // userland, PolyWAN's armv7 release binary (an ELF for 32-bit ARM),
     // installed by its armhf package as the release builds it, answers
@@ -7036,8 +7038,7 @@ fn vm_name_taken_over_while_applications_fail() {
     // renamed-away device listed meanwhile is never reported as a third
     // party's change (nor the kill switch compromised). Without them
     // (offload inactive on the target), the table matches the adapter by
-    // name alone and a is used on it at once, as FR-DISC-1 reads (night
-    // decision 34).
+    // name alone and a is used on it at once, as FR-DISC-1 reads.
     each_where(
         "vm_name_taken_over_while_applications_fail",
         |c| c.hotplug && c.mode == Mode::Router && c.lines == Manager::Ifupdown,
@@ -9612,8 +9613,8 @@ fn perf_identity(m: &Machine) -> Result<std::collections::BTreeMap<String, Strin
     id.insert("vm_memory_mib".into(), text(vm.get("memory")));
     // The image restored: the clean snapshot's name and creation time
     // (another snapshot of the same release and kernel is another image; a
-    // machine created again has another). The machine's id is the private
-    // inventory's and is not recorded: the baseline is public.
+    // machine created again has another). The machine's id is not
+    // recorded: the baseline is public.
     let snapshots = api.get(&format!("/nodes/{}/qemu/{}/snapshot", pc.node, p.vmid))?;
     let taken = snapshots
         .as_array()

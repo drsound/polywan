@@ -1384,7 +1384,7 @@ fn as69_a_tailscale_overlay_comes_up_under_the_kill_switch() -> Result<()> {
 }
 
 /// The same with the control server on port 443, the port tailscaled
-/// falls back to after a blocked attempt (S6c round 5).
+/// falls back to after a blocked attempt (S6c).
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as69_a_tailscale_overlay_with_its_control_server_on_443() -> Result<()> {

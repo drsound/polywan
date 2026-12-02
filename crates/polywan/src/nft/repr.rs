@@ -440,8 +440,7 @@ pub enum Verdict {
     Return,
     Jump(String),
     /// `iifname vmap { "NAME" : jump CHAIN, … }`, or `oifname`: a jump by
-    /// the packet's interface name (the offload's dispatch
-    /// D2).
+    /// the packet's interface name (the offload's dispatch).
     Vmap {
         on: Side,
         to: Vec<(String, String)>,

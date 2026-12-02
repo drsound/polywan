@@ -11,8 +11,8 @@
 //!   when the revalidation fails, a reused one stays. A failure is
 //!   answered and reported once, never retried in the background.
 //! - **Verification.** It is verified by the watcher's events (a removed
-//!   scope gives its parent's `IN_DELETE`, M5), by full reconciliations and
-//!   at the start, never by every pass (D7 a). Events are hints: an
+//!   scope gives its parent's `IN_DELETE`), by full reconciliations and
+//!   at the start, never by every pass. Events are hints: an
 //!   attachment is removed only when its recorded path is absent or holds
 //!   another control group. While one cannot be watched, or the
 //!   watcher is not running, every launch attachment is checked each
@@ -153,7 +153,7 @@ fn covered_text(launcher: &str, by: &GroupKey, cgroup: &str, path: &str, pid: bo
 
 impl<K: Kernel> Task<K> {
     /// Whether a waiting pin is a launcher or `application` group's
-    /// (adopted by its record's path, 16 D4).
+    /// (adopted by its record's path).
     pub(super) fn launch_pin(&self, pin: &Path) -> bool {
         matches!(
             self.waiting.get(pin),
@@ -267,7 +267,7 @@ impl<K: Kernel> Task<K> {
         let Some(wd) = self.watch.of.remove(&key) else {
             return;
         };
-        // The last role released unwatches it (R2-5).
+        // The last role released unwatches it.
         let empty = self.watch.nodes.get_mut(&wd).is_some_and(|w| {
             w.dynamic.remove(&key);
             w.dynamic.is_empty() && w.place.is_none()
@@ -280,7 +280,7 @@ impl<K: Kernel> Task<K> {
 
     /// Watches the parent of each launch attachment not watched yet, then
     /// checks the attachment again by identity (a scope removed before the
-    /// watch was added gives no event, C7).
+    /// watch was added gives no event).
     async fn ensure_watches(&mut self) {
         if !self.watch.running {
             return;
@@ -384,7 +384,7 @@ impl<K: Kernel> Task<K> {
                         let v = scope(k, &path, &pin);
                         // Another incarnation at the same path (a restarted
                         // `app-ID.service`, or one created again during an
-                        // overflow): found again, not forgotten (C4, F5).
+                        // overflow): found again, not forgotten.
                         let again = v == Scope::Ended && k.open(&path).is_ok();
                         (key, path, pin, v, again)
                     })
@@ -655,7 +655,7 @@ impl<K: Kernel> Task<K> {
             Err(_) => return self.drop_waiting(pin, "its control group is not a launch's").await,
         }
         // An application's: its unit's name still the group's id, below
-        // a watched slice of its manager (16 C7).
+        // a watched slice of its manager.
         if let GroupKey::Application(id) = &g.key
             && !app_shape(&path, id)
         {
@@ -705,7 +705,7 @@ impl<K: Kernel> Task<K> {
         match verdict {
             Verdict::Adopt if !taken && !self.attachments.contains_key(&(group, id)) => {
                 // A launch's data only on a launcher group's attachment
-                // and where it is the scope's (16 D6: never an inferred
+                // and where it is the scope's (never an inferred
                 // ancestry).
                 let origin = recorded
                     .as_ref()
@@ -748,7 +748,7 @@ impl<K: Kernel> Task<K> {
         }
     }
 
-    /// A launch or `attach NAME --pid` (D3, D4): the conflicts, the
+    /// A launch or `attach NAME --pid`: the conflicts, the
     /// attachment or its reuse, the requester's revalidation.
     pub(super) async fn launch(&mut self, r: Request) -> Outcome {
         let refused = Outcome::Refused;
@@ -779,7 +779,7 @@ impl<K: Kernel> Task<K> {
             }
         }
         // PolyWAN's own control group before anything is judged: one that
-        // holds it is never attached and covers nothing (decision 40 (c)).
+        // holds it is never attached and covers nothing.
         self.own().await;
         // Pins found at the start are judged first, never doubled.
         if self.waiting.keys().any(|p| self.launch_pin(p)) {
@@ -1016,7 +1016,7 @@ impl<K: Kernel> Task<K> {
             );
         }
         let key = reused.or(fresh).expect("attached or reused");
-        // A user's launch awaits following (16 D6).
+        // A user's launch awaits following.
         self.follow_admit(key).await;
         if self.recorded(key) {
             Outcome::Attached
@@ -1038,7 +1038,7 @@ impl<K: Kernel> Task<K> {
         })
     }
 
-    /// Launches whose following cannot continue after a restart (16 D6):
+    /// Launches whose following cannot continue after a restart:
     /// unrecorded ones (shown at once, ended by a later write) and those
     /// adopted without their data; `--pid`, followed and root's never
     /// await following.
@@ -1079,7 +1079,7 @@ fn manager_of(uid: u32) -> String {
     }
 }
 
-/// Whether a recorded origin fits the scope at `path` (16 D6): a launch's
+/// Whether a recorded origin fits the scope at `path`: a launch's
 /// uid and manager are the scope's.
 fn origin_fits(o: &Origin, path: &str) -> bool {
     match o {

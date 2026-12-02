@@ -47,8 +47,8 @@ pub const OFFLOAD_PRIORITY: i32 = i32::MAX;
 /// retirement name them without the configuration.
 pub const FLOWTABLE: &str = "ofl_ft";
 
-/// What the offload objects accelerate (FR-OFL-2, FR-OFL-3
-/// D2): built by the State from the observed system and the eligibility of
+/// What the offload objects accelerate (FR-OFL-2, FR-OFL-3):
+/// built by the State from the observed system and the eligibility of
 /// FR-OFL-3; `None` in the snapshot while offload is off, inactive or
 /// suspended globally, and then no offload object exists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -771,8 +771,8 @@ impl Change {
     }
 }
 
-/// The offload chains that the removal flushes (FR-OFL-9
-/// D10): the admission and evidence base chains and the one chain that
+/// The offload chains that the removal flushes (FR-OFL-9):
+/// the admission and evidence base chains and the one chain that
 /// adds to the flowtable. Every other offload chain is reached only from
 /// these.
 pub const OFFLOAD_REMOVAL_CHAINS: [&str; 3] = ["ofl_admit", "ofl_add", "ofl_evidence"];

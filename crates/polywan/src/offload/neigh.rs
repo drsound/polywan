@@ -12,7 +12,7 @@
 //! (a dump under changes can skip entries without saying so). Dumps fill
 //! the cache without retiring, except where they find another value than
 //! the cache's; a notification since a dump began
-//! is newer than what the dump says (R26).
+//! is newer than what the dump says.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -275,7 +275,7 @@ impl Cache {
     /// current dump. Returns whether it retires (FR-OFL-5): another value
     /// than the cache's, also when a dump finds it, or a
     /// notified entry the cache does not know: a new client, one evicted,
-    /// or one a dump missed, which a dump never proves absent (R29).
+    /// or one a dump missed, which a dump never proves absent.
     pub fn observe(&mut self, entry: Entry, deleted: bool, dump: bool) -> bool {
         self.order += 1;
         if dump && self.dropped.contains(&entry.device()) {

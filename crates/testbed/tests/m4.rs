@@ -1,4 +1,4 @@
-//! M4 acceptance scenarios (SPEC.md §14.3): the systemd integration
+//! Acceptance scenarios (SPEC.md §14.3): the systemd integration
 //! that the daemon provides by itself (IMPL-10: the configuration exit
 //! status, readiness, status and stopping notifications) and `cleanup`
 //! over the union of the manifest and the configuration (IMPL-7), with the
@@ -446,7 +446,7 @@ impl Drop for Follower {
     }
 }
 
-/// FR-API-2 and §9, carried over from M3: `events --follow --json` keeps
+/// FR-API-2 and §9: `events --follow --json` keeps
 /// following while the daemon stops and starts again, then prints a
 /// `reset` notice with the new instance followed by the new history; and,
 /// stopped (SIGSTOP) while drains and undrains emit more than the ring's

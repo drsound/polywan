@@ -1002,8 +1002,8 @@ fn kernel_destroys_a_deleted_flowtable_before_nft_exits() -> Result<()> {
     Ok(())
 }
 
-/// The kernel behaviour behind a limit of retirements (night 2026-11-05,
-/// AS-24 on min), without PolyWAN: the flowtable's destruction repairs the
+/// The kernel behaviour behind a limit of retirements (AS-24 on
+/// min), without PolyWAN: the flowtable's destruction repairs the
 /// conntrack timeout of each of its connections from the TCP state less
 /// the flowtable's TCP timeout (30 s), down to zero for LAST_ACK. Before
 /// 6.14 it does so also for a connection whose FIN already returned it to
@@ -2785,7 +2785,7 @@ fn tally(seen: &[(Seen, Entry)]) -> String {
 /// idle: within 5–31 rounds on min (6.1), 1–53 on cur (7.1); under the
 /// gate's load faster; after nftables changes alone it never came (the
 /// defect needs a route change, 2026-11-01). On a Raspberry Pi 4 (6.18)
-/// it never came in 200 rounds (H1, 2026-11-20): on ARM the case ends
+/// it never came in 200 rounds (2026-11-20): on ARM the case ends
 /// with `None`, reported as skipped (not verified there), while the
 /// x86_64 targets keep failing so that a lost reproduction is seen.
 fn reach_flagless(t: &Topology, f: &Polywan, dsts: &[IpAddr]) -> Result<Option<Vec<(Seen, Entry)>>> {
@@ -5333,8 +5333,8 @@ fn as82_a_listed_name_taken_over_moves_the_offload_objects() -> Result<()> {
 
 /// AS-82's takeover with no offload object (`flow_offload = "off"`): the
 /// table matches the new device by name alone, so with every application
-/// failing a's path becomes ready on it at once, as FR-DISC-1 reads (night
-/// decision 34): nothing in the table waits to be changed.
+/// failing a's path becomes ready on it at once, as FR-DISC-1 reads: nothing in
+/// the table waits to be changed.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as82_a_name_taken_over_without_offload_objects() -> Result<()> {

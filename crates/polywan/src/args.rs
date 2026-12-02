@@ -310,7 +310,7 @@ pub enum Internal {
     /// JSON line on standard output.
     GroupTest {
         /// Only whether the `bpf` system call is allowed here (offload
-        /// without groups, F1).
+        /// without groups).
         #[arg(long)]
         bpf_only: bool,
         /// The `fwmark_mask` of the program verified (with --value).

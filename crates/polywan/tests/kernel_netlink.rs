@@ -1081,7 +1081,7 @@ async fn marked_sockets_are_read_through_the_kernels_filter() {
     assert!(by_inode(unmarked.as_raw_fd()).is_none(), "unmarked");
 }
 
-/// FR-OFL-7, owners O7 and O10: the traffic-control reading of a device,
+/// FR-OFL-7: the traffic-control reading of a device,
 /// from the kernel's dumps, finds every classifier by mark or conntrack
 /// fields on the way out, a shared egress block's included, and none on
 /// the ingress side; CAKE's `fwmark` once the qdisc carries it.

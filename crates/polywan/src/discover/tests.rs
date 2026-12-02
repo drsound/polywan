@@ -653,7 +653,7 @@ fn ipv6_point_to_point_paths_need_a_gateway() {
     assert!(!run(&cfg, &s)[&key6(1)].gateway_missing);
     let g = addr6(9, "2001:db8:c:ffff::10", 0, AddressFlags::empty());
     s.addresses.insert((g.index, g.address), g);
-    // Unlike IPv4, no device-only next hop (Q12).
+    // Unlike IPv4, no device-only next hop.
     assert_eq!(run(&cfg, &s)[&key6(3)].ready, Err(Reason::GatewayLost));
     s.insert_route(&scope(), ra_route(9, "fe80::1", 1024, 0));
     let r = run(&cfg, &s)[&key6(3)].ready.unwrap();

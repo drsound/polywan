@@ -92,7 +92,7 @@ impl Kind {
             // The attachment record: up to 4096 attachments (FR-GRP-1),
             // each with its path and a launch's data (FR-GRP-5); a user's
             // application paths reach about 4.3 KiB (unit names, slices
-            // nested at most 16 deep), an entry about 5 KiB (M1).
+            // nested at most 16 deep), an entry about 5 KiB.
             Kind::Attachment => 32 * 1024 * KIB,
             Kind::Email => crate::mail::WAITING_BYTES as u64 + 1024 * KIB,
             _ => 64 * KIB,

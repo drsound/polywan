@@ -59,15 +59,14 @@ impl Release {
     }
 
     /// Whether the kernel can have TCX programs (`BPF_TCX_EGRESS`, Linux
-    /// 6.6; limit FW11).
+    /// 6.6).
     pub fn tcx_possible(&self) -> bool {
         self.version >= (6, 6, 0)
     }
 
     /// Whether the release of a netfilter socket waits for the deferred
     /// destruction of the tables' objects only when some is queued, not
-    /// while it already runs (FR-OFL-5 as amended session
-    /// 4): `nft_rcv_nl_event` flushes the destroy work under
+    /// while it already runs (FR-OFL-5): `nft_rcv_nl_event` flushes the destroy work under
     /// `if (!list_empty(&nf_tables_destroy_list))` until upstream
     /// 9f6958ba2e90, in stable 6.1.98 and 6.6.39, mainline 6.10. There the
     /// two-phase retirement needs its barrier transaction between the

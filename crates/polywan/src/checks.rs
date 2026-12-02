@@ -1616,8 +1616,7 @@ pub fn ruleset(
 }
 
 /// FR-NAT-4: another table's source NAT that can give connections PolyWAN
-/// translates or routes another outcome than PolyWAN's own setting (decided after the
-/// home-lab inventory): a foreign `masquerade`
+/// translates or routes another outcome than PolyWAN's own setting: a foreign `masquerade`
 /// where PolyWAN masquerades gives the same address and is not reported,
 /// nor a foreign `snat` to the address PolyWAN's `snat` gives. One finding
 /// per chain and PolyWAN setting, naming the lines, the families when not
@@ -2678,7 +2677,7 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    /// FR-NAT-4 after the home-lab inventory: Docker's,
+    /// FR-NAT-4: Docker's,
     /// libvirt's and Incus's masquerades over PolyWAN's masquerade are
     /// silent; a fixed-address SNAT, and PolyWAN's `snat` or `none`, warn,
     /// naming the chain's networks, the lines and the family.

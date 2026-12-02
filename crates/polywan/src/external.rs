@@ -1,10 +1,10 @@
-//! External firewall mode's comparisons (SPEC.md FR-FW-2, FR-KS-8, design
-//! D11): the table the administrator loaded against the current
-//! derivation, where it carries PolyWAN's numbers and nowhere else, since
-//! the administrator may merge or adjust the rest. Each rule of both sides
-//! is read into one canonical form, so that what `nft` normalises when it
-//! lists a table (dependencies left out, `th dport` shown as `udp dport`,
-//! masked comparisons shown as prefixes by nftables 1.0) compares equal.
+//! External firewall mode's comparisons (SPEC.md FR-FW-2, FR-KS-8): the table
+//! the administrator loaded against the current derivation, where it carries
+//! PolyWAN's numbers and nowhere else, since the administrator may merge or
+//! adjust the rest. Each rule of both sides is read into one canonical form, so
+//! that what `nft` normalises when it lists a table (dependencies left out, `th
+//! dport` shown as `udp dport`, masked comparisons shown as prefixes by
+//! nftables 1.0) compares equal.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;

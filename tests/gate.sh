@@ -45,7 +45,7 @@
 # and a build of the package, packed as OUTDIR/polywan-bin-VERSION.aur.tar.gz
 # (default target/dist), the bundle the release publishes in the AUR.
 # fuzz-short: every fuzz target of fuzz/ for SECONDS each (default 30), a
-# smoke run (R3), with the pinned nightly toolchain and cargo-fuzz.
+# smoke run, with the pinned nightly toolchain and cargo-fuzz.
 # vm-level: the vm test level (§14.1 item 3) on the machines of
 # POLYWAN_VM_CONFIG, its build included (tests/vm/run-vm.sh): before every
 # release, part of no other job.

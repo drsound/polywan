@@ -6,12 +6,12 @@
 //! database's bridge), parsed in the task, so that other devices' churn
 //! costs the State nothing. It dumps after subscribing (a change between
 //! both is in either), and again when the watched devices change or the
-//! State asks for it (the cache lost a live entry); a dump is streamed and keeps at most the cache's bound per kind.
-//! A lost notification, an undecodable one, a failed dump or a
-//! broken socket is reported, and the subscription starts again with a new
-//! dump, at once the first time and after a growing pause while losses
-//! repeat (M2). The State runs it only while offload can be active (I3),
-//! supervised by [`supervised`].
+//! State asks for it (the cache lost a live entry); a dump is streamed and
+//! keeps at most the cache's bound per kind. A lost notification, an
+//! undecodable one, a failed dump or a broken socket is reported, and the
+//! subscription starts again with a new dump, at once the first time and after
+//! a growing pause while losses repeat. The State runs it only while offload
+//! can be active, supervised by [`supervised`].
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
@@ -81,7 +81,7 @@ const ENODEV: i32 = 19;
 /// that a million entries take minutes), keeping the entries of
 /// `watched`; it stops past [`CAPACITY`] entries of a kind. Returns them
 /// and whether they all fitted. The kernel never flagged these dumps as
-/// interrupted (I5) and an incomplete dump is harmless (an unknown entry
+/// interrupted and an incomplete dump is harmless (an unknown entry
 /// retires), so the flag is not read.
 async fn dump(watched: &BTreeSet<u32>) -> Result<(Vec<Entry>, bool), String> {
     let mut out = Vec::new();
@@ -221,8 +221,8 @@ where
 /// devices change and when the State asks, concurrently, so that a long
 /// dump never holds a notification back: the State takes
 /// a dump's entries only for what no notification since its beginning
-/// touched (R26), and every notification queued when a dump completes is
-/// forwarded before its entries, up to the subscription's fence (R34); neither the notifications nor
+/// touched, and every notification queued when a dump completes is
+/// forwarded before its entries, up to the subscription's fence; neither the notifications nor
 /// a dump's completion take priority. Sets `synced` when a dump completes.
 async fn follow<F, Fut>(mut sub: Subscription, control: &mut Control, send: &F, synced: &mut bool) -> End
 where

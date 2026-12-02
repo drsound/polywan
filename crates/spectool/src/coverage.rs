@@ -1,6 +1,6 @@
 //! The coverage checks of SPEC.md §14.4: every acceptance scenario carried
 //! by an executable test, every code of FR-API-8 expected by one. Both
-//! report by default; `--enforce` fails on anything missing.
+//! report by default; with `--enforce`, a scenario or a code missing fails.
 //!
 //! The scan reads token streams, not syntax trees, so that tests generated
 //! by macros count. A test is a function under `#[test]` or
@@ -16,8 +16,7 @@
 //! counts for the current feature release when its front matter says
 //! `release:` that release, with its `revision:`, `scenarios:` and
 //! `cases:`. Also the metrics: a metric name in metrics.rs that §10 does
-//! not have fails at once, one not produced yet is reported until package
-//! 17 closes.
+//! not have fails in either mode, one not produced yet is only reported.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

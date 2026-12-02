@@ -1,4 +1,4 @@
-//! The groups task's watcher (N1, N5, N8):
+//! The groups task's watcher:
 //! one inotify instance, two uses.
 //!
 //! - **Dynamic attachments' parents**: the parent of
@@ -10,7 +10,7 @@
 //!   each `user-UID.slice`, each `user@UID.service` at its canonical place
 //!   and, below each manager, `app.slice`, `app-graphical.slice` and every
 //!   `*.slice` below them. Each directory is opened, watched through its
-//!   descriptor, then enumerated (N1: no child is missed); the scopes and
+//!   descriptor, then enumerated (no child is missed); the scopes and
 //!   services found below a watched slice are the units the applications
 //!   and following judge.
 //!
@@ -19,10 +19,10 @@
 //! roles, counted per descriptor; the last role released unwatches it
 //! explicitly. A removed directory gives `IN_IGNORED` on 7.1 only, so
 //! a node is dropped on its parent's `IN_DELETE`, when its path is absent
-//! or holds another directory (the identity rule, 15 F1), with its
+//! or holds another directory (the identity rule), with its
 //! subtree; losing bookkeeping never detaches an attachment.
 //!
-//! Bounds (C2, R2-3): at most [`TREE_BOUND`] tree watches, at most
+//! Bounds: at most [`TREE_BOUND`] tree watches, at most
 //! [`PER_MANAGER`] per user manager (its structural nodes always); a
 //! walk visits at most [`WALK_PER_UID`] directories per user and resumes
 //! where it stopped (a truncated walk concludes nothing). A directory
@@ -145,14 +145,14 @@ pub enum Refused {
     Kernel(Option<i32>, String),
 }
 
-/// A watched directory: its roles (D1, R2-5).
+/// A watched directory: its roles.
 #[derive(Debug, Default)]
 pub struct Node {
     pub path: String,
     pub inode: u64,
     /// The tree role.
     pub place: Option<Place>,
-    /// The dynamic attachments directly below it (15 D6).
+    /// The dynamic attachments directly below it.
     pub dynamic: BTreeSet<(Number, u64)>,
 }
 
@@ -184,7 +184,7 @@ pub struct Watching {
     /// Descriptors whose watch ended with its directory, to forget.
     pub ended: Vec<i32>,
     /// `IN_IGNORED` events still due for descriptors PolyWAN removed: a
-    /// late one never touches a descriptor given again since (R2-5).
+    /// late one never touches a descriptor given again since.
     released: BTreeMap<i32, u32>,
     pub warned: bool,
     /// The tree is active.
@@ -638,7 +638,7 @@ impl<K: Kernel> Task<K> {
 
     /// Releases the tree role of the directory at `path` and of every tree
     /// directory below it; a directory left without a role is unwatched
-    /// (N8: on 6.1 and 7.0 a removed directory's watch would stay).
+    /// (on 6.1 and 7.0 a removed directory's watch would stay).
     async fn drop_subtree(&mut self, path: &str) {
         let below: Vec<(String, i32)> = self
             .watch
@@ -668,7 +668,7 @@ impl<K: Kernel> Task<K> {
     }
 
     /// Removes watches PolyWAN no longer needs; the `IN_IGNORED` each
-    /// removal queues is expected (R2-5).
+    /// removal queues is expected.
     pub(super) async fn unwatch_all(&mut self, wds: Vec<i32>) {
         if wds.is_empty() {
             return;
@@ -821,7 +821,7 @@ impl<K: Kernel> Task<K> {
         }
         if full {
             // What a full walk did not refuse again is watched or gone,
-            // except below a truncated user's (unknown, C2).
+            // except below a truncated user's (unknown).
             let again: BTreeSet<&String> = walked.refused.iter().map(|r| &r.0).collect();
             let truncated: BTreeSet<u32> = walked
                 .cursors
@@ -847,7 +847,7 @@ impl<K: Kernel> Task<K> {
             // Logged once per user and cause while it lasts, and at most
             // [`REFUSED_PER_UID`] remembered per user: the status names the
             // user and the cause, and one is enough to keep the walk of
-            // what is not watched (F4, C2).
+            // what is not watched.
             let same = |r: &Refused| std::mem::discriminant(r) == std::mem::discriminant(&why);
             let mine: Vec<&Refused> = self
                 .watch
@@ -974,7 +974,7 @@ mod tests {
         assert_eq!(Apps(7, 0).child("app-x-1.scope"), Unit(7));
         assert_eq!(Apps(7, 0).child("dbus-:1.9-x@0.service"), Unit(7));
         assert_eq!(Apps(7, 0).child("cgroup.procs"), Not);
-        // H1, M1: slices nested at most NESTED deep, names of unit
+        // Slices nested at most NESTED deep, names of unit
         // characters only.
         assert_eq!(Apps(7, NESTED - 1).child("a.slice"), Node(Apps(7, NESTED)));
         assert_eq!(Apps(7, NESTED).child("a.slice"), Deep(7));

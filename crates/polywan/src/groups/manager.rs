@@ -155,7 +155,7 @@ impl Manager {
         let _ = self.tx.try_send(Command::Resync);
     }
 
-    /// Resolves `name` afresh (a handshake's request, F2); fails at once
+    /// Resolves `name` afresh (a handshake's request); fails at once
     /// when not connected.
     pub async fn resolve(&self, name: String) -> Result<Unit, String> {
         // The queue's time from the send on, as the logs report it.

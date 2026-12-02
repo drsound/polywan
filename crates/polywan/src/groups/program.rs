@@ -200,7 +200,7 @@ impl std::fmt::Debug for Loaded {
 
 /// Loads `code` under `name`. The kernel computes the tag from the
 /// instructions it verified, so it is compared only with other programs
-/// loaded on the running kernel, never with a constant (M1: the same
+/// loaded on the running kernel, never with a constant (the same
 /// instructions get different tags on 6.1 and 7.1).
 pub fn load(name: &'static str, code: &[u8]) -> Result<Loaded, Error> {
     // No BTF: the program needs no relocation, and parsing the kernel's

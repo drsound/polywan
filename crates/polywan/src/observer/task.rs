@@ -34,7 +34,7 @@ const BATCH: usize = 1000;
 
 /// The Router Advertisement reports forwarded at most in one item, beside
 /// a subscription's item too, so that they cannot hold the loop:
-/// one item, so one pass of the State, however many reports wait (19h C1).
+/// one item, so one pass of the State, however many reports wait.
 const ADVERTISEMENTS: usize = 64;
 
 /// What the State asks of the Observer.

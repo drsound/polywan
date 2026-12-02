@@ -1,4 +1,4 @@
-//! M3 acceptance scenarios (SPEC.md §14.3): operations (API and CLI,
+//! Acceptance scenarios (SPEC.md §14.3): operations (API and CLI,
 //! drain, policies, events, email, hooks, metrics, quality gates), with the
 //! daemon under test (`POLYWAN_DAEMON_BIN`) in the router namespace.
 //!
@@ -904,7 +904,7 @@ fn api_status_and_events_through_the_sockets() -> Result<()> {
 /// in effect when it commits, disables it (removed), and is refused when it
 /// would swap the roles of the existing paths, when a socket's directory
 /// does not let its clients search it, and when the second of two
-/// replacements fails (A4: the first one is put back, the old access kept);
+/// replacements fails (the first one is put back, the old access kept);
 /// a crash between the two publications leaves identified sockets.
 #[test]
 #[ignore = "needs root and network namespaces"]
@@ -942,7 +942,7 @@ fn api_socket_lifecycle() -> Result<()> {
         c
     };
     // Restricted access: group and mode change, by a replacement socket
-    // in effect when the reload commits (A4, A10).
+    // in effect when the reload commits.
     let ino = std::fs::metadata(&status)?.ino();
     let restricted = api(&format!(
         "status_socket = \"{}\"\nstatus_group = \"daemon\"\n",

@@ -1,4 +1,4 @@
-//! The third-party notices of the release binaries (P8 of M4): every crate
+//! The third-party notices of the release binaries: every crate
 //! of `Cargo.lock` linked into `polywan` for a PLAT-3 target, with the
 //! license files it ships, musl's notice, and the Rust standard library's
 //! notices from the toolchain. Offline: crate sources come from Cargo's

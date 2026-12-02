@@ -1,5 +1,5 @@
 //! The start-up handshake of a registered service (FR-GRP-2, FR-API-3
-//! with C6 and the alias rules of SPEC 416df84): the daemon's answer to
+//! with its alias rules): the daemon's answer to
 //! `POST /v1/attach` in its unit form, and the client,
 //! `polywan attach --unit NAME`, that the generated `ExecStartPre=+` runs.
 //!
@@ -34,7 +34,7 @@ use crate::doc::answer::LaunchAnswer;
 use crate::doc::{ErrorCode, LaunchResult, UnattachedReason};
 
 /// From the request's arrival, the attachment must start within this
-/// (C2: the groups task enforces it before the attach step) …
+/// (the groups task enforces it before the attach step) …
 pub const ATTACH_BY: Duration = Duration::from_secs(7);
 
 /// … and the answer come within this, inside the request's 10 s deadline

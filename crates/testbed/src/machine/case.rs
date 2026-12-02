@@ -54,7 +54,7 @@ pub(crate) fn write_recorded(path: &str, text: &str, mode: u32) -> Result<()> {
 }
 
 /// Makes the case's changes durable before anything else happens: a power
-/// cut soon after a write (D8 5) would otherwise find files empty (delayed
+/// cut soon after a write would otherwise find files empty (delayed
 /// allocation) and enablement links missing.
 pub(crate) fn durable() -> Result<()> {
     netns::host("sync", [] as [&str; 0])?;

@@ -3,7 +3,7 @@
 //! and below, a pinned link outlives its creator and is
 //! adopted only by the kernel's facts, a recreated control group is
 //! another one, abandoned test pins go and others stay, the availability
-//! test passes, and TCX egress programs are reported (limit FW11). Root,
+//! test passes, and TCX egress programs are reported. Root,
 //! the unified hierarchy at /sys/fs/cgroup and a BPF file system at
 //! /sys/fs/bpf; run under `unshare -n` like the other kernel tests (the
 //! TCX case adds a device).
@@ -392,7 +392,7 @@ fn fr_grp_1_a_recreated_control_group_is_another_one() {
     let name = Name::parse(path.file_name().unwrap().to_str().unwrap()).unwrap();
     drop(opened);
     cg.remove();
-    // The kernel reports the gone control group as 0 (M1).
+    // The kernel reports the gone control group as 0.
     let gone = wait_facts(&path, |f| f.cgroup_id == Some(0));
     let again = Cg::new("recreated");
     let reopened = again.open();

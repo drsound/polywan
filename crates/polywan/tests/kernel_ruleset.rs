@@ -1229,16 +1229,16 @@ async fn retirement_replaces_the_offload_objects_only() {
     assert!(!handles(&listed()).contains_key("flowtable ofl_ft"));
 }
 
-/// A difference of the offload objects alone (FR-OFL-7, as97), on this kernel and nftables: in two phases (the
-/// removal by fixed names, then the installation over the inventory), the
-/// objects become the new plan's (another slot layout, a failure counter
-/// of each changed slot declared again, the others kept), and every other
-/// object keeps its handle, so that the kill switch's records and every
-/// counter stay; after a removal by name, the objects installed over its
-/// inert leftovers in one transaction. A leftover evidence set whose
-/// definition is not the inventory's (only another program's change, which
-/// PolyWAN repairs by a whole replacement, could make it so) fails the
-/// transaction as a whole, changing nothing (T83: nft 1.0.6 on 6.1 passes
+/// A difference of the offload objects alone (FR-OFL-7, as97), on this kernel
+/// and nftables: in two phases (the removal by fixed names, then the
+/// installation over the inventory), the objects become the new plan's (another
+/// slot layout, a failure counter of each changed slot declared again, the
+/// others kept), and every other object keeps its handle, so that the kill
+/// switch's records and every counter stay; after a removal by name, the
+/// objects installed over its inert leftovers in one transaction. A leftover
+/// evidence set whose definition is not the inventory's (only another program's
+/// change, which PolyWAN repairs by a whole replacement, could make it so)
+/// fails the transaction as a whole, changing nothing (nft 1.0.6 on 6.1 passes
 /// it and the kernel refuses it with `EEXIST`; nft 1.1.7 refuses it).
 #[tokio::test]
 #[ignore = "needs root in a private network namespace"]

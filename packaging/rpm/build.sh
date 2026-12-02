@@ -53,7 +53,7 @@ install -D -m 0644 "$root/LICENSE-MIT" "$licenses/LICENSE-MIT"
 install -D -m 0644 "$root/LICENSE-APACHE" "$licenses/LICENSE-APACHE"
 
 (cd "$root" && cargo xtask man "$work/gen" && cargo xtask completions "$work/gen" && cargo xtask licenses "$work/gen")
-# The notices of the statically linked third-party software (P8 of M4).
+# The notices of the statically linked third-party software.
 install -D -m 0644 "$work/gen/THIRD-PARTY-LICENSES" "$licenses/THIRD-PARTY-LICENSES"
 install -D -m 0644 "$work/gen/rust-std-copyright.html" "$licenses/rust-std-copyright.html"
 install -D -m 0644 "$work/gen/polywan.8" "$tree/usr/share/man/man8/polywan.8"

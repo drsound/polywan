@@ -48,7 +48,7 @@ pub fn nested(a: &str, b: &str) -> bool {
 }
 
 /// Whether a link's `cgroup_id` designates the control group whose
-/// directory has inode number `inode` (FR-GRP-1, D5): non-zero (the
+/// directory has inode number `inode` (FR-GRP-1): non-zero (the
 /// kernel reports 0 once the control group is gone) and equal to it, or,
 /// on a 32-bit kernel where the inode holds only the low 32 bits of the
 /// kernel's 64-bit ID, with its low half equal to it. Valid only within one
@@ -462,7 +462,7 @@ mod tests {
         assert!(!nested("/a.slice", "/b.slice"));
     }
 
-    /// D5 and its amendment: the full 64-bit ID, or its low half on a
+    /// The full 64-bit ID, or its low half on a
     /// 32-bit kernel; never a gone link (0).
     #[test]
     fn fr_grp_1_identity_rule() {

@@ -28,7 +28,7 @@ pub fn specs(cfg: &Resolved) -> Vec<GroupSpec> {
 }
 
 /// Whether offload may run its traffic-control reading, which queries TCX
-/// programs (FW11): then the child checks that `bpf` is allowed.
+/// programs: then the child checks that `bpf` is allowed.
 fn offload_configured(cfg: &Resolved) -> bool {
     cfg.routing.flow_offload != FlowOffload::Off
         && cfg.firewall.mode == FirewallMode::Managed
@@ -141,7 +141,7 @@ pub fn unguarded_terminals(groups: &[GroupSpec]) -> Vec<String> {
 }
 
 /// Runs the decisions for `cfg`: the child's test under this process's
-/// sandbox (the daemon makes no `bpf()` call before one survived, F1).
+/// sandbox (the daemon makes no `bpf()` call before one survived).
 pub async fn check(cfg: &Resolved, invocation: Invocation) -> Checked {
     let groups = specs(cfg);
     let terminal_slices = terminal_slices(&groups);

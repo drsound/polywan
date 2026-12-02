@@ -1,7 +1,7 @@
 //! Router Advertisements seen on arrival (FR-DISC-5). The kernel notifies
 //! neither the refresh nor the shortening of an advertised router lifetime,
 //! and `RTM_NEWPREFIX` covers only advertisements with prefix information
-//! (M2 inventory D6). A raw ICMPv6 socket receives a copy of every
+//! (measured). A raw ICMPv6 socket receives a copy of every
 //! advertisement that reaches the host, with the receiving interface as the
 //! scope of its link-local source. Each (interface, router) that sent
 //! advertisements has one entry per window however many arrive, with the
@@ -14,7 +14,7 @@
 //! advertisement: a router that revokes and advertises again within one
 //! window is not left revoked until its next advertisement. So a flood of
 //! advertisements, whatever their sources and lifetimes, costs the daemon
-//! at most two reports per interface per window (19h C1), and a State
+//! at most two reports per interface per window, and a State
 //! that falls behind gets the reports waiting merged into one while the
 //! listener keeps reading. Reception is
 //! evidence of the advertisement only: the kernel's own acceptance is what

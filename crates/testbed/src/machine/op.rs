@@ -249,7 +249,7 @@ pub struct Mac {
     pub mac: String,
 }
 
-/// A NIC's permanent address against a veth's (D8 2).
+/// A NIC's permanent address against a veth's.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PermanentAddress {
     pub name: String,
@@ -307,7 +307,7 @@ pub struct Unit {
 }
 
 /// A system unit's control group, seen by the system manager and by this
-/// program (D8 7, AS-88's 32-bit kernel).
+/// program (AS-88's 32-bit kernel).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ControlGroup {
     pub unit: String,

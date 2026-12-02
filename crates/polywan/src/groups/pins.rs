@@ -6,12 +6,12 @@
 //! The loader exposes only a link's ID, program ID and type; the control
 //! group (`cgroup_id`), the attach type and the program's tag, which
 //! adoption needs, are in the descriptor's `/proc/self/fdinfo`, readable
-//! without `CAP_SYS_ADMIN` (M1). The descriptor is found among the
+//! without `CAP_SYS_ADMIN`. The descriptor is found among the
 //! process's own by the `link_id` line, while the pinned link is held
 //! open; no link descriptor is kept after an inspection.
 //!
 //! A removal is an unlink: the link detaches when its last reference goes,
-//! with no `bpf()` call (F1: also when the system-call filter refuses
+//! with no `bpf()` call (also when the system-call filter refuses
 //! `bpf`).
 
 use std::collections::BTreeMap;

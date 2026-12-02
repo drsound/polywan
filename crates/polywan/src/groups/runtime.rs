@@ -21,7 +21,7 @@
 //! - **Reconciliation.** Each pass (a configuration, a resolution, a
 //!   retry, a full reconciliation) verifies the attachments kept (their
 //!   control group still the one resolved, by identity), removes those no
-//!   group needs any more before it makes new ones (capacity, D9), refuses
+//!   group needs any more before it makes new ones (capacity), refuses
 //!   an attachment that would nest with another group's (the existing one
 //!   stays, `group_conflict`), and attaches through the opened directory:
 //!   attach, pin, record. A failure is reported once per control group and
@@ -41,7 +41,7 @@
 //!   `unit` groups, and two dynamic ones, conflict as above.
 //! - **Availability.** Nothing is attached, inspected or loaded unless the
 //!   test's result is `available`; a missing feature removes the group pins
-//!   by unlinking only (no `bpf()` call, F1); a transient result keeps them
+//!   by unlinking only (no `bpf()` call); a transient result keeps them
 //!   and the test is run again with the same backoff. Groups selected by
 //!   `unit` also need the system bus: without its socket they are
 //!   unavailable (their pins removed), while a bus or manager that does not
@@ -78,7 +78,7 @@ use crate::model::{FieldValue, FwMask, GroupKey, Number};
 /// implementation bound).
 pub const CAPACITY: usize = 4096;
 
-/// The attachment record's file in the runtime directory (D9, IMPL-5).
+/// The attachment record's file in the runtime directory (IMPL-5).
 pub const RECORD: &str = "attachments.json";
 
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -373,7 +373,7 @@ struct Attachment {
     /// Adopted without a record after a crash.
     coverage_unknown: bool,
     since: String,
-    /// What made a launcher group's attachment (16 D6); `None` for the
+    /// What made a launcher group's attachment; `None` for the
     /// others, and for a launch adopted without its data.
     origin: Option<Origin>,
 }
@@ -390,7 +390,7 @@ pub enum Origin {
         pid: u32,
         start_time: u64,
     },
-    /// `attach NAME --pid`: never followed (by design, C7).
+    /// `attach NAME --pid`: never followed (by design).
     Pid,
     /// Followed from the launch whose scope had this control group ID.
     Followed { launch: u64 },
@@ -411,14 +411,14 @@ pub enum NotFollowableReason {
     Unrecorded,
     /// Adopted at a start without its launch's data.
     RecordMissing,
-    /// The in-memory following data's bound was reached (R2-2).
+    /// The in-memory following data's bound was reached.
     Bound,
 }
 
 impl Attachment {
     /// A launcher or `application` group's attachment (FR-GRP-3,
     /// FR-GRP-4): made for a scope of a user manager, verified by the
-    /// watcher's events rather than by every pass (15 D7 a, 16 D4).
+    /// watcher's events rather than by every pass.
     fn dynamic(&self) -> bool {
         self.key.dynamic()
     }
@@ -700,25 +700,25 @@ pub trait Kernel: Send + 'static {
     fn pin_held(&mut self, group: Number, cgroup_id: u64) -> Result<PathBuf, AttachError>;
     /// Drops the held link, which detaches it.
     fn drop_held(&mut self);
-    /// The paths of the control groups with these IDs (D5's walk).
+    /// The paths of the control groups with these IDs.
     fn find(&mut self, ids: &BTreeSet<u64>) -> Result<BTreeMap<u64, String>, String>;
     /// PolyWAN's own control group.
     fn own_cgroup(&mut self) -> Option<String>;
     /// The hierarchy's root, opened.
     fn open_root(&mut self) -> Result<Opened, OpenError>;
-    /// The names of the sub-directories of `dir`, sorted (16 D2).
+    /// The names of the sub-directories of `dir`, sorted.
     fn children(&mut self, dir: &Opened) -> io::Result<Vec<String>>;
     /// Watches the directory `dir` for its sub-directories' creation and
-    /// removal (16 D1: one mask for every use); returns the watch
+    /// removal (one mask for every use); returns the watch
     /// descriptor (the same for the same directory).
     fn watch(&mut self, dir: &Opened) -> io::Result<i32>;
-    /// Watches the `cgroup.events` file of `dir` for changes (16 R2-4: a
+    /// Watches the `cgroup.events` file of `dir` for changes (a
     /// candidate's population); returns the watch descriptor.
     fn watch_events(&mut self, dir: &Opened) -> io::Result<i32>;
     /// Removes a watch; `true` when the kernel removed it (and queued its
     /// `IN_IGNORED`).
     fn unwatch(&mut self, wd: i32) -> bool;
-    /// A process now (16 D5); `Ok(None)` when it does not exist.
+    /// A process now; `Ok(None)` when it does not exist.
     fn process(&mut self, pid: u32) -> io::Result<Option<cgroup::ProcInfo>>;
     /// A process's parent and start time now (its `stat` alone); `Ok(None)`
     /// when it does not exist.
@@ -738,7 +738,7 @@ pub enum WatchEvent {
     Created { wd: i32, name: String },
     /// A sub-directory named `name` of the watched directory was removed.
     Deleted { wd: i32, name: String },
-    /// A watched `cgroup.events` file changed (16 R2-4).
+    /// A watched `cgroup.events` file changed.
     Modified(i32),
     /// The watch ended (its directory removed).
     Ignored(i32),
@@ -751,7 +751,7 @@ pub enum WatchEvent {
 pub type WatchStream = std::pin::Pin<Box<dyn futures_util::Stream<Item = WatchEvent> + Send>>;
 
 /// The walk for unrecorded launch pins visits at most this many control
-/// groups (D5, C6).
+/// groups.
 pub const WALK_LIMIT: usize = 65_536;
 
 /// The real kernel: aya's loader, bpffs pins, the runtime directory.
@@ -953,7 +953,7 @@ impl Kernel for Real {
                     Some(WatchEvent::Modified(e.wd.get_watch_descriptor_id()))
                 }
                 // A name that is not UTF-8 is no tree directory and no
-                // application (16 C3); a dynamic attachment's has one.
+                // application; a dynamic attachment's has one.
                 Ok(e) if e.mask.contains(EventMask::ISDIR) => {
                     let wd = e.wd.get_watch_descriptor_id();
                     match e.name.and_then(|n| n.into_string().ok()) {
@@ -1126,7 +1126,7 @@ struct Task<K: Kernel> {
     /// failed and is retried (FR-GRP-1): removed only while a unit's
     /// attachment still covers them; when the cover has ended they stay.
     yielding: BTreeSet<(Number, u64)>,
-    /// PolyWAN's own control group, once read (decision 40 (c)).
+    /// PolyWAN's own control group, once read.
     own: Option<String>,
     holds_own: Vec<HoldsOwn>,
     failures: BTreeMap<(Number, String), Failure>,
@@ -1135,8 +1135,7 @@ struct Task<K: Kernel> {
     /// Another pass is due at once (work a pass found after its turn).
     again: bool,
     /// Dynamic units whose former incarnation's attachment ended while
-    /// they exist again at the same path: found again by the next pass
-    /// (C4, F5).
+    /// they exist again at the same path: found again by the next pass.
     refound: Vec<(u32, String)>,
     failures_total: BTreeMap<String, u64>,
     backoff: Duration,
@@ -1251,7 +1250,7 @@ impl<K: Kernel> Task<K> {
     }
 
     /// PolyWAN's own control group, read once; `None` while it cannot be
-    /// read (decision 40 (c)).
+    /// read.
     async fn own(&mut self) -> Option<String> {
         if self.own.is_none() {
             self.own = self.k(K::own_cgroup).await.filter(|o| cgroup::components(o).is_some());
@@ -1516,7 +1515,7 @@ impl<K: Kernel> Task<K> {
     /// group, a pin still waiting to be judged, or an attachment that
     /// failed, since until the unit's own program runs there it must take
     /// nothing away. Never a control group that holds PolyWAN, nor any
-    /// while PolyWAN's own cannot be read (decision 40 (c): never
+    /// while PolyWAN's own cannot be read (never
     /// attached).
     pub(super) fn unit_covers(&self) -> Vec<(GroupKey, String)> {
         self.attachments
@@ -1842,7 +1841,7 @@ impl<K: Kernel> Task<K> {
         }
     }
 
-    /// D4 with C4's three outcomes, for the pins waiting.
+    /// The three outcomes of a pin waiting, judged.
     async fn judge_waiting(&mut self) {
         let waiting: Vec<(PathBuf, Name)> = self
             .waiting
@@ -1969,7 +1968,7 @@ impl<K: Kernel> Task<K> {
     /// control group resolved now (by identity, within one inspection).
     async fn verify(&mut self) {
         // Launch attachments are verified by the watcher's events, full
-        // reconciliations and the start (D7 a).
+        // reconciliations and the start.
         let keys: Vec<(Number, u64)> = self
             .attachments
             .iter()
@@ -1979,7 +1978,7 @@ impl<K: Kernel> Task<K> {
         for key in keys {
             let a = self.attachments[&key].clone();
             if holds_own(self.own.as_deref(), &a.cgroup) {
-                // One that holds PolyWAN is detached (decision 40 (c)).
+                // One that holds PolyWAN is detached.
                 self.detach(key).await;
                 continue;
             }
@@ -2023,7 +2022,7 @@ impl<K: Kernel> Task<K> {
             .collect();
         for g in &usable {
             let resolved = self.resolved(g);
-            // Never a control group that holds PolyWAN (decision 40 (c)):
+            // Never a control group that holds PolyWAN:
             // shown, not retried, also while the removal of an attachment
             // or a pin on it has not succeeded yet.
             if let (Some(own), Some(path)) = (self.own.clone(), &resolved)
@@ -2196,7 +2195,7 @@ impl<K: Kernel> Task<K> {
         }
     }
 
-    /// A handshake's attachment (FR-GRP-2, D8): the unit resolved for this
+    /// A handshake's attachment (FR-GRP-2): the unit resolved for this
     /// request and its peer found in its control group by the caller.
     /// Never `attached` for a service that more than one group names or
     /// whose control group nests with another group's; an attachment of
@@ -2276,7 +2275,7 @@ impl<K: Kernel> Task<K> {
                 ),
             );
         }
-        // Never a control group that holds PolyWAN (decision 40 (c)).
+        // Never a control group that holds PolyWAN.
         let own = self.own().await;
         if holds_own(own.as_deref(), &r.cgroup) {
             return match own {
@@ -2403,7 +2402,7 @@ impl<K: Kernel> Task<K> {
         Outcome::Attached
     }
 
-    /// The effective handshakes (FR-GRP-2, D10): read at startup, asking
+    /// The effective handshakes (FR-GRP-2): read at startup, asking
     /// for a manager reload only when one is missing or wrong; after a
     /// reload, with a manager reload first when the reload registered,
     /// deregistered or changed a handshake; and again after any manager
@@ -2551,7 +2550,7 @@ impl<K: Kernel> Task<K> {
         };
         // An application's failures are reported once per user and cause
         // while any lasts, not once per scope: a user's programs choose
-        // their scopes' names and can make new ones at will (M2, F3).
+        // their scopes' names and can make new ones at will.
         let at = match (&g.key, launch::place_uid(cgroup)) {
             (GroupKey::Application(_), Some(u)) => app_marker(u),
             _ => cgroup.to_owned(),
@@ -2566,7 +2565,7 @@ impl<K: Kernel> Task<K> {
     /// The application markers of `reported` whose user has no failure of
     /// that cause left are dropped, at the periodic pruning only: a user
     /// making and removing failing scopes in a loop is reported at most
-    /// once per pruning interval (M2).
+    /// once per pruning interval.
     pub(super) fn prune_app_markers(&mut self) {
         let live: BTreeSet<(Number, String, String)> = self
             .failures

@@ -310,8 +310,6 @@ mod tests {
     use super::*;
     use crate::offload::kernel::Release;
 
-    /// The kernel's texts name the release, the floor of its series or
-    /// 6.6.
     #[test]
     fn the_udp_timeout_texts_follow_the_mode() {
         use crate::config::FlowOffload;
@@ -326,6 +324,8 @@ mod tests {
         assert!(d.ends_with("set it to \"auto\" to suspend offload while the settings are like this."));
     }
 
+    /// The kernel's texts name the release, the floor of its series or
+    /// 6.6.
     #[test]
     fn the_kernel_texts_name_the_remedy() {
         let release = |v, name: &str| {

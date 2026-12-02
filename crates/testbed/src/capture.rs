@@ -452,7 +452,7 @@ const LOOPBACK_INDEX: u32 = 1;
 /// clocks' difference read then: a step of the system clock before the
 /// frame arrived changes nothing; one while the frame
 /// waits in the socket's queue (under 0.5 ms, measured) would shift it by
-/// the step (C29, a documented limit: the test VMs' clocks step only at
+/// the step (a documented limit: the test VMs' clocks step only at
 /// boot, then slew). Network namespaces share both clocks, so times of two
 /// captures compare to well under a millisecond. Each agent counting from
 /// its own start did not: the captures start one after the other, 6 to

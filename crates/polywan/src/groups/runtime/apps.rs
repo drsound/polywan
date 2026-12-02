@@ -1,5 +1,4 @@
-//! The groups task's `application` attachments (FR-GRP-4
-//! D4, C2, C4, R2-3, R2-6).
+//! The groups task's `application` attachments (FR-GRP-4).
 //!
 //! A unit the tree finds or sees created whose name parses to the id
 //! of a usable `application` group is **wanted** by that group, and
@@ -7,7 +6,7 @@
 //! NAME --pid` for its uid (a `.scope` or `.service` directly below a slice
 //! of that uid's own manager, never PolyWAN's own control group) and the
 //! conflict rules: an existing attachment stays and the newcomer is shown
-//! as `group_conflict` naming both (FR-GRP-1, R2-6). A unit seen at its
+//! as `group_conflict` naming both (FR-GRP-1). A unit seen at its
 //! creation is attached before its process arrives; one found by a
 //! walk ran before, its older sockets unmarked (`in_place`).
 //!
@@ -23,7 +22,7 @@
 //! path, verified by its parent's `IN_DELETE`, adopted at a start by its
 //! record's path). A failure is reported once and retried with FR-REC-5's
 //! backoff while the unit lives (FR-GRP-1: the configuration's, not a
-//! request's). Bounds (C2, R2-3): [`PER_UID`] application attachments per
+//! request's). Bounds: [`PER_UID`] application attachments per
 //! uid, and the dynamic attachments together at most [`DYNAMIC`], so that
 //! `unit` groups keep [`CAPACITY`]` - `[`DYNAMIC`] places.
 
@@ -36,7 +35,7 @@ use crate::doc::ErrorCode;
 pub const PER_UID: usize = 256;
 /// Launch, `--pid` and followed attachments per uid.
 pub const LAUNCHES_PER_UID: usize = 256;
-/// Launch, `--pid`, followed and application attachments together (R2-3).
+/// Launch, `--pid`, followed and application attachments together.
 pub const DYNAMIC: usize = CAPACITY - 512;
 /// Wanted units kept per uid: the others are found again by a walk
 /// once places free up.
@@ -100,7 +99,7 @@ impl<K: Kernel> Task<K> {
             .find(|g| matches!(&g.key, GroupKey::Application(a) if a == id) && self.setup.usable(g))
     }
 
-    /// A reload that adds an `application` id walks the tree (D4: the
+    /// A reload that adds an `application` id walks the tree (the
     /// units running then attached in place); one that removes it drops
     /// its wants (its attachments go with the group, as any group's).
     pub(super) fn app_ids_changed(&mut self) -> bool {
@@ -237,7 +236,7 @@ impl<K: Kernel> Task<K> {
                 self.drop_want(&path);
             }
         }
-        // Ended dynamic attachments reclaimed at most once (R2-3).
+        // Ended dynamic attachments reclaimed at most once.
         let mut reclaimed = false;
         for (path, want) in todo {
             if let Some(w) = self.apps.wants.get_mut(&path) {
@@ -356,7 +355,7 @@ impl<K: Kernel> Task<K> {
         }
         // The unit still there, and no pin of this group found at the start
         // and not judged yet that may hold it or a control group around it:
-        // never a second attachment of the group (C4, S7a). Another
+        // never a second attachment of the group (S7a). Another
         // group's waiting pin is no obstacle ([`Self::waiting_around`]).
         match self.waiting_around(g.number, path).await {
             Ok(false) => {}
@@ -413,7 +412,7 @@ impl<K: Kernel> Task<K> {
     /// there or nests with it, or a `unit` group's resolved control group
     /// is below it (its program would run before this one's, whichever is
     /// attached first); a dynamic attachment is verified first, it may have
-    /// ended (15 F3). A `unit` group resolved on the path or above it and
+    /// ended. A `unit` group resolved on the path or above it and
     /// not attached is no obstacle: until its own attachment exists the
     /// dynamic one is made, and removed after it.
     pub(super) async fn nesting_other(&mut self, number: Number, path: &str) -> Option<Nesting> {
@@ -502,10 +501,10 @@ impl<K: Kernel> Task<K> {
             .any(|id| inodes.iter().any(|i| cgroup::designates(*i, *id))))
     }
 
-    /// The dynamic attachments' bounds (R2-3, C2) for one more at `path`
+    /// The dynamic attachments' bounds for one more at `path`
     /// (`app`: an application's): `None` while it fits, also within its
     /// user's bound ([`PER_UID`] application scopes, [`LAUNCHES_PER_UID`]
-    /// launch, `--pid` and followed ones, L2); with `reclaim`, ended dynamic
+    /// launch, `--pid` and followed ones); with `reclaim`, ended dynamic
     /// attachments free their place first.
     pub(super) async fn dynamic_capacity(&mut self, path: &str, app: bool, reclaim: bool) -> Option<String> {
         let uid = launch::place_uid(path).filter(|u| app || *u != 0);

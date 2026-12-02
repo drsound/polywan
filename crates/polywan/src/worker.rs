@@ -6,8 +6,8 @@
 //!
 //! The lanes keep their own orders: the nftables lane applies PolyWAN's
 //! transactions one at a time and does nothing else, so that a retirement
-//! waits at most for one application in flight (FR-OFL-5
-//! D5); the inspection lane runs the read-only work (the listings of
+//! waits at most for one application in flight (FR-OFL-5);
+//! the inspection lane runs the read-only work (the listings of
 //! PolyWAN's table, of the ruleset and of the counters) one at a time,
 //! and the State never dispatches a listing of its own table while an
 //! application is in flight, and discards one that an application

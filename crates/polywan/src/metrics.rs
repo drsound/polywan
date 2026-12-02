@@ -33,7 +33,7 @@ pub struct Totals {
     /// Probe attempts counted as cancelled, by path (FR-PROBE-3).
     pub cancelled: BTreeMap<(UplinkId, Family), u64>,
     /// The kill switch's named counters (its stages' and the local-network
-    /// exception's), accumulated from the start (M2).
+    /// exception's), accumulated from the start.
     pub kill_switch: Accumulated,
     /// The packets each stage rejected from the start, never pruned: a
     /// removed uplink's counts stay in its stage's total.
@@ -51,8 +51,8 @@ pub struct Totals {
     pub group_failures: BTreeMap<String, u64>,
 }
 
-/// Named nftables counters accumulated from the daemon's start (FR-MET-2
-/// M2): the kernel's counters restart with each replacement of the table.
+/// Named nftables counters accumulated from the daemon's start (FR-MET-2):
+/// the kernel's counters restart with each replacement of the table.
 /// A reading carries its epoch (the replacements dispatched
 /// since the start): the first reading of the start's epoch is a baseline
 /// (the counters of a table that survived the start count from there), a
@@ -898,7 +898,7 @@ mod tests {
         assert!(!text.contains("uplink=\"gone\""), "FR-MET-3: a removed name");
     }
 
-    /// The kill switch's totals from the start (M2): a baseline at the
+    /// The kill switch's totals from the start: a baseline at the
     /// start's epoch, increases within an epoch, a decrease as a restart,
     /// a new epoch's values whole.
     #[test]

@@ -41,7 +41,7 @@ futures-channel = "=0.3.34"
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
 getrandom = "=0.4.3"
 # The API sockets, the metrics listener and the CLI's client, without a web
-# framework (IMPL-2, Q19).
+# framework (IMPL-2).
 http-body-util = { version = "=0.1.5", default-features = false }
 hyper = { version = "1.11", default-features = false, features = ["http1", "server", "client"] }
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }

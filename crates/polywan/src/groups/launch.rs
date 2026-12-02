@@ -221,7 +221,7 @@ pub fn user_manager_exists(uid: u32) -> bool {
         .is_dir()
 }
 
-// The launcher's side (D1, D2).
+// The launcher's side.
 
 /// The user's message bus: `$XDG_RUNTIME_DIR/bus` when that directory
 /// is the caller's own (`owner` its owner's uid), otherwise the runtime
@@ -390,7 +390,7 @@ fn random() -> u32 {
     }
 }
 
-/// Starts this process's scope in the caller's manager (D1, D2) and
+/// Starts this process's scope in the caller's manager and
 /// returns its name once the process is in it.
 async fn start_scope(group: &str) -> Result<String, String> {
     use futures_util::StreamExt;

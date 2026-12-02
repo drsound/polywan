@@ -373,7 +373,7 @@ fn egress_parents(qdiscs: &[TcRaw], classes: &[TcRaw]) -> Result<Vec<u32>, Strin
 /// shared block included (they come with the block's index instead of the
 /// device's); at most [`OBJECTS_MAX`] objects, counted as
 /// they arrive; and its TCX egress programs, which are no
-/// traffic-control objects, under `tcx` (limit FW11).
+/// traffic-control objects, under `tcx`.
 pub async fn read(ifindex: u32, until: Instant, tcx: Tcx) -> Result<Vec<Classifier>, String> {
     let mut count = 0usize;
     let mut dump = async |kind: u16, parent: u32| -> Result<Vec<TcRaw>, String> {

@@ -80,7 +80,7 @@ pub(crate) async fn dump<D: Dumper>(c: &D, filter: impl Into<Message>) -> Result
 /// A strict dump of one routing table. A table the kernel does not hold
 /// (never used in that family, or removed with its last route) is empty:
 /// the kernel ends such a dump with `ENOENT` ("FIB table does not
-/// exist"), which the end of a dump now carries (19h B L-4, Fable 19h-F1).
+/// exist"), which the end of a dump now carries.
 async fn table<D: Dumper>(c: &D, f: Family, t: u32) -> Result<Dump, KernelError> {
     match dump(c, msg::route_dump(f, Some(t))).await {
         Err(e) if e.errno == crate::netlink::ENOENT => Ok(Dump {

@@ -153,7 +153,7 @@ fn read_file(path: &Path, out: &mut Read) -> Option<String> {
 pub fn read(interfaces: &[String], wg_dir: &Path, nm_dir: &Path) -> Read {
     let mut out = Read::default();
     // Only names an overlay may have: a path never leaves the directories
-    // (`bug-report` passes them from a file it has not validated, 19h A4).
+    // (`bug-report` passes them from a file it has not validated).
     for i in interfaces
         .iter()
         .filter(|i| crate::config::check_interface_name(i).is_ok())

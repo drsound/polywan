@@ -55,7 +55,7 @@ printf 'polywan (%s) unstable; urgency=medium\n\n  * PolyWAN %s; its changes are
 	"$debversion" "$version" "$maintainer" "$date" | gzip -9n >"$doc/changelog.Debian.gz"
 
 (cd "$root" && cargo xtask man "$work/gen" && cargo xtask completions "$work/gen" && cargo xtask licenses "$work/gen")
-# The notices of the statically linked third-party software (P8 of M4).
+# The notices of the statically linked third-party software.
 gzip -9n <"$work/gen/THIRD-PARTY-LICENSES" >"$doc/THIRD-PARTY-LICENSES.gz"
 gzip -9n <"$work/gen/rust-std-copyright.html" >"$doc/rust-std-copyright.html.gz"
 install -D -m 0644 "$work/gen/polywan.8" "$pkg/usr/share/man/man8/polywan.8"

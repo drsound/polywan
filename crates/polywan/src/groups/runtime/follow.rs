@@ -1,5 +1,4 @@
-//! The groups task's following (FR-GRP-5,
-//! R2-2..R2-5).
+//! The groups task's following (FR-GRP-5).
 //!
 //! - **Launches.** A user's launch (`polywan launch`, never `--pid` nor
 //!   root's) is retained from its acknowledgement, or from its adoption
@@ -7,20 +6,20 @@
 //!   its launch scope. It **awaits following** for [`AWAIT`] or while its
 //!   scope lives, whichever is longer; its data is kept that long, while
 //!   the launched process lives (it may move again) and [`GRACE`] after
-//!   its scope is gone (N3: the scope can go before the moved one fills).
+//!   its scope is gone (the scope can go before the moved one fills).
 //!   Bounds: [`RETAIN_PER_UID`] per uid, [`RETAIN`] in all; a launch
-//!   refused by them is shown as not followable (R2-2).
+//!   refused by them is shown as not followable.
 //! - **Candidates.** A scope the tree finds below a watched slice whose
 //!   name names a PID (`app-ID-PID.scope`) or is Snap's, of a uid with a
 //!   retained launch. Its `cgroup.events` is watched before its population
-//!   is read (R2-4); it is judged when populated: at that file's change,
-//!   at rechecks [`RECHECKS`] after it was found (N2: 7 to 12 ms usually)
+//!   is read; it is judged when populated: at that file's change,
+//!   at rechecks [`RECHECKS`] after it was found (7 to 12 ms usually)
 //!   and, when it cannot be watched or its judgement was unresolved, every
 //!   [`RECONCILE`]. An empty candidate is never dropped for good.
 //!   Bounds: [`CANDIDATES_PER_UID`] per uid, [`CANDIDATES`] in all; the
 //!   oldest empty one yields its place, and a uid that lost one is walked
-//!   again when a place frees up (R2-3).
-//! - **The proof (D5, C6).** Within one inspection: the scope's PID (Snap:
+//!   again when a place frees up.
+//! - **The proof.** Within one inspection: the scope's PID (Snap:
 //!   each of its processes) is in the scope, of the launch's uid, started
 //!   no earlier than the launch, and is the launched process (PID and
 //!   exact start time) or has an ancestor in the launch scope, that scope
@@ -57,7 +56,7 @@ use crate::doc::ErrorCode;
 pub const AWAIT: Duration = Duration::from_secs(60);
 /// A launch's data is kept this long after its scope is gone.
 pub const GRACE: Duration = Duration::from_secs(5);
-/// Retained launches per uid and in all (R2-2).
+/// Retained launches per uid and in all.
 pub const RETAIN_PER_UID: usize = 256;
 pub const RETAIN: usize = 1024;
 /// Candidates per uid and in all.
@@ -71,7 +70,7 @@ pub const UNMATCHED_FOR: Duration = Duration::from_secs(600);
 /// one). Shorter than [`UNMATCHED_FOR`], so that an expired report never
 /// reappears for the same launch.
 pub const REPORTED_WITHIN: Duration = Duration::from_secs(60);
-/// Reports per uid and in all (C2, R2-3).
+/// Reports per uid and in all.
 pub const REPORTS_PER_UID: usize = 32;
 pub const REPORTS: usize = 256;
 /// The longest ancestor walk.
@@ -80,7 +79,7 @@ pub const STEPS: usize = 64;
 pub const RECHECKS: [u64; 5] = [5, 20, 100, 500, 2000];
 /// The judgement of unwatched or unresolved candidates.
 pub const RECONCILE: Duration = Duration::from_secs(2);
-/// The pruning of retained data (R2-2).
+/// The pruning of retained data.
 const PRUNE: Duration = Duration::from_secs(30);
 /// A Snap or Flatpak scope's processes tested per judgement, at most.
 const SCOPE_PROCS: usize = 64;
@@ -92,7 +91,7 @@ const CHUNK: usize = 64;
 /// A judgement goes on at most this far in a scope's list, then from its
 /// start again.
 const OFFSET_MAX: usize = 4096;
-/// Reported failures of dynamic groups checked per pruning (R2-2).
+/// Reported failures of dynamic groups checked per pruning.
 const PRUNE_REPORTED: usize = 256;
 
 /// A retained launch.
@@ -121,7 +120,7 @@ pub struct Candidate {
     pub uid: u32,
     pub app: App,
     /// Its directory's inode when found: a scope created again at its
-    /// path is another candidate (R2-5).
+    /// path is another candidate.
     pub inode: u64,
     pub first: Instant,
     /// The next recheck in [`RECHECKS`].
@@ -134,7 +133,7 @@ pub struct Candidate {
     /// The retry's backoff after a proven chain failed to be followed or
     /// an unresolved judgement.
     pub backoff: Duration,
-    /// Judged empty last: it may yield its place to a newcomer (R2-3).
+    /// Judged empty last: it may yield its place to a newcomer.
     pub empty: bool,
     /// Where its next judgement goes on in its list of processes.
     pub offset: usize,
@@ -190,7 +189,7 @@ pub struct Follow {
     /// Where the pruning of reported failures resumes.
     reported_from: Option<(Number, String, String)>,
     /// The origin of the reconciliation's grid: candidates judged again
-    /// share its instants, one wake-up for all (Fable's view 3).
+    /// share its instants, one wake-up for all.
     origin: Option<Instant>,
 }
 
@@ -383,7 +382,7 @@ fn chain<K: Kernel>(k: &mut K, pid: u32, path: &str, uid: u32, floor: u64, budge
 /// The launch, if any, whose chain `links` proves: the launched
 /// process itself first, for every launch; then the ancestors, nearest
 /// first, each in the launch scope that holds it, that scope still its
-/// launch's incarnation (F1: nested launches follow the nearest).
+/// launch's incarnation (nested launches follow the nearest).
 fn proves<K: Kernel>(k: &mut K, links: &[Link], launches: &[((Number, u64), Launch, Option<PathBuf>)]) -> Proof {
     let Some(first) = links.first() else {
         return Proof::None;
@@ -457,7 +456,7 @@ fn judge<K: Kernel>(
     let tested: Vec<(u32, Option<usize>)> = match app.pid {
         Some(p) => vec![(p, None)],
         // By its processes: the retained launches' launched processes
-        // first (`cgroup.procs` has no order, F10), then the window.
+        // first (`cgroup.procs` has no order), then the window.
         None => {
             let mut first: Vec<u32> = launches.iter().map(|l| l.1.pid).collect();
             first.sort_unstable();
@@ -703,7 +702,7 @@ impl<K: Kernel> Task<K> {
                     self.follow.rescan.insert(uid);
                 }
             }
-            // Watched before their population is read (R2-4); the
+            // Watched before their population is read; the
             // descriptors closed then.
             let watched = self
                 .k(move |k| {
@@ -751,7 +750,7 @@ impl<K: Kernel> Task<K> {
 
     /// A place for a candidate of `uid`, `mine` of its own and `batch` in
     /// all already promised: the oldest empty candidate yields its own
-    /// when the bounds are reached (R2-3); `false` when none can.
+    /// when the bounds are reached; `false` when none can.
     fn make_room(&mut self, uid: u32, mine: usize, batch: usize) -> bool {
         let f = &self.follow;
         let mine = mine + f.candidates.values().filter(|c| c.uid == uid).count();
@@ -785,7 +784,7 @@ impl<K: Kernel> Task<K> {
     }
 
     /// Forgets a candidate; its file watch is removed at the next pass
-    /// (N8: no `IN_IGNORED` for a removed directory's files on 6.1 and
+    /// (no `IN_IGNORED` for a removed directory's files on 6.1 and
     /// 7.0).
     fn drop_candidate(&mut self, path: &str) {
         if let Some(c) = self.follow.candidates.remove(path)
@@ -828,7 +827,7 @@ impl<K: Kernel> Task<K> {
     }
 
     /// The watcher's queue overflowed: a change of a candidate's file or
-    /// its removal may be lost, every candidate is judged again (C3, F6).
+    /// its removal may be lost, every candidate is judged again.
     pub(super) fn follow_overflowed(&mut self) {
         for c in self.follow.candidates.values_mut() {
             c.due = true;
@@ -960,7 +959,7 @@ impl<K: Kernel> Task<K> {
             self.judge_candidate(&path, &mut reclaimed).await;
         }
         // A uid that lost candidates to the bounds, with room again: its
-        // scopes found by a walk, rate-limited (R2-3).
+        // scopes found by a walk, rate-limited.
         let room: Vec<u32> = self
             .follow
             .rescan
@@ -1088,7 +1087,7 @@ impl<K: Kernel> Task<K> {
     }
 
     /// Attaches a proven scope to its launch's group, or reports why
-    /// it cannot be (D7 (c)).
+    /// it cannot be.
     pub(super) async fn follow_scope(
         &mut self,
         path: &str,
@@ -1202,7 +1201,7 @@ impl<K: Kernel> Task<K> {
             }
         };
         // The target again: the same process, of the launch's uid, still
-        // in that scope, which is still the one attached (C6, C8).
+        // in that scope, which is still the one attached.
         let (p, id, uid) = (path.to_owned(), key.1, l.uid);
         let still = self
             .k(move |k| {
@@ -1297,10 +1296,10 @@ impl<K: Kernel> Task<K> {
         self.schedule_prune();
     }
 
-    /// The retained launches no longer needed are forgotten (D6, R2-2);
+    /// The retained launches no longer needed are forgotten;
     /// `full`: the bounds are reached, so a launch whose scope is gone and
     /// whose launched process ended goes at once, within its window too
-    /// (it proves nothing any more, F8).
+    /// (it proves nothing any more).
     pub(super) async fn prune_launches(&mut self, full: bool) {
         let now = Instant::now();
         let mut ask = Vec::new();
@@ -1347,7 +1346,7 @@ impl<K: Kernel> Task<K> {
         }
     }
 
-    /// The periodic pruning (R2-2): launches, candidates of uids without
+    /// The periodic pruning: launches, candidates of uids without
     /// one, reports ended or expired, reported failures of ended scopes.
     async fn prune_follow(&mut self) {
         self.prune_launches(false).await;
@@ -1403,7 +1402,7 @@ impl<K: Kernel> Task<K> {
     /// The `reported` keys of dynamic groups' scopes that are gone (each
     /// launch and application scope has its own, so they would only grow),
     /// at most [`PRUNE_REPORTED`] at a time, resumed where the last
-    /// stopped (R2-2).
+    /// stopped.
     async fn prune_reported(&mut self) {
         use std::ops::Bound::{Excluded, Unbounded};
         let from = match self.follow.reported_from.take() {

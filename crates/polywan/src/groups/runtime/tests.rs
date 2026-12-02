@@ -2239,7 +2239,7 @@ fn application(n: u8, id: &str) -> GroupSpec {
     }
 }
 
-/// A user manager's subtree (N1, N4), its inodes from `base`.
+/// A user manager's subtree, its inodes from `base`.
 fn desktop(fake: &Fake, uid: u32, base: u64) {
     let m = format!("/user.slice/user-{uid}.slice/user@{uid}.service");
     let mut w = fake.0.lock().unwrap();
@@ -2450,7 +2450,7 @@ async fn d1_a_directory_with_both_roles_is_unwatched_once_both_are_released() {
     t.pass().await;
     let apps = format!("{MGR}/app.slice");
     let scope = format!("{apps}/app-x-1.scope");
-    // An application attachment below app.slice (D4's, made by hand).
+    // An application attachment below app.slice (made by hand).
     let key = (Number::new(1).unwrap(), 106);
     fake.0
         .lock()
@@ -2949,7 +2949,7 @@ async fn c2_a_users_wanted_units_are_bounded_and_walked_again_when_places_free()
     assert_eq!(app_keys(&t).len(), PER_UID);
     assert!(t.apps.overflowed.contains(&1000));
     // Ended dynamic attachments reclaimed once per pass, not per unit
-    // refused (R2-3).
+    // refused.
     assert!(
         fake.0.lock().unwrap().inspects < 2 * PER_UID as u32,
         "{} inspections",
@@ -4192,7 +4192,7 @@ async fn r4_1_a_chain_cut_by_the_budget_is_tested_again_whole() {
     assert!(followed(&t, &path).is_some(), "proven with a fresh budget");
 }
 
-// The precedence of `unit` groups (FR-GRP-1, AS-105; review A1).
+// The precedence of `unit` groups (FR-GRP-1, AS-105).
 
 const CHROMIUM: &str = "org.chromium.Chromium";
 /// A scope under the application's id, which any user can keep alive.
@@ -4322,7 +4322,7 @@ async fn as105_an_attached_slice_covers_what_starts_inside_it() {
     }
 }
 
-/// Review A1's sequence: the application's scope is attached at the first
+/// The application's scope is attached at the first
 /// pass, while the system manager is silent; when the unit resolves it is
 /// attached first, then the application's pin removed, and nothing is a
 /// conflict. Before the precedence of `unit` groups the unit ended in

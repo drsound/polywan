@@ -13,7 +13,7 @@
 //! It writes nothing without `/etc/polywan` or the file, nothing when the
 //! file is untrusted or is not TOML (then it says why in the kernel log:
 //! the journal may not run yet); from a file that is TOML but not a valid
-//! configuration it writes the handshakes it can read (19h A2, logged the
+//! configuration it writes the handshakes it can read (logged the
 //! same way); and nothing for the services of the known
 //! ordering conflicts with `polywan.service`, whose handshake would wait
 //! for PolyWAN's own start. It never adds `Wants=`, `Requires=` or
@@ -93,8 +93,8 @@ pub struct Reading {
 /// The generator's reading of the file at `path`, which the daemon shares
 /// to answer a handshake for a service registered on disk: only the file's
 /// own trust (FR-CFG-5's ownership of the file and its directories), since
-/// the generator uses neither the state directory nor a configured program
-/// (19h A2); a valid configuration as validated, one that is TOML but not
+/// the generator uses neither the state directory nor a configured program;
+/// a valid configuration as validated, one that is TOML but not
 /// valid by [`effective::salvaged`]; an error otherwise.
 pub fn read(path: &Path) -> Result<Reading, String> {
     let trust = crate::checks::ownership(path, "configuration");
