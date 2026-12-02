@@ -241,7 +241,7 @@ impl Topology {
     /// already has it), and the pause returns once the client is stopped
     /// with no script left running: a renewal of its own that was due at a
     /// resume can apply first, the one requested then starting a script
-    /// just before the stop (Codex PK12B-C27).
+    /// just before the stop.
     pub fn dhcp_pause(&self, uplink: Uplink) -> Result<()> {
         let pid = self.udhcpc_pid(uplink)?;
         let done = self.dir().join(format!("udhcpc-{}.done", uplink.carrier_iface()));

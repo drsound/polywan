@@ -1,5 +1,5 @@
-//! Discovery's detections over the observed system (design note 12 D9,
-//! PK12-D14): a downlink's connected prefix missing from the main table
+//! Discovery's detections over the observed system: a downlink's
+//! connected prefix missing from the main table
 //! (FR-DISC-8), a probe target that became local (FR-PROBE-2), an IPv4
 //! default only through translation (FR-DISC-10) and a family an uplink
 //! offers without the configuration enabling it (FR-ROUTE-11). Pure: each

@@ -1,5 +1,5 @@
-//! Tailscale with a self-hosted control server in the namespaces (design
-//! note 9 D15, D18): headscale on the internet node, an exit node on the
+//! Tailscale with a self-hosted control server in the namespaces: headscale on
+//! the internet node, an exit node on the
 //! internet node and tailscaled on the router, the release binaries found
 //! in `PATH` (Tailscale 1.104.1 and headscale 0.29.4, provisioned on the
 //! test machines by checksum). The control server's DERP map names one

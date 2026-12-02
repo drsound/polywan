@@ -1,9 +1,9 @@
-//! FR-OFL-3's eligibility of a configured interface (design note 11 D3),
+//! FR-OFL-3's eligibility of a configured interface,
 //! pure over the observed links and the PPP devices' identification: plain
 //! Ethernet devices (veth and Wi-Fi included), bridges whose ports are
-//! plain Ethernet or TAP devices (owner O1; VLAN-filtering ones too, owner
-//! 2026-11-01, measured in 11c; before 6.19 only while no port sends the
-//! bridge's own VLAN tagged, owner 2026-11-03), VLANs (802.1Q) over plain Ethernet, and identified PPPoE devices whose
+//! plain Ethernet or TAP devices (owner O1; VLAN-filtering ones too, measured
+//! in 11c; before 6.19 only while no port sends the
+//! bridge's own VLAN tagged), VLANs (802.1Q) over plain Ethernet, and identified PPPoE devices whose
 //! sessions' devices are plain Ethernet or VLANs over plain Ethernet. Each
 //! eligible interface comes with its whole stack, which the flowtable lists
 //! (S8a: Linux 7.1 misdelivers when only the upper device is listed, 7.2
@@ -188,8 +188,8 @@ impl fmt::Display for Unsupported {
     }
 }
 
-/// How a device below a configured interface relates to it (FR-CT-2,
-/// night decision 26): the first step down from the interface.
+/// How a device below a configured interface relates to it (FR-CT-2):
+/// the first step down from the interface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relation {
     /// The interface is a bridge: a port, or a device below one.
@@ -213,7 +213,7 @@ pub struct Below {
 
 impl Below {
     /// How the device relates to the `role` (uplink, downlink) `name`, in
-    /// the words of night decision 26's texts.
+    /// the words of its texts.
     pub fn relation_text(&self) -> &'static str {
         match (self.relation, self.direct) {
             (Relation::Port, true) => "a port of the bridge",
@@ -425,9 +425,9 @@ impl Inputs<'_> {
         }
     }
 
-    /// The devices known below the configured interface `name` (FR-CT-2,
-    /// night decision 26), whatever its eligibility: its bridge's ports,
-    /// its VLAN's lower device, its PPPoE line's session device when
+    /// The devices known below the configured interface `name`
+    /// (FR-CT-2), whatever its eligibility: its bridge's ports, its
+    /// VLAN's lower device, its PPPoE line's session device when
     /// identified, and theirs in turn, each once, with the relation of
     /// the first step. Nothing below a missing interface or an
     /// unidentified PPP device.

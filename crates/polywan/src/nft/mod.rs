@@ -47,7 +47,7 @@ pub const OFFLOAD_PRIORITY: i32 = i32::MAX;
 /// retirement name them without the configuration.
 pub const FLOWTABLE: &str = "ofl_ft";
 
-/// What the offload objects accelerate (FR-OFL-2, FR-OFL-3, design note 11
+/// What the offload objects accelerate (FR-OFL-2, FR-OFL-3
 /// D2): built by the State from the observed system and the eligibility of
 /// FR-OFL-3; `None` in the snapshot while offload is off, inactive or
 /// suspended globally, and then no offload object exists.
@@ -196,7 +196,7 @@ impl Table {
 
     /// Whether `other` differs from this table at most in its runtime sets'
     /// elements (FR-FW-5): the change between them is then an elements
-    /// transaction (design note 7 D3, CG-R7). A generated record or
+    /// transaction (CG-R7). A generated record or
     /// evidence set has no elements (the ruleset writes them).
     pub fn same_structure(&self, other: &Table) -> bool {
         self.flowtable == other.flowtable && self.same_besides_flowtable(other)
@@ -206,8 +206,7 @@ impl Table {
     /// incarnations aside (the devices its names hooked when planned,
     /// FR-DISC-1), which a change of the objects alone follows. For the
     /// decisions that only what the kernel shows matters to (the kill
-    /// switch's repair priority, a retirement of the installed objects;
-    /// Fable PK12T-F1), never for an elements transaction (Codex PK12T-C5).
+    /// switch's repair priority, a retirement of the installed objects), never for an elements transaction.
     pub fn same_listing(&self, other: &Table) -> bool {
         self.flowtable.as_ref().map(Flowtable::listed) == other.flowtable.as_ref().map(Flowtable::listed)
             && self.same_besides_flowtable(other)
@@ -353,9 +352,9 @@ impl Table {
     }
 
     /// Whether `other` differs from this table at most in its offload
-    /// objects (FR-OFL-7, design note 11 D7): the replacement between them
+    /// objects (FR-OFL-7): the replacement between them
     /// suspends, resumes or changes offload alone, and needs no order with
-    /// routing changes, so that it waits for none (Codex PK11-D3).
+    /// routing changes, so that it waits for none.
     pub fn same_except_offload(&self, other: &Table) -> bool {
         let (a, b) = (self.without_offload(), other.without_offload());
         a.same_structure(&b) && a.drifted_sets(&b).is_empty()
@@ -366,7 +365,7 @@ impl Table {
     /// forward or postrouting hook names (jumps and verdict maps followed),
     /// except the window sets, whose exceptions concern router-originated
     /// traffic, and the sets the ruleset writes (FR-OFL-5's own element
-    /// changes, design note 11 Q5 and F13, security I2 of 11a-3a): a
+    /// changes Q5 and F13, security I2 of 11a-3a): a
     /// change of their elements retires.
     pub fn forwarded_sets(&self) -> BTreeSet<String> {
         let mut todo: Vec<&Chain> = self
@@ -414,7 +413,7 @@ impl Table {
 
     /// The offload objects (FR-OFL-2): the flowtable, the evidence sets
     /// and the offload chains, without the failure counters, which stay
-    /// across retirements (design note 11 F14). `None` without offload.
+    /// across retirements. `None` without offload.
     fn offload_objects(&self) -> Option<Table> {
         Some(Table {
             mask: self.mask,
@@ -453,7 +452,7 @@ impl Table {
         }
     }
 
-    /// FR-OFL-5's retirement in one transaction (design note 11 D4): it
+    /// FR-OFL-5's retirement in one transaction: it
     /// flushes and deletes every offload chain, deletes every evidence set
     /// and the flowtable, then creates them again, so that the evidence is
     /// emptied by replacing the sets, never by a flush (a flush walks a set
@@ -493,9 +492,9 @@ impl Table {
     }
 
     /// The inventory of the offload objects the kernel holds once this
-    /// table's are installed over `previous`, the inventory before (Codex
-    /// PK11B-T82): this table's offload objects, and every offload counter
-    /// of both, since only a whole replacement deletes them.
+    /// table's are installed over `previous`, the inventory before: this
+    /// table's offload objects, and every offload counter of both, since
+    /// only a whole replacement deletes them.
     pub fn offload_inventory(&self, previous: Option<&Table>) -> Table {
         let mut t = self.only_offload();
         for c in previous.map(|p| p.counters.as_slice()).unwrap_or_default() {
@@ -508,8 +507,7 @@ impl Table {
 
     /// This table with the runtime sets' elements of `other`, a table of the
     /// same structure apart from the offload objects: the core's element
-    /// change applied first, the offload objects kept as they are installed
-    /// (Codex PK11B-T81).
+    /// change applied first, the offload objects kept as they are installed.
     pub fn with_elements_of(&self, other: &Table) -> Table {
         let mut t = self.clone();
         for s in t.sets.iter_mut().filter(|s| s.kind.runtime()) {
@@ -522,8 +520,7 @@ impl Table {
 
     /// The installation of this table's offload objects over those the
     /// kernel may hold, whose inventory `from` is
-    /// ([`Table::offload_inventory`]), with no flowtable left (Codex
-    /// PK11B-T82, T83): every offload chain of either added bare (which
+    /// ([`Table::offload_inventory`]), with no flowtable left): every offload chain of either added bare (which
     /// keeps an existing base chain as it is, and creates a missing one),
     /// all flushed, then all deleted; every evidence set of either declared
     /// (with the inventory's definition when it has one: the kernel takes
@@ -597,8 +594,8 @@ impl Table {
 }
 
 /// One `nft` run of a change that carries the offload objects while old
-/// ones may remain, applied in two phases (FR-OFL-5 as amended, design
-/// note 11b session 4). Linux tears a flowtable's connections down in its
+/// ones may remain, applied in two phases (FR-OFL-5 as amended). Linux tears a
+/// flowtable's connections down in its
 /// deferred destruction, which clears the offload flag of a connection
 /// already admitted into a new flowtable when both exist (F3b): the
 /// connection then stays accelerated without the flag, which conntrack no
@@ -616,7 +613,7 @@ pub enum Phase {
     /// ([`crate::offload::kernel::Release::conditional_flush`]): a
     /// transaction whose own deferred work is queued behind the removal's,
     /// so that the release of its socket waits until the removal's has
-    /// ended (Codex PK11B-T11, T12; measured on Debian's 6.1.90).
+    /// ended (measured on Debian's 6.1.90).
     Barrier,
     /// The objects created: the retirement's transaction without the
     /// flowtable's deletion, or the objects added to the table.
@@ -636,7 +633,7 @@ impl Phase {
 /// The barrier's chain: created, then deleted, in one transaction. The
 /// deletion's transaction is released by the deferred work (unlike a
 /// creation's), and `create` fails on an unexpected existing chain instead
-/// of deleting it (Codex PK11B-T12).
+/// of deleting it.
 pub const BARRIER_CHAIN: &str = "ofl_barrier";
 
 /// The barrier's transaction ([`Phase::Barrier`]).
@@ -660,16 +657,16 @@ pub enum Change {
     /// The removal of the offload objects by their fixed names
     /// ([`offload_removal`], FR-OFL-9), whatever the rest of the table.
     RemoveOffload,
-    /// A difference of the offload objects alone (FR-OFL-7; Codex
-    /// PK11B-T81..T85): `to`'s objects replace those the kernel may hold,
-    /// whose inventory `from` is ([`Table::offload_inventory`]), as a
+    /// A difference of the offload objects alone (FR-OFL-7): `to`'s
+    /// objects replace those the kernel may hold, whose inventory `from`
+    /// is ([`Table::offload_inventory`]), as a
     /// retirement re-creates them: the rest of the table stays, so that the
     /// kill switch's records and every counter survive, where a whole
     /// replacement empties and resets them. `held`: whether the kernel may
     /// hold a flowtable, which the first of two phases then removes by
     /// name; otherwise that phase is the barrier's transaction, which the
-    /// kernels whose flush is conditional need before a new flowtable
-    /// (Codex PK11B-T16), and which fails nothing.
+    /// kernels whose flush is conditional need before a new flowtable, and
+    /// which fails nothing.
     Offload {
         from: Arc<Table>,
         to: Arc<Table>,
@@ -679,7 +676,7 @@ pub enum Change {
 
 impl Change {
     /// The change from `applied`, the table last applied, to `desired`
-    /// (design note 7 D3, CG-R7): the elements of the runtime sets that
+    /// (CG-R7): the elements of the runtime sets that
     /// differ, as their own transaction, when nothing else does; the whole
     /// table otherwise, and always for a `repair` (the table missing or
     /// altered, or its notifications lost).
@@ -705,7 +702,7 @@ impl Change {
     }
 
     /// The retirement of `desired`'s offload objects on `applied`, the
-    /// table last applied (FR-OFL-5, design note 11 D4): only the offload
+    /// table last applied (FR-OFL-5): only the offload
     /// objects when nothing else differs, the whole table otherwise (a
     /// replacement re-creates the objects and is itself a retirement,
     /// FR-OFL-2), and always for a `repair`, as in [`Change::between`].
@@ -765,7 +762,7 @@ impl Change {
             // No window set is among the objects: the time does not matter.
             // The table's declaration would create a table another program
             // deleted meanwhile, holding only the objects: the barrier's
-            // chain first fails the transaction then (Codex PK11B-T19).
+            // chain first fails the transaction then.
             (Change::Replace(t), Phase::Installation) if t.flowtable.is_some() => {
                 Ok(format!("{}{}", barrier(), t.only_offload().render(0)))
             }
@@ -774,23 +771,23 @@ impl Change {
     }
 }
 
-/// The offload chains that the removal flushes (FR-OFL-9, design note 11
+/// The offload chains that the removal flushes (FR-OFL-9
 /// D10): the admission and evidence base chains and the one chain that
 /// adds to the flowtable. Every other offload chain is reached only from
 /// these.
 pub const OFFLOAD_REMOVAL_CHAINS: [&str; 3] = ["ofl_admit", "ofl_add", "ofl_evidence"];
 
 /// The transaction that removes the offload objects by their fixed names
-/// (FR-OFL-9, design note 11 D10, S11a): valid whatever the configuration
+/// (FR-OFL-9, S11a): valid whatever the configuration
 /// and the interfaces, so that it is prepared at startup for
 /// `remove-offload` and applied at once when a retirement cannot be
 /// (security review 11a 3b1, M2). After it nothing is admitted or recorded
 /// and the flowtable is gone; the per-slot chains and the evidence sets
 /// stay, unreferenced and inert, until the next replacement. A chain it
 /// flushes is added first (`add chain` changes nothing when the chain
-/// exists), so that leftovers missing one are still removed (Codex
-/// PK11A-R44); without the flowtable the whole transaction fails with
-/// `ENOENT`, changing nothing.
+/// exists), so that leftovers missing one are still removed; without
+/// the flowtable the whole transaction fails with `ENOENT`, changing
+/// nothing.
 pub fn offload_removal() -> String {
     let mut out = String::new();
     for c in OFFLOAD_REMOVAL_CHAINS {

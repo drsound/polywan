@@ -92,14 +92,14 @@ fn links() -> BTreeMap<u32, ObservedLink> {
         ppp_link(32, "ppp2"),
         link(40, "wg0", Some("wireguard")),
         // A VLAN moved into this namespace: its lower device's index (1)
-        // is another namespace's, whatever device 1 is here (PK11A-R1).
+        // is another namespace's, whatever device 1 is here.
         {
             let mut v = vlan(41, "vlan.far", 1, ETH_P_8021Q);
             v.stack.link_elsewhere = true;
             v
         },
         // A kind-less device naming a device of another namespace is no
-        // DSA port of this one (PK11A-F15).
+        // DSA port of this one.
         {
             let mut l = over(link(42, "far0", None), 1);
             l.stack.link_elsewhere = true;
@@ -135,7 +135,7 @@ fn below(device: &str, why: Unsupported) -> Unsupported {
     Unsupported::below(device, why)
 }
 
-/// FR-OFL-3 per device kind (design note 11 D3, F12, owner O1).
+/// FR-OFL-3 per device kind.
 #[test]
 fn eligibility_follows_the_device_kind() {
     let none = BTreeMap::new();
@@ -144,7 +144,7 @@ fn eligibility_follows_the_device_kind() {
     assert_eq!(c("eth0"), eligible(&["eth0"]));
     assert_eq!(c("veth0"), eligible(&["veth0"]), "a veth names its peer");
     // A bridge: its ports, Ethernet, Wi-Fi and TAP; VLAN filtering or not
-    // (owner 2026-11-01, measured in 11c).
+    // (measured in 11c).
     assert_eq!(c("br-lan"), eligible(&["br-lan", "eth2", "wlan0", "tap0"]));
     assert_eq!(c("br-vf"), eligible(&["br-vf"]));
     assert_eq!(
@@ -204,7 +204,7 @@ fn eligibility_follows_the_device_kind() {
     );
 }
 
-/// FR-CT-2, night decision 26: the devices below a configured interface,
+/// FR-CT-2: the devices below a configured interface,
 /// whatever its eligibility: a bridge's ports (a bond among them), a
 /// VLAN's lower device, an identified PPPoE line's session device, and
 /// theirs in turn; nothing below a plain device, an unidentified PPP
@@ -429,7 +429,7 @@ fn kernel_floor_reads_the_upstream_release() {
     );
     assert_eq!(pi.version, (6, 12, 25));
     // The release name otherwise: Debian 12's first release.
-    // A suffix never gives the patch number (PK11A-R3).
+    // A suffix never gives the patch number.
     assert_eq!(r(None, "", "6.1-custom56").version, (6, 1, 0));
     let old = r(None, "#1 SMP PREEMPT_DYNAMIC", "6.1.0-9-amd64");
     assert_eq!(old.version, (6, 1, 0));
@@ -714,7 +714,7 @@ fn plan_lists_the_eligible_stacks() {
     );
 }
 
-/// Fable PK11A-F17: the plan names interfaces as the generator's snapshot
+/// The plan names interfaces as the generator's snapshot
 /// does (an interface it does not name is absent); FR-OFL-7: a suspended
 /// bridge stays eligible but leaves the objects with its stack.
 #[test]
@@ -824,7 +824,7 @@ fn unlistable_stacks_are_not_eligible() {
     assert!(objects.installable() && !objects.ends.contains_key("br-big"));
 }
 
-/// Night decision 22: read before 6.14 only; short below the 60 s margin.
+/// Read before 6.14 only; short below the 60 s margin.
 #[test]
 fn udp_timeouts_are_read_before_6_14_only() {
     let k = |v| {
@@ -846,7 +846,7 @@ fn udp_timeouts_are_read_before_6_14_only() {
     assert!(!super::udp_timeouts_short((90, 30)) && !super::udp_timeouts_short((120, 30)));
 }
 
-/// Codex PK11A-R37, R38: PPP findings go by name and index, so that a
+/// PPP findings go by name and index, so that a
 /// device created again under the same name waits for its own read; a
 /// failed read leaves the devices it read unidentified, not pending.
 #[test]
@@ -864,7 +864,7 @@ fn ppp_findings_belong_to_one_device() {
     };
     rt.take_read(read.clone());
     assert!(rt.read_pending(&configured), "the read was the earlier ppp0's");
-    // Mythos L11: sessions that cannot be read (beyond the bound) keep the
+    // Sessions that cannot be read (beyond the bound) keep the
     // last ones.
     rt.take_read(Read { sessions: None, ..read });
     assert_eq!(rt.pppoe_sessions, BTreeSet::from(["eth0".to_owned()]));
@@ -873,14 +873,13 @@ fn ppp_findings_belong_to_one_device() {
     assert_eq!(rt.ppp_identities(&configured, None)["ppp0"], PppIdentity::Unidentified);
 }
 
-/// FR-OFL-9's sequence (owner, 2026-10-31): a replacement carrying the
+/// FR-OFL-9's sequence: a replacement carrying the
 /// objects retried once, then the same table without them, whose outcome
 /// tells the kernel's refusal of the objects from the table's own failure;
 /// a table failing without them keeps them out of its retries until one
-/// applies (Fable PK11A-F41); another table's outcome attributes nothing
-/// (Codex PK11A-R46); each kind of retirement has its own retry (Fable
-/// PK11A-F37), which a table without the objects ends (Codex PK11A-R47);
-/// a failed `Retire` keeps a pending withhold (Fable PK11A-F38).
+/// applies; another table's outcome attributes nothing; each kind of retirement
+/// has its own retry, which a table without the objects ends; a failed `Retire`
+/// keeps a pending withhold.
 #[test]
 fn own_failures_follow_fr_ofl_9s_sequence() {
     let cfg = |extra: &str| {
@@ -946,7 +945,7 @@ fn own_failures_follow_fr_ofl_9s_sequence() {
     assert_eq!(run(&mut rt, &a, WITH, false), seq(true, false, None));
     // A `Retire` whose second transaction failed is retried by a
     // replacement, which counts as the retirement's retry: its failure
-    // suspends (Codex PK11B-T17).
+    // suspends.
     let mut rt = Runtime::new(None);
     assert_eq!(run(&mut rt, &a, RETIRE, false), seq(true, false, None));
     rt.retry_by_replacement = true;
@@ -954,8 +953,7 @@ fn own_failures_follow_fr_ofl_9s_sequence() {
     assert!(s.suspend && !s.retry && !s.withhold, "{s:?}");
     assert!(!rt.retry_by_replacement);
     // A suspension's replacement without the objects in between ends that
-    // identity: a later replacement's first failure is retried as its own
-    // (Codex PK11B-T24).
+    // identity: a later replacement's first failure is retried as its own.
     let mut rt = Runtime::new(None);
     assert_eq!(run(&mut rt, &a, RETIRE, false), seq(true, false, None));
     rt.retry_by_replacement = true;
@@ -963,7 +961,7 @@ fn own_failures_follow_fr_ofl_9s_sequence() {
     assert!(!rt.retry_by_replacement);
     assert_eq!(run(&mut rt, &a, WITH, false), seq(true, false, None));
     // The first installation keeps the barrier where the flush is
-    // conditional, an unknown kernel included (Codex PK11B-T23).
+    // conditional, an unknown kernel included.
     let release = |v| Release {
         version: v,
         name: String::new(),
@@ -985,21 +983,21 @@ fn own_failures_follow_fr_ofl_9s_sequence() {
 
     // A reload commits while a replacement is in flight: its failure leaves
     // the new configuration's sequence alone, whose first failure is
-    // retried (Codex PK11A-R50).
+    // retried.
     let mut rt = Runtime::new(None);
     let before = rt.epoch;
     rt.restart_sequence();
     assert_eq!(rt.sequence(before, &a, true, true, true, false), Sequence::default());
     assert_eq!(rt.retry, None);
     assert_eq!(run(&mut rt, &b, WITH, false), seq(true, false, None));
-    // Nor does a `Retire` of the earlier epoch suspend (PK11A-R51).
+    // Nor does a `Retire` of the earlier epoch suspend.
     let mut rt = Runtime::new(None);
     let before = rt.epoch;
     rt.restart_sequence();
     assert_eq!(rt.sequence(before, &a, false, false, true, false), Sequence::default());
 }
 
-/// FR-OFL-3, PLAT-6 (owner 2026-11-03): a VLAN-filtering bridge with a
+/// FR-OFL-3, PLAT-6: a VLAN-filtering bridge with a
 /// port that sends the bridge's own VLAN (its PVID) tagged is not eligible
 /// before 6.19, whose flowtable leaves that tag out; from 6.19 it is. A
 /// port that sends the bridge's VLAN untagged and trunks others tagged

@@ -865,7 +865,7 @@ log "group \$(chroot \$root getent group polywan | cut -d: -f1)"
 log "unit \$(test -f "\$root/usr/lib/systemd/system/$UNIT" && echo installed)"
 log "enabled \$(ls "\$root"/etc/systemd/system/*/$UNIT 2>/dev/null | wc -l)"
 # Enabled before the removal, offline: the .rpm and the AUR package
-# disable it there too (Codex PKC-3); dpkg's removal keeps it until purge.
+# disable it there too; dpkg's removal keeps it until purge.
 systemctl --root=\$root enable $UNIT >>$work/altroot.log 2>&1
 log "enabled before removal \$(ls "\$root"/etc/systemd/system/*/$UNIT 2>/dev/null | wc -l)"
 mkdir -p "\$root/etc/polywan" "\$root$STATE"

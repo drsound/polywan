@@ -1,5 +1,5 @@
-//! FR-KS-9's `wireguard_endpoint_name` (design note 9 D11, as amended in
-//! round 1: PK9-F16): a declared WireGuard overlay whose server is given
+//! FR-KS-9's `wireguard_endpoint_name`:
+//! a declared WireGuard overlay whose server is given
 //! by name cannot resolve it under the kill switch before its tunnel is up.
 //! The endpoints are read from `/etc/wireguard/<interface>.conf` (the
 //! `Endpoint` lines of its `[Peer]` sections) and from NetworkManager's

@@ -1,7 +1,7 @@
 //! A `vm` case's own changes to the machine, recorded in [`CASE_DIR`] as a
 //! topology run records its own (`owned.jsonl`, [`crate::root`]) and undone
 //! by `case.teardown`: the fixture's unit and spec, the drop-in that makes
-//! `polywan.service` require the fixture (PK8-D13), the installed package
+//! `polywan.service` require the fixture, the installed package
 //! (installed-binary path), the native line configurations
 //! ([`super::lines`]), PolyWAN's configuration, enablement and start
 //! ([`InstalledService::at`]). The record lives beside the fixture's run,
@@ -248,7 +248,7 @@ const EMULATED: &str = if cfg!(target_arch = "arm") {
 };
 
 /// `installed.require_fixture`: PolyWAN starts after the fixture and
-/// needs it (PK8-D13), from every boot on; on the emulated armv7 machine,
+/// needs it, from every boot on; on the emulated armv7 machine,
 /// with [`EMULATED`]'s longer bounds.
 pub fn require_fixture(_: ()) -> Result<()> {
     let dir = case_dir()?;

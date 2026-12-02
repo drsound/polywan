@@ -1,4 +1,4 @@
-//! Overlays (SPEC.md FR-ROUTE-7, FR-ROUTE-8, FR-KS-5; design note 9 D4):
+//! Overlays (SPEC.md FR-ROUTE-7, FR-ROUTE-8, FR-KS-5):
 //! the derivation of each declared overlay's transport selector and table
 //! from the observed system, the refusals with their exact remedy, and what
 //! its table offers in each family. Pure: the State calls it in every pass
@@ -31,7 +31,7 @@ pub const TAILSCALE_MARK: u32 = 0x0008_0000;
 pub const TAILSCALE_TABLE: u32 = 52;
 
 /// wg-quick's own default mark and table, where the free mark and table
-/// of a remedy start (design note 9 D4).
+/// of a remedy start.
 const FREE_FROM: u32 = 51820;
 
 /// The kind of an overlay, as the running system shows it.
@@ -391,7 +391,7 @@ fn describe(r: &ObservedRoute) -> String {
     }
 }
 
-/// FR-ROUTE-7's WireGuard derivation, refusals in design note 9 D4's order;
+/// FR-ROUTE-7's WireGuard derivation, refusals in a fixed order;
 /// `tables`: those holding unicast routes through its link.
 fn wireguard(
     cfg: &Resolved,
@@ -447,8 +447,8 @@ fn wireguard(
 /// The automatic mode of wg-quick and of NetworkManager's WireGuard
 /// profiles: a rule looking up some table for every mark but the device's
 /// (`not fwmark V lookup T`) and a same-family rule with
-/// `suppress_prefixlength 0` looking up a table not PolyWAN's (design note
-/// 9, rounds 1 and 2): the highest priority of the pair. PolyWAN's own
+/// `suppress_prefixlength 0` looking up a table not PolyWAN's:
+/// the highest priority of the pair. PolyWAN's own
 /// rules never count.
 fn automatic_mode(cfg: &Resolved, layout: Layout, system: &System, mark: u32) -> Option<u32> {
     if mark == 0 {
@@ -507,7 +507,7 @@ pub(crate) fn looked_up(r: &ObservedRule) -> Option<u32> {
 /// (not a Tailscale interface, as far as the system shows). Its rule group:
 /// an unconditional lookup of a table holding the interface's routes (or,
 /// before its login, of the one empty such table), and the bypass rule
-/// `fwmark V/M lookup main` (PK9-D6).
+/// `fwmark V/M lookup main`.
 fn tailscale(
     cfg: &Resolved,
     layout: Layout,
@@ -550,7 +550,7 @@ fn tailscale(
     // A logged-out tailscale0 has neither a route nor an address of its
     // own, only what the kernel gives every device with a carrier (an IPv6
     // link-local address, its fe80::/64 and multicast routes); another
-    // `tun` device that is up has both (PK9-F45).
+    // `tun` device that is up has both.
     // Evaluated only before a login: it walks every route of every table.
     let kernels = |r: &ObservedRoute| {
         r.table == TABLE_LOCAL || {
@@ -635,7 +635,7 @@ fn offer(system: &System, family: Family, table: u32, ifindex: u32) -> Offer {
 
 /// How much of `family` the default or split-default routes through their
 /// overlay's interface cover together, over every `(table, ifindex)` of
-/// `overlays`: UDP recovery's D (FR-UDP-3, design note 10 D7), the union
+/// `overlays`: UDP recovery's D (FR-UDP-3), the union
 /// over the view rather than each overlay's coverage.
 pub fn union_coverage(system: &System, family: Family, overlays: impl IntoIterator<Item = (u32, u32)>) -> Coverage {
     let mut covered = vec![false; 1usize << family.short_len()];
@@ -727,7 +727,7 @@ fn free_mark(used: &BTreeSet<u32>, forbidden: u32) -> Option<u32> {
     }
 }
 
-/// The free marks and tables remedies propose (design note 9 D4, PK9-F15):
+/// The free marks and tables remedies propose:
 /// the lowest from 51820 that no overlay has or was proposed and no
 /// observed rule uses (the mark outside the PolyWAN field and Tailscale's
 /// byte; the table outside PolyWAN's range, with no route and no rule
@@ -1075,8 +1075,8 @@ pub fn checks(
 }
 
 /// Whether wg-quick's file of `interface` sets `MTU` under `[Interface]`;
-/// `None` without a trusted file (design note 9 D11: owner, mode, no link,
-/// at most 64 KiB; nothing of it is kept or printed).
+/// `None` without a trusted file (owner, mode, no link, at most 64 KiB;
+/// nothing of it is kept or printed).
 fn wg_quick_has_mtu(interface: &str) -> Option<bool> {
     if interface.is_empty() || interface.contains('/') || interface.starts_with('.') {
         return None;

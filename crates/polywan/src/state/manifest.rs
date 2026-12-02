@@ -412,7 +412,7 @@ impl Manifest {
     }
 
     /// Releases an uplink's id after its label clear completed: only the
-    /// clear recorded with `number` and `since` (design note 10 D6), so
+    /// clear recorded with `number` and `since`, so
     /// that a clear that ran before the uplink came back and was forgotten
     /// again never releases the later one.
     pub fn release_cleared(&mut self, key: &str, number: u8, since: &str) -> Result<(), String> {
@@ -592,7 +592,7 @@ interface = "wanb"
         assert_eq!(m.number(BindingKind::Selection, "uplink:a"), None);
     }
 
-    /// Fable PK3-F3: the release package 10 makes after the label clear
+    /// The release package 10 makes after the label clear
     /// leaves a manifest that validates and decodes.
     #[test]
     fn a_released_uplink_leaves_a_valid_manifest() {
@@ -722,7 +722,7 @@ interface = "wanb"
     fn later_formats_are_downgrades() {
         let p = Path::new("/x/manifest.json");
         let m = Manifest::new(&config::resolved(CONFIG));
-        // A later format is a downgrade; formats start at 1 (Codex PK3-R4).
+        // A later format is a downgrade; formats start at 1.
         for format in [Kind::Manifest.format() + 1, 0] {
             let framed = Framed {
                 format,

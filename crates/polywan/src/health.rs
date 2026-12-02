@@ -129,7 +129,7 @@ pub struct Machine {
     /// (FR-HEALTH-3), a failure taking the path `down` at once.
     first_round_decides: bool,
     ready: bool,
-    /// UDP recovery's cause (FR-UDP-1, design note 10 O1): since the path
+    /// UDP recovery's cause (FR-UDP-1): since the path
     /// went `down`, a reachability check failed or readiness was lost; a
     /// quality gate alone never sets it, later passed rounds keep it, and
     /// only `up` ends it.
@@ -390,7 +390,7 @@ mod tests {
         assert_eq!(m.round(Round::Passed, H).map(|t| t.to), Some(State::Up));
     }
 
-    /// FR-UDP-1 (design note 10 O1): a quality gate alone is no cause; a
+    /// FR-UDP-1: a quality gate alone is no cause; a
     /// failed check or a readiness loss while `down` is, and stays until
     /// `up`, whatever the later rounds give.
     #[test]

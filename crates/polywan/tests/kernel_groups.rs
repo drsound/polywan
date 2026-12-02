@@ -1,6 +1,6 @@
-//! Group programs, links and pins against the running kernel (FR-GRP-1,
-//! design note 14): the generated program marks the sockets created in its
-//! control group and below, a pinned link outlives its creator and is
+//! Group programs, links and pins against the running kernel (FR-GRP-1):
+//! the generated program marks the sockets created in its control group
+//! and below, a pinned link outlives its creator and is
 //! adopted only by the kernel's facts, a recreated control group is
 //! another one, abandoned test pins go and others stay, the availability
 //! test passes, and TCX egress programs are reported (limit FW11). Root,

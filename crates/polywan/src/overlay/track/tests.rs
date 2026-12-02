@@ -158,7 +158,7 @@ fn only_the_finding_waits_for_the_grace() {
         "the finding's change rides on overlay_changed"
     );
     // The overlay removed (a reload) while its finding is active: its end
-    // rides on overlay_changed, `new` absent (PK17-1).
+    // rides on overlay_changed, `new` absent.
     let without = crate::config::resolved(
         "[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n",
     );
@@ -265,7 +265,7 @@ fn test_key() -> wireguard::PeerKey {
 
 #[test]
 fn a_device_unread_at_startup_is_read_without_a_notification() {
-    // PK9-R1: startup's read failed, or found no device yet.
+    // Startup's read failed, or found no device yet.
     let c = cfg(false);
     let s = system(true);
     for d in [Device::Unreadable, Device::Unread] {
@@ -284,7 +284,7 @@ fn a_device_unread_at_startup_is_read_without_a_notification() {
 
 #[test]
 fn a_new_incarnation_drops_the_old_read_and_its_completion() {
-    // PK9-R3: the link deleted and created again with the same index.
+    // The link deleted and created again with the same index.
     let c = cfg(false);
     let s = system(true);
     let mut t = Tracker::new(
@@ -380,14 +380,13 @@ fn traffic_is_a_growth_on_one_peer_and_authorisation_follows_the_element() {
         t.completed(&j[0], Ok(device(0xca6c, Some(peers))), now);
     };
     // A peer with a large counter goes; the other's traffic stays below
-    // the old total (PK9-R6).
+    // the old total.
     read(&mut t, vec![peer(1, 1_000_000), peer(2, 10)]);
     read(&mut t, vec![peer(2, 10)]);
     assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_tunnel"));
     read(&mut t, vec![peer(2, 500)]);
     assert_eq!(t.waiting(&c, "wg0"), None, "peer 2 received traffic");
-    // The element lost (a missing table): the evidence starts again
-    // (PK9-R7).
+    // The element lost (a missing table): the evidence starts again.
     t.observe(&c, now, &BTreeSet::new(), &BTreeMap::new());
     assert_eq!(t.waiting(&c, "wg0"), Some("waiting_for_derivation"));
     t.observe(&c, now, &applied, &BTreeMap::new());
@@ -396,7 +395,6 @@ fn traffic_is_a_growth_on_one_peer_and_authorisation_follows_the_element() {
 
 #[test]
 fn a_failing_device_touched_by_notifications_keeps_its_backoff() {
-    // PK9-F35.
     let c = cfg(false);
     let s = system(true);
     let mut t = Tracker::default();
@@ -411,7 +409,7 @@ fn a_failing_device_touched_by_notifications_keeps_its_backoff() {
 
 #[test]
 fn a_tunnel_poll_waits_for_a_failures_retry() {
-    // PK9-R8: a waiting tunnel's 5 s poll never reads before the backoff.
+    // A waiting tunnel's 5 s poll never reads before the backoff.
     let c = cfg(true);
     let s = system(true);
     let mut t = Tracker::new(
@@ -447,7 +445,7 @@ fn a_tunnel_poll_waits_for_a_failures_retry() {
 
 #[test]
 fn an_undeclared_wireguard_device_is_read_for_its_mark_only() {
-    // FR-ROUTE-10's `wireguard_mark_in_field` (design note 9 D8).
+    // FR-ROUTE-10's `wireguard_mark_in_field`.
     let c = cfg(false);
     let mut s = system(true);
     let other = ObservedLink {
@@ -542,7 +540,7 @@ fn fr_ks_13_initiations_without_a_handshake_for_30_s() {
     // A fresh handshake ends it.
     read(&mut t, start, peer(592, Some(SystemTime::now())));
     assert!(t.not_connecting(start + NOT_CONNECTING * 2).is_empty());
-    // Per peer (PK9-R16): a healthy peer does not hide a failing one.
+    // Per peer: a healthy peer does not hide a failing one.
     let healthy = |tx: u64| Peer {
         key: wireguard::PeerKey::for_tests(9),
         endpoint: Some("192.0.2.9:51820".parse().unwrap()),
@@ -573,8 +571,8 @@ fn fr_ks_13_initiations_without_a_handshake_for_30_s() {
     both(&mut t, 800);
     let failing = t.not_connecting(start + NOT_CONNECTING);
     assert_eq!(names(failing.clone()), ["wg0"]);
-    // Design note 10 D13: where the transport goes, every peer's endpoint
-    // (a line is named only when all leave through it, PK10-R11).
+    // Where the transport goes, every peer's endpoint
+    // (a line is named only when all leave through it).
     assert_eq!(failing[0].listen_port, Some(51820), "from the latest read");
     assert_eq!(
         failing[0].endpoints,
@@ -586,7 +584,7 @@ fn fr_ks_13_initiations_without_a_handshake_for_30_s() {
 fn fr_ks_13_a_tunnel_up_before_the_authorisation_that_receives_is_not_failing() {
     // A restart of PolyWAN with wg0 up: the latest handshake predates this
     // run's authorisation and still counts, whether the peer receives
-    // data or only sends keepalives (PK9-F49).
+    // data or only sends keepalives.
     let c = cfg(true);
     let s = system(true);
     let mut t = Tracker::new(
@@ -632,7 +630,7 @@ fn fr_ks_13_a_tunnel_up_before_the_authorisation_that_receives_is_not_failing() 
 
 #[test]
 fn a_device_read_without_peers_is_read_again() {
-    // PK9-F55: a read before the first pass that gave the header only (its
+    // A read before the first pass that gave the header only (its
     // peers failed); the first pass asks for the peers at once, in either
     // mode (the bootstrap window's startup trigger, FR-ROUTE-7's wait).
     let s = system(true);

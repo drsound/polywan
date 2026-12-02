@@ -192,7 +192,7 @@ fn teardown_withdraws_every_route_after_the_rules() {
 /// FR-REC-3: a removed selection's table is emptied after the last rules
 /// that use it, its forwarded policies' nftables rules included, so that
 /// its connections follow the old or the new first match, never the
-/// default stage (PK5-D1); an emptied selection loses its route at once.
+/// default stage; an emptied selection loses its route at once.
 #[test]
 fn a_removed_selection_keeps_its_route_until_its_rules_are_gone() {
     let policies = |names: &[&str]| -> String {
@@ -695,7 +695,7 @@ fn family_handoff_follows_fr_rec_9_and_leaves_the_other_family_alone() {
     assert!(again.is_empty(), "converged: {again:?}");
 }
 
-// ------------------------------------------------- design note 7, D3 to D6
+// -------------------------------------------------
 
 /// A router with two uplinks and local `user` policies (FR-POL-4).
 fn local_config(policies: &[(&str, u32, &str)]) -> Resolved {
@@ -984,7 +984,7 @@ fn a_malformed_escape_contributes_no_transport() {
 
 /// FR-REC-8: in a partial state the missing landing comes first, before
 /// the deletions and lookup rules of the configuration's change, which
-/// keep their runtime order (PK7-D18).
+/// keep their runtime order.
 #[test]
 fn a_partial_state_installs_its_missing_landing_first() {
     let before = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
@@ -1003,7 +1003,7 @@ fn a_partial_state_installs_its_missing_landing_first() {
 
 /// FR-REC-8: what a partial state misses comes in its order (routes,
 /// guards and landings, lookup rules, the final guard) before the
-/// configuration's change (PK7-D23).
+/// configuration's change.
 #[test]
 fn a_partial_state_restores_in_fr_rec_8_order() {
     let before = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
@@ -1051,7 +1051,7 @@ fn a_renamed_interface_gets_its_new_rule_before_the_old_one_goes() {
     assert!(add < nft && nft < del, "{v:?}");
 }
 
-/// PK7-D16: a guard a third party deleted in the middle of a rewrite comes
+/// A guard a third party deleted in the middle of a rewrite comes
 /// back by the State's intent, although the rest then reads as an append.
 #[test]
 fn a_deleted_guard_comes_back_by_intent() {
@@ -1088,7 +1088,7 @@ fn a_deleted_guard_comes_back_by_intent() {
     );
 }
 
-/// PK7-F11, PK7-R7: rules of a local policy that the last applied
+/// Rules of a local policy that the last applied
 /// generation already had, deleted by a third party, are a repair, not a
 /// rewrite: no guard (also for a whole middle policy). Without that
 /// generation (a start), or when a reload changes the missing policy, the
@@ -1137,7 +1137,7 @@ fn a_repaired_local_policy_rule_needs_no_guard() {
     );
 }
 
-/// PK7-R6, PK7-R11: while the global settings are not applied (FR-DISC-7),
+/// While the global settings are not applied (FR-DISC-7),
 /// a pass only withdraws: the balancing route loses the members no longer
 /// wanted (one member left is a single-path route), or goes when none is
 /// left; nothing is added, no rule changes, no nftables step.
@@ -1198,7 +1198,7 @@ fn a_gated_pass_only_withdraws() {
 /// An append interrupted after the new policy's second rule (its lookup
 /// rule failed) is still an append: no guard. At a start (no applied
 /// generation) the same state is guarded, and so is the last policy whose
-/// lookup rule is missing when a reload changes it (PK7-R16).
+/// lookup rule is missing when a reload changes it.
 #[test]
 fn an_interrupted_append_needs_no_guard() {
     let before = local_config(&[("a", 34, "a"), ("b", 35, "b")]);
@@ -1248,7 +1248,7 @@ type Elements = BTreeSet<(u32, u32)>;
 /// nftables step are applied, and the step completes before the next pass,
 /// which then has the table applied (with `elements.1`). The installation
 /// phase ends with the table; the repair phase with the first pass that
-/// has no addition left (design note 7, the classification).
+/// has no addition left (the classification).
 struct Passes<'a> {
     cfg: &'a Resolved,
     families: &'a [Family],
@@ -1280,7 +1280,7 @@ impl Passes<'_> {
     }
 
     /// Runs the passes from `s` to the desired state that `desired` gives
-    /// for the view, the phase and the guard's intent (FR-REC-3, PK7-D16);
+    /// for the view, the phase and the guard's intent (FR-REC-3);
     /// the passes until nothing is left.
     fn run(
         mut self,
@@ -1537,7 +1537,7 @@ fn orders_match_the_golden() {
         "overlay derived (FR-REC-2)",
         &p.run(&mut t, &fixed(with_overlay(&cfg, true))),
     );
-    // Design note 9 (PK9-D13): an overlay derived from the view, the pass's
+    // An overlay derived from the view, the pass's
     // one producer snapshot giving both the planner's overlays and the
     // table's transport element: the element in the deriving pass, the
     // escapes and lookups once it is applied.

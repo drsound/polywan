@@ -588,7 +588,7 @@ impl ObservedRoute {
 /// an RTM_NEWLINK the kernel fills with the header, the name and
 /// `IFLA_WIRELESS` only (net/wireless/wext-core.c, `rtnetlink_ifinfo_prep`),
 /// no device's state; `rtnl_fill_ifinfo` never adds `IFLA_WIRELESS`, so the
-/// attribute tells it apart (2.0.0's issue #29, Codex PK19-E1).
+/// attribute tells it apart (2.0.0's issue #29).
 pub fn is_wireless_event(m: &LinkMessage) -> bool {
     m.attributes.iter().any(|a| matches!(a, LinkAttribute::Wireless(_)))
 }
@@ -621,7 +621,7 @@ pub const ETH_P_8021Q: u16 = 0x8100;
 pub const ETH_P_8021AD: u16 = 0x88a8;
 
 /// What the offload's eligibility reads about a device besides its kind
-/// (FR-OFL-3, design note 11 D3), and what its link trigger compares
+/// (FR-OFL-3), and what its link trigger compares
 /// (FR-OFL-5).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LinkStack {
@@ -913,7 +913,7 @@ impl BridgeVlans {
 /// (`RTNLGRP_BRVLAN`). The only notification of a change of the bridge's
 /// default PVID (`__br_vlan_set_default_pvid`) and of a VLAN's options
 /// (`bridge vlan set … state blocking`, `BRIDGE_VLAN_INFO_ONLY_OPTS`): no
-/// link message follows either (Codex PK11B-T86, T87, measured on 7.1).
+/// link message follows either (measured on 7.1).
 pub const RTM_NEWVLAN: u16 = 112;
 pub const RTM_DELVLAN: u16 = 113;
 
@@ -1081,7 +1081,7 @@ mod tests {
 
     #[test]
     fn links_carry_their_kind_type_and_mtu() {
-        // Design note 9 D2: what the derivation and the VPN default read.
+        // What the derivation and the VPN default read.
         let link = |kind: Option<netlink_packet_route::link::InfoKind>, ppp: bool| {
             let mut m = LinkMessage::default();
             m.header.index = 7;
@@ -1110,7 +1110,7 @@ mod tests {
         assert!(!link(None, false).vpn_type(), "an Ethernet device");
     }
 
-    /// FR-DISC-1 (design note 12, PK12-D3): the permanent address as the
+    /// FR-DISC-1: the permanent address as the
     /// kernel sends it, kept only when it is not zero; never the current
     /// address in its place.
     #[test]
@@ -1140,7 +1140,7 @@ mod tests {
         assert_eq!(parse(vec![current]), None, "the current address never stands in");
     }
 
-    /// FR-DISC-10 (design note 12, PK12-D14, Fable PK12-F5): `RTA_VIA`'s
+    /// FR-DISC-10: `RTA_VIA`'s
     /// gateway of the other family is the hop's gateway, at top level and
     /// in a multipath hop, so that the route is through translation and
     /// never a connected route.
@@ -1180,7 +1180,7 @@ mod tests {
         assert!(!parse(n).translated());
     }
 
-    /// Design note 11 D3: what the offload's eligibility reads about a
+    /// What the offload's eligibility reads about a
     /// device's stack, as the kernel sends it.
     #[test]
     fn links_carry_their_stack() {

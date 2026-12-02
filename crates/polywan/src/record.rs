@@ -1,6 +1,5 @@
-//! The kill switch's record of rejected packets (SPEC.md FR-KS-9, FR-KS-12;
-//! design note 9 D10, D11 as amended in rounds 1 and 2: PK9-D8, PK9-D18,
-//! PK9-D19, PK9-F4 to PK9-F6). The ruleset's record sets count, per
+//! The kill switch's record of rejected packets (SPEC.md FR-KS-9, FR-KS-12). The ruleset's
+//! record sets count, per
 //! rejecting stage, family, interface, destination, protocol, port and the
 //! mark's bits outside the field, the packets the forward and output stages
 //! reject (`nft::SetKind::Record`); the State reads them with the counters
@@ -264,8 +263,7 @@ impl Record {
     }
 
     /// The packets of the kernel's current elements of `stage`: the stage's
-    /// counters less this are the rejections the record does not hold
-    /// (PK9-D19).
+    /// counters less this are the rejections the record does not hold.
     pub fn live(&self, stage: Stage) -> u64 {
         self.entries
             .iter()
@@ -510,8 +508,8 @@ pub fn classify(key: &Key, cx: &Context) -> Attribution {
         if let Some((i, ..)) = cx.transports.iter().find(|(_, value, mask)| key.mark & mask == *value) {
             return Attribution::Overlay(i.clone());
         }
-        // Only a socket whose own tuple and mark match names a program
-        // (PK9-D18), and only for the router's own packets.
+        // Only a socket whose own tuple and mark match names a program, and
+        // only for the router's own packets.
         let program = cx.sockets.iter().find(|s| {
             key.stage == Stage::Output
                 && s.mark == key.mark
@@ -701,7 +699,7 @@ impl Tracker {
     /// The rejections attributed to the declared overlay `interface`'s own
     /// transport: its packets, the interfaces they were to leave through,
     /// and whether one certainly happened before `epoch` (read before it,
-    /// or its last packet a second before it, PK9-D20).
+    /// or its last packet a second before it).
     pub fn overlay_rejections(&self, interface: &str, epoch: Option<SystemTime>) -> (u64, BTreeSet<String>, bool) {
         let mut out = (0, BTreeSet::new(), false);
         for (k, a) in &self.reports {
@@ -753,8 +751,7 @@ impl Tracker {
                 Attribution::Undeclared | Attribution::Dns => {
                     // Marked reported only with its event: a destination
                     // first seen while the budget is spent gets its event
-                    // once the budget allows, while it stays recorded
-                    // (Mythos L7).
+                    // once the budget allows, while it stays recorded.
                     if !self.record.reported(k) && self.reported_at.len() >= REPORTS {
                         unlisted += 1;
                         continue;

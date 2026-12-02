@@ -1,4 +1,4 @@
-//! The availability test of groups (FR-GRP-1, design note 14 D6, F1, F8,
+//! The availability test of groups (FR-GRP-1,
 //! C1): a short-lived child of PolyWAN's own binary (`polywan internal
 //! group-test`), run under the daemon's sandbox, so that a system-call
 //! filter that refuses `bpf` kills the child, not the daemon. The daemon

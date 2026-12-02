@@ -2,7 +2,7 @@
 # item 3), sourced by each target's provision.sh, which runs once as root
 # inside a machine just installed from its distribution's official ISO,
 # with temporary internet access; the machine is then stopped and its
-# disk-only snapshot taken (pkg8-design.md, O7).
+# disk-only snapshot taken.
 #
 # Every machine has the same management NIC (MAC MGMT_MAC, 10.98.0.2/24,
 # no gateway, no DNS: no case ever reaches a network outside the machine)
@@ -16,7 +16,7 @@ COLLECTOR=10.98.0.1
 # The peer side of each pair (provider A, B, C, the LAN client): moved into
 # its namespace by the fixture, never managed by the machine's own network
 # manager. The router side of each pair (…:01) is a line the machine's
-# manager configures, as its users would (pkg8-design.md, D5 change).
+# manager configures, as its users would (D5 change).
 PEER_MACS="bc:24:11:f8:0b:02 bc:24:11:f8:0c:02 bc:24:11:f8:0d:02 bc:24:11:f8:0e:02"
 
 # cloud-init's first boot may still be installing or upgrading packages:

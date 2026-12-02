@@ -1,4 +1,4 @@
-//! Application unit names (FR-GRP-4, FR-CFG-15, design note 16 D3, C3):
+//! Application unit names (FR-GRP-4, FR-CFG-15):
 //! which scopes and services of a user manager are applications, with
 //! which id, parsed on the unit name before any unescaping.
 //!

@@ -1,4 +1,4 @@
-//! Probe scheduling (SPEC.md FR-PROBE-4, design note 12 D5, PK12-D7): the
+//! Probe scheduling (SPEC.md FR-PROBE-4): the
 //! State owns one [`Schedule`] per probed path and commands its prober one
 //! round at a time; the prober only runs rounds and reports their actual
 //! start. Pure: every time is passed in.
@@ -121,7 +121,7 @@ pub struct Schedule {
     last_start: Option<Instant>,
     /// The shortest period of the cadences in effect since the last start:
     /// the next round is due that long after it (a change of cadence never
-    /// postpones a round, Codex PK12B-C1, C6), counted from the measured
+    /// postpones a round), counted from the measured
     /// start once known (C9). Before the first round, due at once.
     period: Duration,
     /// The round in flight, by its number.
@@ -165,7 +165,7 @@ impl Schedule {
     /// applies from the next round start and never postpones a round
     /// already due earlier: the next round stays at the earlier of its
     /// deadline and the new cadence's, also after the result that ends the
-    /// fast cadence (Codex PK12B-C1).
+    /// fast cadence.
     pub fn set_cadence(&mut self, cadence: Cadence) {
         if cadence != self.cadence {
             self.cadence = cadence;
@@ -301,7 +301,7 @@ mod tests {
 
     /// After a failed round of an `up` path, the next starts F after it; a
     /// pass returns to the role's cadence from the next round start: the
-    /// round already due F later is not postponed (PK12B-C1).
+    /// round already due F later is not postponed.
     #[test]
     fn fast_rounds_follow_a_failed_round_and_end_on_a_pass() {
         let t0 = Instant::now();
@@ -351,8 +351,8 @@ mod tests {
     }
 
     /// A cadence that becomes longer while a round runs keeps the shorter
-    /// period (PK12B-C6); every period counts from the measured start,
-    /// never from the dispatch (PK12B-C9).
+    /// period; every period counts from the measured start,
+    /// never from the dispatch.
     #[test]
     fn periods_count_from_the_measured_start_and_never_lengthen_mid_round() {
         let t0 = Instant::now();

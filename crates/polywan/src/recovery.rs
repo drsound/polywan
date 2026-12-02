@@ -1,5 +1,5 @@
-//! UDP recovery's decision and scheduling (FR-UDP-1 to FR-UDP-3, design
-//! note 10 D5, D7, D8): which failed paths are due for an evaluation, and
+//! UDP recovery's decision and scheduling (FR-UDP-1 to FR-UDP-3): which failed
+//! paths are due for an evaluation, and
 //! with which H and D, from the routing state already applied. Pure: the
 //! State gives the clock, the paths' health and the applied snapshot; the
 //! evaluation itself runs in the conntrack lane ([`crate::flows::recover`]).
@@ -41,8 +41,8 @@ pub struct Stage {
     /// are installed for the family.
     pub portal: Option<UplinkId>,
     /// A portal-login window is open for the family and its lookup and a
-    /// route installed, but no hop is the open window's line (PK10-R16,
-    /// F12): the stage gives no known usable path.
+    /// route installed, but no hop is the open window's line: the stage
+    /// gives no known usable path.
     pub portal_unknown: bool,
     /// What the overlays whose default-stage lookup is installed cover
     /// together through their interfaces.
@@ -91,8 +91,7 @@ pub fn stage(
         })
     };
     // A window open while no installed hop's line has one (an unknown
-    // line, or a route left for another line): no known usable path
-    // (PK10-R16, F12).
+    // line, or a route left for another line): no known usable path.
     let portal_unknown = portal.is_none() && installed && any_window();
     let overlays = f
         .overlays
@@ -184,7 +183,7 @@ pub struct Failed {
     pub start: Instant,
     pub removed: Option<Removed>,
     /// The first desired generation planned after the start: its
-    /// application includes the failure's updates (PK10-D6).
+    /// application includes the failure's updates.
     pub target: Option<u64>,
     /// What the last completed evaluation used: another one runs when they
     /// change.

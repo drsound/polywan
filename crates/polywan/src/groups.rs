@@ -1,4 +1,4 @@
-//! Groups for local policies (SPEC.md §12.5, design note 14): the group
+//! Groups for local policies (SPEC.md §12.5): the group
 //! programs ([`program`]), the control groups they attach to ([`cgroup`]),
 //! the pins that keep their links ([`pins`]), the availability test
 //! ([`avail`]) and the TCX programs that the offload's traffic-control

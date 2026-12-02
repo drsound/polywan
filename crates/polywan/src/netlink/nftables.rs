@@ -1,7 +1,6 @@
 //! nftables ruleset notifications (SPEC.md §12.2, FR-FW-1, FR-KS-8,
 //! FR-OFL-5): a socket of the `NETLINK_NETFILTER` family subscribed to
-//! `NFNLGRP_NFTABLES`, whose only request is its drain's marker (design
-//! note 7, D10, PK7-D14).
+//! `NFNLGRP_NFTABLES`, whose only request is its drain's marker.
 //!
 //! A transaction's object messages (table, chain, rule, set, element list,
 //! object, flowtable) carry the requester's port id and name their table in
@@ -243,7 +242,7 @@ impl Subscription {
     /// Sends the drain's marker: a request for the current generation,
     /// whose answer the kernel queues behind every notification already
     /// queued, so that [`Subscription::drain`] stops there rather than at
-    /// an empty socket that sustained changes never leave (PK7-D14). An
+    /// an empty socket that sustained changes never leave. An
     /// answer the full socket drops shows as an overrun.
     pub fn mark(&mut self) -> io::Result<()> {
         self.seq = self.seq.wrapping_add(1);
@@ -367,7 +366,7 @@ fn count_datagram(datagram: &[u8], seq: u32, count: &mut u64) -> Result<bool, Er
 }
 
 /// The number of elements of `set` in the inet table `table` (FR-OFL-4's
-/// occupancy, design note 11 D12), by a dump of its elements on a socket
+/// occupancy), by a dump of its elements on a socket
 /// of its own that must end before `deadline`.
 pub async fn count_elements(table: &str, set: &str, deadline: tokio::time::Instant) -> Result<u64, Error> {
     let mut socket = socket()?;

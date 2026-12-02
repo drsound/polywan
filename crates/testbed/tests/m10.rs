@@ -1,6 +1,6 @@
 //! Package 13 acceptance scenarios (SPEC.md §14.3): the watchdog's
-//! heartbeat at the namespace level (AS-86's keep-alive cases, design note
-//! 13 D2 to D6), with the daemon under test (`POLYWAN_DAEMON_BIN`) in the
+//! heartbeat at the namespace level (AS-86's keep-alive cases), with the daemon
+//! under test (`POLYWAN_DAEMON_BIN`) in the
 //! router namespace, started directly with a recording notification socket
 //! in place of systemd's: every datagram the daemon sends is timed, so that
 //! the keep-alives' gaps, their absence before `READY=1` and after
@@ -177,7 +177,7 @@ fn as86_each_stalled_task_stops_the_keepalives() -> Result<()> {
     Ok(())
 }
 
-/// AS-86 (IMPL-12, Codex PK13-D4): the Reconciler keeps acknowledging while
+/// AS-86 (IMPL-12): the Reconciler keeps acknowledging while
 /// an operation waits for the kernel within its 5 s deadline, and stops
 /// once that wait is overdue, until the operation ends.
 #[test]

@@ -1,4 +1,4 @@
-//! The fixture's simulated Wi-Fi (pkg8-design.md PK8-D29, PK8-D30): four
+//! The fixture's simulated Wi-Fi: four
 //! `mac80211_hwsim` radios created together in the machine's root
 //! namespace. Two are access points of one network (one SSID, WPA2-PSK,
 //! channels 1 and 6, distinct BSSIDs), their radios moved into provider
@@ -325,7 +325,7 @@ fn read_pid(file: &Path) -> Result<u32> {
     }
 }
 
-/// The probes of PK8-D13 for provider W: it reaches the test server, and
+/// The probes for provider W: it reaches the test server, and
 /// the probe station associates with each access point and gets a DHCPv4
 /// lease and a SLAAC address through it.
 pub fn probe(t: &Topology, spec: &Spec) -> Result<Vec<String>> {

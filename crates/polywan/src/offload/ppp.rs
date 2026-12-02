@@ -1,5 +1,4 @@
-//! FR-OFL-3's identification of PPP devices (owner O6, design note 11
-//! PK11-D12..D15): whether a PPP device is a kernel-mode PPPoE line, and
+//! FR-OFL-3's identification of PPP devices: whether a PPP device is a kernel-mode PPPoE line, and
 //! over which device. The kernel does not tie a PPPoE session to its PPP
 //! device, so the answer comes from the program that started the line, in
 //! this order: NetworkManager (an activated PPPoE connection with the
@@ -118,7 +117,7 @@ pub fn session_devices(text: &str) -> Option<BTreeSet<String>> {
 /// The most bytes of `/proc/net/pppoe` read: about 1 500 sessions. Any
 /// local user can add sessions (no capability is needed to connect a
 /// PPPoE socket), so the read is bounded; beyond it, the sessions last
-/// read are kept (Mythos L11).
+/// read are kept.
 const SESSIONS_MAX_BYTES: u64 = 64 * 1024;
 
 /// [`session_devices`] of the running namespace: empty when the file is

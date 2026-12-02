@@ -6,21 +6,20 @@
 //!
 //! The lanes keep their own orders: the nftables lane applies PolyWAN's
 //! transactions one at a time and does nothing else, so that a retirement
-//! waits at most for one application in flight (FR-OFL-5, design note 11
+//! waits at most for one application in flight (FR-OFL-5
 //! D5); the inspection lane runs the read-only work (the listings of
 //! PolyWAN's table, of the ruleset and of the counters) one at a time,
 //! and the State never dispatches a listing of its own table while an
 //! application is in flight, and discards one that an application
-//! dispatched since may have made stale (Fable PK11-F6, Codex PK11-D3);
+//! dispatched since may have made stale;
 //! the persistence lane owns the
 //! manifest (every change of it is a job of the lane, so that no write can
 //! overwrite a newer one) and runs its jobs one at a time, health
 //! checkpoints after every administrative job and only the latest of them;
 //! the WireGuard lane reads the overlays' devices through generic netlink,
-//! never behind slow work of the others (design note 9 D3); the conntrack
+//! never behind slow work of the others; the conntrack
 //! lane runs the operations on conntrack entries one at a time, whose
-//! dumps never wait behind `nft` or manifest writes nor delay them
-//! (design note 10 D3).
+//! dumps never wait behind `nft` or manifest writes nor delay them.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -120,7 +119,7 @@ pub enum NftJob {
     /// Applies a change, rendered right before `nft` runs (FR-KS-7), then
     /// lists the table for the comparisons of full reconciliations
     /// (FR-REC-6); a retirement keeps the table's structure, whose listing
-    /// stays the one recorded (design note 11 D4): it is not listed.
+    /// stays the one recorded: it is not listed.
     Apply {
         seq: u64,
         nft: PathBuf,
@@ -142,7 +141,7 @@ pub enum Phases {
     Two { barrier: bool },
 }
 
-/// Jobs of the inspection lane: read-only (design note 11 D5).
+/// Jobs of the inspection lane: read-only.
 pub enum InspectJob {
     /// Lists PolyWAN's table, the flowtables and the rules of the ruleset
     /// (FR-REC-6, FR-CT-2, FR-CT-6, FR-ROUTE-10).
@@ -158,7 +157,7 @@ pub enum InspectJob {
     },
 }
 
-/// Jobs of the conntrack lane (design note 10 D3).
+/// Jobs of the conntrack lane.
 pub enum CtJob {
     /// Clears a forgotten uplink's label bit (FR-MARK-4).
     Clear {
@@ -186,8 +185,7 @@ pub enum CtJob {
         mask: u32,
         cancel: crate::flows::Cancel,
     },
-    /// A not-connecting overlay's transport entries (FR-KS-13, design note
-    /// 10 D13).
+    /// A not-connecting overlay's transport entries (FR-KS-13).
     Transport {
         seq: u64,
         listen_port: u16,
@@ -206,7 +204,7 @@ pub enum PersistJob {
         seq: u64,
         /// For an interface's settings, the device they are for: nothing
         /// is read or written when the name is another device's (a rename
-        /// meanwhile, Codex PK12A-C3).
+        /// meanwhile).
         ifindex: Option<u32>,
         scope: SysctlScope,
         settings: Vec<Setting>,
@@ -252,7 +250,7 @@ pub enum PersistJob {
     /// The identification's names in the manifest (FR-DISC-1, IMPL-5): the
     /// last name matched for each configured permanent address, and the
     /// recorded settings of devices renamed under the same incarnation
-    /// moved from the old name to the new one (PK12-D20), queued before any
+    /// moved from the old name to the new one, queued before any
     /// setting is written under the new name; each batch is one
     /// identification change's renames, moved together.
     Names {
@@ -271,7 +269,7 @@ pub enum PersistJob {
 
 /// What a lane reports to the State task.
 pub enum Done {
-    /// tailscaled's local interface read (design note 9 D15).
+    /// tailscaled's local interface read.
     Tailscale {
         seq: u64,
         result: Result<crate::tailscale::State, String>,
@@ -304,7 +302,7 @@ pub enum Done {
         /// it does not exist); `None` when it was not listed: after a
         /// retirement, which keeps the structure listed, and after a
         /// failure, except for a removal and a change applied in two
-        /// phases (design note 11 D9, Codex PK11B-T5).
+        /// phases.
         listing: Option<Result<Option<nftctl::Listing>, String>>,
         /// A change applied in two phases failed after its removal
         /// committed: the old objects were removed.
@@ -330,8 +328,7 @@ pub enum Done {
         counters: Result<Value, String>,
         chains: Option<Result<Value, String>>,
     },
-    /// The evidence sets' occupancy and the flowtable's connections
-    /// (design note 11 D12).
+    /// The evidence sets' occupancy and the flowtable's connections.
     OffloadSample {
         seq: u64,
         sample: crate::offload::evidence::Sample,
@@ -426,13 +423,12 @@ pub enum Done {
         seq: u64,
         result: Result<(), crate::api::CommitError>,
     },
-    /// A WireGuard device read (design note 9 D3).
+    /// A WireGuard device read.
     Wireguard {
         job: crate::overlay::track::Job,
         result: Result<crate::netlink::wireguard::Device, crate::netlink::wireguard::ReadError>,
     },
-    /// The sockets carrying mark bits outside the field, with their owners
-    /// (design note 9 D9).
+    /// The sockets carrying mark bits outside the field, with their owners.
     Sockets {
         seq: u64,
         result: Result<crate::sockets::SocketsRead, String>,
@@ -561,7 +557,7 @@ impl Lanes {
         self.conntrack.try_send(job).map_err(Lost::from)
     }
 
-    /// Asks tailscaled for its state (design note 9 D15).
+    /// Asks tailscaled for its state.
     pub fn tailscale(&self, seq: u64) {
         let done = self.done.clone();
         self.handle.spawn(async move {
@@ -572,7 +568,7 @@ impl Lanes {
 
     /// Lists the raw tables of iptables-nft in `families`, for its SIP
     /// helper assignments (FR-UDP-5): off the nftables lane, which it
-    /// never holds up (PK10-F4).
+    /// never holds up.
     pub fn iptables_raw(&self, seq: u64, families: std::collections::BTreeSet<Family>) {
         let done = self.done.clone();
         self.handle.spawn(async move {
@@ -599,9 +595,9 @@ impl Lanes {
         });
     }
 
-    /// Samples the evidence sets `sets` and the flowtable's connections
-    /// (design note 11 D12), in a task of its own: never behind a lane's
-    /// jobs, nor holding one up for the dumps' seconds.
+    /// Samples the evidence sets `sets` and the flowtable's connections, in a
+    /// task of its own: never behind a lane's jobs, nor holding one up for the
+    /// dumps' seconds.
     pub fn offload_sample(&self, seq: u64, sets: Vec<String>) {
         let done = self.done.clone();
         self.handle.spawn(async move {
@@ -642,8 +638,7 @@ impl Lanes {
     }
 
     /// Reads the sockets whose mark has bits outside `field` and their
-    /// owners, in a task of its own: never behind a lane's jobs (design note
-    /// 9, round 1).
+    /// owners, in a task of its own: never behind a lane's jobs.
     pub fn sockets(&self, seq: u64, field: u32, transports: std::collections::BTreeSet<(u32, u32)>) {
         let done = self.done.clone();
         self.handle.spawn(async move {
@@ -788,7 +783,7 @@ pub struct ReloadContext {
     /// The links, the bridges' VLANs, the clock offsets the daemon saw and
     /// NetworkManager's PPP findings when the reload was requested: the
     /// flowtable check compares the devices below the proposed interfaces,
-    /// its PPP devices identified for it (FR-CT-2, night decision 26).
+    /// its PPP devices identified for it (FR-CT-2).
     pub links: std::collections::BTreeMap<u32, crate::netlink::msg::ObservedLink>,
     pub bridge_vlans: std::collections::BTreeMap<u32, crate::netlink::msg::BridgeVlans>,
     pub ppp_clock: crate::offload::pppd::Clock,
@@ -1067,7 +1062,7 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
                 // listed; a removal is read back whatever its outcome,
                 // since `ENOENT` may mean that nothing was installed
                 // (FR-OFL-9), and so is every failure of a change applied
-                // in two phases (Codex PK11B-T5); other changes when they
+                // in two phases; other changes when they
                 // succeed.
                 let (step, read_back) = match &change {
                     crate::nft::Change::Replace(t) if t.flowtable.is_some() => (
@@ -1078,8 +1073,7 @@ async fn nft_lane(mut jobs: mpsc::Receiver<NftJob>, done: mpsc::Sender<Item>) {
                     crate::nft::Change::Elements(..) => ("apply the nftables elements".to_owned(), None),
                     crate::nft::Change::Retire(_) => ("retire the offload objects".to_owned(), Some(false)),
                     crate::nft::Change::RemoveOffload => ("remove the offload objects".to_owned(), Some(true)),
-                    // Read back at its success: the table's structure changed
-                    // (Codex PK11B-T85).
+                    // Read back at its success: the table's structure changed.
                     crate::nft::Change::Offload { .. } => ("change the offload objects".to_owned(), None),
                 };
                 let TwoPhases {
@@ -1136,14 +1130,14 @@ async fn run_step(nft: &Path, step: &str, render: impl FnOnce(u64) -> Result<Str
 /// A change carrying the offload objects applied in two phases
 /// ([`crate::nft::Phase`], FR-OFL-5 as amended): the removal, whose `nft`
 /// exits only once the old flowtable is destroyed; on a kernel whose flush
-/// is conditional the barrier, retried once (Codex PK11B-T12: admission
-/// stays off meanwhile); then the installation. Between the runs the State
+/// is conditional the barrier, retried once (admission stays off
+/// meanwhile); then the installation. Between the runs the State
 /// judges each child's transactions ([`nftctl::fence`]); a fence that
 /// fails stops the change. Returns the outcome, whether the removal
 /// committed before a later failure, and whether the old flowtable's
 /// destruction is known complete (the removal's `nft` exited on a kernel
 /// whose flush is unconditional, or the barrier committed): when not, the
-/// next change carrying the objects keeps the barrier (Codex PK11B-T16).
+/// next change carrying the objects keeps the barrier.
 async fn two_phases(nft: &Path, change: &crate::nft::Change, step: &str, barrier: bool) -> TwoPhases {
     use crate::nft::Phase;
     let started = std::time::Instant::now();
@@ -1278,7 +1272,7 @@ async fn wireguard_lane(mut jobs: mpsc::Receiver<crate::overlay::track::Job>, do
     }
 }
 
-/// The conntrack lane: one job at a time (design note 10 D3).
+/// The conntrack lane: one job at a time.
 async fn conntrack_lane(mut jobs: mpsc::Receiver<CtJob>, done: mpsc::Sender<Item>) {
     while let Some(job) = jobs.recv().await {
         let report = match job {
@@ -1597,7 +1591,7 @@ fn remove_group_pins(dir: &Path, number: u8) -> Result<(), String> {
 /// keys (no resolution, so that a capacity refusal never prevents the
 /// forget that resolves it), then the manifest written before the answer.
 /// An uplink's label clear is recorded durably and stays pending, its id
-/// reserved, until the caller's clear completes (design note 10 D6); a
+/// reserved, until the caller's clear completes; a
 /// group's pinned links are removed first, and it is released only once
 /// none remains (FR-GRP-1, FR-MARK-4). `manifest` changes only when the
 /// write succeeded.
@@ -1645,7 +1639,7 @@ pub fn forget(
         Forgotten::Pending { number } => {
             // The clear follows the durable record: a crash here leaves it
             // pending and the id reserved (AS-76's interruption). The
-            // caller runs it (design note 10 D6): `incomplete` without a
+            // caller runs it: `incomplete` without a
             // reason until then.
             crate::test_hooks::step("forget: clear labels").map_err(|e| internal(e.to_string()))?;
             answer(ForgetResult::Incomplete, number, None)

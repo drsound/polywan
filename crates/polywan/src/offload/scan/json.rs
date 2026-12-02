@@ -2,7 +2,7 @@
 //! table but PolyWAN's own; the named sets and verdict maps the rules
 //! reference, from their own listings; iptables-nft's opaque `xt`
 //! expressions from the aligned lines of `iptables-nft-save` where their
-//! options matter (design note 11, "11b session 7"), or from the kernel's
+//! options matter ("11b session 7"), or from the kernel's
 //! dump of the rules of a table it could not list ([`super::xt`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,7 +65,7 @@ pub struct Wanted {
 pub fn wanted(ruleset: &Value) -> Wanted {
     let mut w = Wanted::default();
     // Only the maps and sets a rule references where their elements decide
-    // a path: a vmap's data, an interface match (Codex PK11B-T47).
+    // a path: a vmap's data, an interface match.
     let mut kinds: BTreeMap<SetKey, bool> = BTreeMap::new();
     for o in objects(ruleset) {
         if let Some(m) = o.get("map").filter(|m| !ours(m))
@@ -151,7 +151,7 @@ fn verdict(v: &Value) -> Option<Verdict> {
 
 /// The scanner's chains of a ruleset listing; the options of iptables-nft's
 /// `xt` expressions from `saved`, else, for a table it could not list,
-/// from the kernel's dump of its rules (`kernel`, owner 2026-11-03).
+/// from the kernel's dump of its rules (`kernel`).
 pub fn chains(
     ruleset: &Value,
     listings: &[Value],
@@ -453,7 +453,7 @@ impl Ctx<'_> {
                                     if target { "target" } else { "match" }
                                 );
                                 // An unread target is an unknown effect (a
-                                // possible mark writer, PK11B-T44).
+                                // possible mark writer).
                                 vec![if target {
                                     Item::S(Stmt::Unknown(what))
                                 } else {
@@ -504,7 +504,7 @@ impl Ctx<'_> {
             "reset" => Stmt::Rewrite("removes TCP options"),
             "vmap" => {
                 // A map that changes with traffic, or keyed by what differs
-                // between packets, acts on some packets (PK11B-T39).
+                // between packets, acts on some packets.
                 let changing = v["data"]
                     .as_str()
                     .and_then(|n| n.strip_prefix('@'))
@@ -544,7 +544,7 @@ impl Ctx<'_> {
                     .collect()
             }),
         };
-        // Keys that are interface indices are no names (PK11B-T51).
+        // Keys that are interface indices are no names.
         let numeric = entries.as_ref().is_some_and(|e: &Vec<(Vec<String>, Verdict)>| {
             e.iter().flat_map(|(k, _)| k).any(|k| k.parse::<u32>().is_ok())
         });
@@ -557,7 +557,7 @@ impl Ctx<'_> {
     }
 
     /// Names of an interface match's right side; an interface index (a
-    /// number) is not a name (PK11B-T41).
+    /// number) is not a name.
     fn names(&self, right: &Value, negated: bool) -> Names {
         let indices = right.is_number() || right["set"].as_array().is_some_and(|a| a.iter().any(Value::is_number));
         if indices {
@@ -586,7 +586,7 @@ impl Ctx<'_> {
         let (left, right) = (&m["left"], &m["right"]);
         // A named set's values are read only for interface names: other
         // keys compared with one are unknown values, never an impossible
-        // match (PK11B-T41).
+        // match.
         let named = right.as_str().is_some_and(|r| r.starts_with('@'));
         let plain = matches!(op, "==" | "!=" | "in");
         let typed = plain && !named;
@@ -630,7 +630,7 @@ impl Ctx<'_> {
         } else if let Some(p) = left.get("payload") {
             return payload(p, right, if named { "lookup" } else { op });
         } else if left["exthdr"]["name"] == "rt" && left["exthdr"]["field"] == "type" {
-            // `rt type 0`: RH0 only, IPv6 only (owner, 2026-11-03).
+            // `rt type 0`: RH0 only, IPv6 only.
             out.push(Item::C(Cond::Family { v4: false, v6: true }));
             if op == "==" && right.as_u64() == Some(0) {
                 Cond::Rh0
@@ -774,7 +774,7 @@ fn payload(p: &Value, right: &Value, op: &str) -> Vec<Item> {
     v
 }
 
-/// The class of a generic expression, from its leaves (PK11B-T42):
+/// The class of a generic expression, from its leaves:
 /// constant over a connection, per packet, or unknown. A `fib` lookup is a
 /// selector: other than the reverse-path checks FR-OFL-7 exempts, its
 /// answer changes only with routes and rules, whose changes retire every

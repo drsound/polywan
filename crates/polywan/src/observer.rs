@@ -119,7 +119,7 @@ pub async fn full<D: Dumper>(c: &D, scope: &Scope) -> Result<View, KernelError> 
         filters.push(msg::route_dump(f, None).into());
     }
     // The links come first: the uplinks' indexes decide which routes of
-    // main are kept (PK9-D16).
+    // main are kept.
     let mut scope = scope.clone();
     for (i, filter) in filters.into_iter().enumerate() {
         let d = dump(c, filter).await?;
@@ -220,9 +220,9 @@ pub async fn reread<D: Dumper>(c: &D, scope: &Scope, tables: &[Reread]) -> Resul
     Ok(out)
 }
 
-/// The rules of both families, as dumped (PK7-D17); dumped a second time
+/// The rules of both families, as dumped; dumped a second time
 /// when the first lacks one of `absent`, whose absence the State would
-/// otherwise conclude from a dump that can omit entries (§12.2, PK7-D24).
+/// otherwise conclude from a dump that can omit entries (§12.2).
 pub async fn rules<D: Dumper>(c: &D, absent: &[msg::ObservedRule]) -> Result<Vec<RouteNetlinkMessage>, KernelError> {
     let all = async || -> Result<Vec<RouteNetlinkMessage>, KernelError> {
         let mut out = Vec::new();

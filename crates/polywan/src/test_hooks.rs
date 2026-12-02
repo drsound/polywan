@@ -23,9 +23,9 @@ pub fn boottime_shift_ms() -> u64 {
 /// `POLYWAN_TEST_SUSPEND_FILE`: a file holding milliseconds that the daemon
 /// takes as time spent suspended, added to `CLOCK_BOOTTIME` and to the
 /// suspend offset (FR-PROBE-4), so that a namespace scenario injects a
-/// resume (design note 12 D6). One value every consumer reads (the State's
-/// check, `state::boottime_ms`, the probers' rounds; Fable PK12-F11), read
-/// outside the State by a thread of its own every 50 ms; it never
+/// resume. One value every consumer reads (the State's check,
+/// `state::boottime_ms`, the probers' rounds), read outside the State by a
+/// thread of its own every 50 ms; it never
 /// decreases.
 #[cfg(feature = "test-hooks")]
 pub fn suspended_ms() -> u64 {
@@ -54,7 +54,7 @@ pub fn suspended_ms() -> u64 {
 
 /// `POLYWAN_TEST_TAILSCALE_SOCKET`: tailscaled's socket instead of
 /// `default`, so that scenarios running side by side each ask their own
-/// tailscaled (design note 9 D15).
+/// tailscaled.
 #[cfg(feature = "test-hooks")]
 pub fn tailscale_socket(default: &str) -> std::path::PathBuf {
     std::env::var_os("POLYWAN_TEST_TAILSCALE_SOCKET").map_or_else(|| default.into(), Into::into)
@@ -79,8 +79,8 @@ pub fn pin_dir_env() -> Vec<(String, String)> {
 }
 
 /// `POLYWAN_TEST_MANAGERS`: a control file holding the managers' view as
-/// JSON, which the managers' reader reads instead of the system bus
-/// (design note 12 D11, Fable PK12-F11): namespace scenarios run no bus.
+/// JSON, which the managers' reader reads instead of the system bus: namespace
+/// scenarios run no bus.
 #[cfg(feature = "test-hooks")]
 pub fn managers_file() -> Option<std::path::PathBuf> {
     std::env::var_os("POLYWAN_TEST_MANAGERS").map(Into::into)
@@ -134,7 +134,7 @@ pub fn gateway_warning(default: Duration) -> Duration {
 /// `POLYWAN_TEST_GROUPS_CHECK_MS`: the bound of startup's and a reload's
 /// checks of the `unit` groups against the system manager, in
 /// milliseconds, instead of `default`, so that a scenario can make the
-/// manager answer too late (night decision 40 (c)).
+/// manager answer too late.
 #[cfg(feature = "test-hooks")]
 pub fn groups_check(default: Duration) -> Duration {
     std::env::var("POLYWAN_TEST_GROUPS_CHECK_MS")
@@ -172,8 +172,8 @@ pub fn hold_repeat_ms(default: u64) -> u64 {
 }
 
 /// `POLYWAN_TEST_EVIDENCE_SIZE`: the evidence sets' size instead of
-/// `default`, so that AS-72 fills one with a few connections (design note
-/// 11 D12): a set filled by another program is lost at the retirement its
+/// `default`, so that AS-72 fills one with a few connections: a set filled by
+/// another program is lost at the retirement its
 /// change causes.
 #[cfg(feature = "test-hooks")]
 pub fn evidence_size(default: u32) -> u32 {
@@ -276,7 +276,7 @@ pub fn mail_times(default: crate::mail::Times) -> crate::mail::Times {
 }
 
 /// `POLYWAN_TEST_STALL_FILE`: a control file naming, one per line, the
-/// tasks that stall (AS-86, design note 13 D6): `state`, `observer`,
+/// tasks that stall (AS-86): `state`, `observer`,
 /// `reconciler`, `prober` (every Prober), `reconciler-op` (the Reconciler's
 /// next kernel wait never ends while it keeps taking tokens), `stop` (the
 /// stop, once `STOPPING=1` is sent). Read by a
@@ -298,7 +298,7 @@ fn stalled(task: &str) -> bool {
                 .filter(|l| !l.is_empty())
                 .collect();
         };
-        // Read once before the first gate (Codex PK13A-C7): a stall armed
+        // Read once before the first gate: a stall armed
         // before the start is not missed.
         read();
         std::thread::spawn(move || {
@@ -413,7 +413,7 @@ pub fn step(name: impl std::fmt::Display) -> Result<(), Injected> {
 
 /// `after:TEXT` in the failure-injection file: a step whose name holds
 /// TEXT runs, and then reports a failure, as an `nft_path` that commits and
-/// exits non-zero would (Codex PK11B-T91); recorded as `NAME failed after`.
+/// exits non-zero would; recorded as `NAME failed after`.
 /// [`step`] lets such a step proceed.
 #[cfg(feature = "test-hooks")]
 pub fn after(name: impl std::fmt::Display) -> Result<(), Injected> {
@@ -465,9 +465,9 @@ pub fn hidden_deletion(family: Family, table: u32) -> bool {
 }
 
 /// `POLYWAN_TEST_SINGLE_PHASE`: `1` applies every retirement
-/// (`Change::Retire`) in one transaction, as before FR-OFL-5's amendment
-/// (design note 11b session 4), so that the kill-switch and path-withdrawal
-/// cases of AS-72 still reach connections accelerated without their
+/// (`Change::Retire`) in one transaction, as before FR-OFL-5's amendment, so
+/// that the kill-switch and path-withdrawal cases of AS-72 still reach
+/// connections accelerated without their
 /// offload flag and prove that a retirement returns them to the slow path.
 #[cfg(feature = "test-hooks")]
 pub fn single_phase() -> bool {

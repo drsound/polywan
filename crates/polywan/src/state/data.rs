@@ -121,7 +121,7 @@ pub struct PathCheckpoint {
 #[serde(deny_unknown_fields)]
 pub struct LastGateway {
     pub address: IpAddr,
-    /// The `onlink` flag of the route it was learnt from (PK12-D4).
+    /// The `onlink` flag of the route it was learnt from.
     pub onlink: bool,
     pub basis: Reachability,
     /// The path's source address with its prefix length.
@@ -134,7 +134,7 @@ pub struct LastGateway {
     pub ra_expiry_boottime_ms: Option<u64>,
     /// When its route was last seen, on `CLOCK_BOOTTIME` in milliseconds:
     /// an unknown validity ends at most RFC 8319's largest Router Lifetime
-    /// after it (Codex PK12A-C21, Fable PK12A-F24).
+    /// after it.
     pub seen_boottime_ms: u64,
 }
 
@@ -160,7 +160,7 @@ pub struct Prefix {
 pub const CHECKPOINT_MAX_AGE_MS: u64 = 10 * 60 * 1000;
 
 impl Checkpoint {
-    /// Valid for the paths' last gateways (FR-DISC-3, PK12-D5): same boot
+    /// Valid for the paths' last gateways (FR-DISC-3): same boot
     /// and structural settings, whatever its age (each gateway's own expiry
     /// is checked).
     pub fn valid_for_gateways(&self, boot_id: &str, now_ms: u64, structure: &RecordedStructure) -> bool {
@@ -219,7 +219,7 @@ pub struct RunRecord {
     /// The service manager's `INVOCATION_ID`, absent outside systemd.
     pub invocation_id: Option<String>,
     /// The service manager's result, added by `remove-offload` after the
-    /// daemon's exit, with the invocation it describes (Codex PK13-D6).
+    /// daemon's exit, with the invocation it describes.
     pub result: Option<ServiceResult>,
 }
 
@@ -241,7 +241,7 @@ pub enum RunState {
     Stopped,
     /// Written by `remove-offload` for an invocation that ended before it
     /// recorded `running` (a start that failed early), so that the next
-    /// start never reports an earlier run's clean stop (Codex PK13-D16).
+    /// start never reports an earlier run's clean stop.
     Ended,
 }
 

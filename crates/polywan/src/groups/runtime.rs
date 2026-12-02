@@ -1,4 +1,4 @@
-//! The groups task (FR-GRP-1, design note 14 D2, C2): one strictly serial
+//! The groups task (FR-GRP-1): one strictly serial
 //! task on the I/O runtime, never the routing executor, that owns the
 //! group programs, links and pins. It keeps the attachments the
 //! configuration and the system manager's resolutions call for, and
@@ -46,7 +46,7 @@
 //!   `unit` also need the system bus: without its socket they are
 //!   unavailable (their pins removed), while a bus or manager that does not
 //!   answer only suspends their reconciliation (the attachments stay).
-//! - **PolyWAN's own control group** (night decision 40 (c)). A `unit`
+//! - **PolyWAN's own control group.** A `unit`
 //!   group's control group that holds PolyWAN itself is never attached,
 //!   whatever the startup's or the reload's checks could see (the system
 //!   manager may not have answered them in time): not attached, a pin on it
@@ -378,7 +378,7 @@ struct Attachment {
     origin: Option<Origin>,
 }
 
-/// What made a launcher group's attachment (design note 16 D6, C7).
+/// What made a launcher group's attachment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Origin {
@@ -573,7 +573,7 @@ pub struct Snapshot {
 }
 
 /// A scope proven a launch's that could not be followed
-/// (`launch_not_followed`, FR-GRP-5, design note 16 D7 (c)).
+/// (`launch_not_followed`, FR-GRP-5 (c)).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotFollowed {
     pub group: GroupKey,
@@ -619,7 +619,7 @@ pub struct UnmatchedScope {
     pub pid: Option<u32>,
 }
 
-/// A watch limit reached (design note 16 D2, C2, F8): the scopes below are
+/// A watch limit reached: the scopes below are
 /// found by a walk every 30 s while it lasts.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WatchLimit {
@@ -643,7 +643,7 @@ pub enum LimitCause {
 }
 
 /// A `unit` group's control group that holds PolyWAN itself, left
-/// unattached (night decision 40 (c)).
+/// unattached.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HoldsOwn {
     pub group: GroupKey,
@@ -691,8 +691,8 @@ pub trait Kernel: Send + 'static {
     fn write_record(&mut self, record: &Record) -> Result<(), String>;
     fn read_record(&mut self) -> Option<Record>;
     /// Attaches PolyWAN's program for `value` to `cg` and holds the link
-    /// unpinned (a launch's order: attach, record, pin; design note 15
-    /// D5); returns the control group's full ID as the link reports it,
+    /// unpinned (a launch's order: attach, record, pin); returns the
+    /// control group's full ID as the link reports it,
     /// checked to designate `cg`.
     fn attach_held(&mut self, value: FieldValue, cg: &Opened) -> Result<u64, AttachError>;
     /// Pins the held link as `group`'s for `cgroup_id`; on a failure the
@@ -704,7 +704,7 @@ pub trait Kernel: Send + 'static {
     fn find(&mut self, ids: &BTreeSet<u64>) -> Result<BTreeMap<u64, String>, String>;
     /// PolyWAN's own control group.
     fn own_cgroup(&mut self) -> Option<String>;
-    /// The hierarchy's root, opened (design note 16 R2-5).
+    /// The hierarchy's root, opened.
     fn open_root(&mut self) -> Result<Opened, OpenError>;
     /// The names of the sub-directories of `dir`, sorted (16 D2).
     fn children(&mut self, dir: &Opened) -> io::Result<Vec<String>>;
@@ -985,7 +985,7 @@ pub enum Command {
     /// the start it answered when resolved.
     Noted(String, Outcome, bool, Option<u64>),
     /// A launch or `attach NAME --pid` whose control group the request
-    /// checked and opened (FR-GRP-3, design note 15 D3, D4).
+    /// checked and opened (FR-GRP-3).
     Launch(Box<super::request::Request>, oneshot::Sender<Outcome>),
 }
 
@@ -2531,8 +2531,7 @@ impl<K: Kernel> Task<K> {
     }
 
     /// A failure, reported once per control group and cause (FR-GRP-1)
-    /// and counted; a launch's is only reported, never retried (design
-    /// note 15 D7 b).
+    /// and counted; a launch's is only reported, never retried.
     fn report(
         &mut self,
         g: &GroupSpec,

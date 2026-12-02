@@ -1,4 +1,4 @@
-//! Control groups (FR-GRP-1, design note 14 D5): opening a control group's
+//! Control groups (FR-GRP-1): opening a control group's
 //! directory component by component, its identity (the directory's inode
 //! number, compared with a link's `cgroup_id`), the control group of a
 //! process and the process's own identity (PID and exact start time).
@@ -117,7 +117,7 @@ fn open_root() -> Result<File, OpenError> {
 }
 
 /// The hierarchy's root, opened: the parent of `/user.slice`, watched so
-/// that a `/user.slice` created later is found (design note 16 R2-5).
+/// that a `/user.slice` created later is found.
 pub fn open_hierarchy_root() -> Result<Opened, OpenError> {
     let dir = open_root()?;
     let inode = dir.metadata().map_err(OpenError::Io)?.ino();
@@ -130,7 +130,7 @@ pub fn open_hierarchy_root() -> Result<Opened, OpenError> {
 
 /// The names of the sub-directories of the opened control group, sorted;
 /// a name that is not UTF-8 is left out (never a tree node or an
-/// application, design note 16 C3), one removed while reading too.
+/// application), one removed while reading too.
 pub fn children(dir: &Opened) -> io::Result<Vec<String>> {
     use std::os::fd::AsRawFd;
     let mut names = Vec::new();
@@ -151,7 +151,7 @@ pub fn children(dir: &Opened) -> io::Result<Vec<String>> {
 }
 
 /// The processes of the opened control group (its `cgroup.procs`), at
-/// most `max` of them, read no further (design note 16 D5, C7).
+/// most `max` of them, read no further.
 pub fn procs(dir: &Opened, max: usize) -> io::Result<Vec<u32>> {
     use std::io::BufRead;
     use std::os::fd::AsRawFd;
@@ -168,7 +168,7 @@ pub fn procs(dir: &Opened, max: usize) -> io::Result<Vec<u32>> {
     Ok(out)
 }
 
-/// A process as following reads it (design note 16 D5, C6).
+/// A process as following reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcInfo {
     pub start: u64,
@@ -253,7 +253,7 @@ pub fn uid_in(name: &str, prefix: &str, suffix: &str) -> Option<u32> {
 /// A control group path or a text built from one, as the status, the
 /// findings, the events and `polywan applications` publish it: a user can
 /// name a slice of their manager anything (`mkdir`), so control and
-/// invisible characters become spaces (design note 16, C3).
+/// invisible characters become spaces.
 pub fn shown(s: &str) -> String {
     crate::doc::printable(s, 4096)
 }
@@ -293,8 +293,8 @@ pub fn open(path: &str) -> Result<Opened, OpenError> {
 }
 
 /// The hierarchy-relative paths of the control groups whose IDs are in
-/// `ids`, found by walking the hierarchy (design note 15 D5: a launch pin
-/// whose record entry is missing). Each path is a candidate only: the
+/// `ids`, found by walking the hierarchy (a launch pin whose record entry
+/// is missing). Each path is a candidate only: the
 /// caller opens it and compares the identity within one inspection.
 /// `Err` when the walk visits more than `limit` directories before it
 /// finds them all, or cannot read one: nothing is concluded then.

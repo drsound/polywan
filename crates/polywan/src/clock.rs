@@ -1,4 +1,4 @@
-//! The suspend offset (SPEC.md FR-PROBE-4, design note 12 D6, PK12-D9):
+//! The suspend offset (SPEC.md FR-PROBE-4):
 //! `CLOCK_BOOTTIME − CLOCK_MONOTONIC`, which grows only while the system is
 //! suspended; an advance of [`RESUME_MS`] or more is a resume.
 

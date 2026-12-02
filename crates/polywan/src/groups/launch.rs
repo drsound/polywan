@@ -1,4 +1,4 @@
-//! The launcher's boundary rules (FR-GRP-3, design note 15 D3, D4): which
+//! The launcher's boundary rules (FR-GRP-3): which
 //! control group a caller may put into a launcher group, decided from the
 //! caller's uid and the control group's path, compared by components.
 //!

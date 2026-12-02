@@ -1,4 +1,4 @@
-//! The groups task's following (FR-GRP-5, design note 16 D5–D7, C5, C6,
+//! The groups task's following (FR-GRP-5,
 //! R2-2..R2-5).
 //!
 //! - **Launches.** A user's launch (`polywan launch`, never `--pid` nor
@@ -1378,8 +1378,7 @@ impl<K: Kernel> Task<K> {
             self.watch.overflowed();
         }
         // A user whose candidates yielded their places, still at its bound:
-        // its scopes found again by a walk, so that the places rotate (Codex
-        // R2-2).
+        // its scopes found again by a walk, so that the places rotate).
         if !self.follow.rescan.is_empty() {
             self.watch.overflowed();
         }

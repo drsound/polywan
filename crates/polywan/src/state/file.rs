@@ -195,7 +195,7 @@ pub(super) fn read_trusted(path: &Path, kind: Kind) -> Result<Option<Vec<u8>>, S
 
 /// Reads a trusted file of at most `bound` bytes, as [`read_trusted`]: the
 /// state files, and the configuration files of other software that
-/// PolyWAN inspects (design note 9 D11).
+/// PolyWAN inspects.
 pub fn read_bounded(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, StateError> {
     Ok(read_bounded_with(path, bound)?.map(|(text, _)| text))
 }
@@ -456,8 +456,8 @@ mod tests {
         big.pop();
         fs::write(&p, &big).unwrap();
         assert!(read(&p, Kind::Drain).unwrap().is_some(), "exactly the bound");
-        // The writer never replaces a file with one the reader refuses
-        // (Codex PK3-R1): the previous one stays.
+        // The writer never replaces a file with one the reader refuses: the
+        // previous one stays.
         let before = fs::read(&p).unwrap();
         let long = vec!["x".repeat(1024); 64];
         assert_eq!(

@@ -1,6 +1,6 @@
-//! The options of iptables-nft's `xt` expressions read from the kernel
-//! (owner, 2026-11-03): when `ip{,6}tables-nft-save` cannot list a table,
-//! for example beside Tailscale's native rules in the same table, the
+//! The options of iptables-nft's `xt` expressions read from the kernel: when
+//! `ip{,6}tables-nft-save` cannot list a table, for example beside Tailscale's
+//! native rules in the same table, the
 //! scanner reads the table's rules over nftables netlink
 //! ([`crate::netlink::nftables::read_table_xt`]) and renders each known
 //! structure as the options `iptables-save` prints for it (iptables 1.8.9

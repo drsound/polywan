@@ -1,4 +1,4 @@
-//! Effective handshakes (FR-GRP-2, FR-CFG-7, design note 14 D10): whether
+//! Effective handshakes (FR-GRP-2, FR-CFG-7): whether
 //! each registered service's `ExecStartPre=` list, as the system manager
 //! loaded it (`ExecStartPreEx`, with the command flags as words), runs
 //! PolyWAN's own binary with `attach --unit NAME` and the arguments the

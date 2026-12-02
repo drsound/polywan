@@ -1,4 +1,4 @@
-//! The daemon's answer to a launch (FR-GRP-3, FR-API-3, design note 15 D3,
+//! The daemon's answer to a launch (FR-GRP-3, FR-API-3,
 //! D4): `POST /v1/launch {"launcher": NAME}`, for the caller's own launch
 //! scope, and `POST /v1/attach {"launcher": NAME, "pid": PID}`, for a
 //! running process's control group.

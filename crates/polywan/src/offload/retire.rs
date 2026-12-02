@@ -1,13 +1,13 @@
-//! FR-OFL-5's retirement scheduler (design note 11 D5, owned by the State,
-//! pure): events form batches; a batch begins 20 ms after its first event
+//! FR-OFL-5's retirement scheduler (owned by the State, pure): events form
+//! batches; a batch begins 20 ms after its first event
 //! when nothing runs, never postponed by later events; events that arrive
 //! while a retirement runs form the next batch, which begins as soon as the
 //! running one completes. A whole-table replacement that carries the
 //! offload objects is itself a retirement (FR-OFL-2): it covers the events
-//! assigned before its dispatch, and only those (Codex PK11-D3). The
+//! assigned before its dispatch, and only those. The
 //! batch's cause is its first event's (FR-MET-2). No retirement is timed:
-//! the two-phase retirement (FR-OFL-5, FR-OFL-10 as amended, owner
-//! 2026-11-01) replaced the periodic and repair retirements.
+//! the two-phase retirement (FR-OFL-5, FR-OFL-10 as amended) replaced the
+//! periodic and repair retirements.
 //!
 //! The State dispatches a retirement only when nothing is in flight on the
 //! nftables lane (FR-OFL-5 as amended: a batch whose 20 ms elapse during

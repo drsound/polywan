@@ -240,7 +240,7 @@ async fn the_diagnostic_batch_counts_syn_acks_only() {
     }
 }
 
-/// FR-PROBE-3 (Mythos L2): an ICMP port unreachable from a router on the
+/// FR-PROBE-3: an ICMP port unreachable from a router on the
 /// path, quoting the SYN, is a loss, not a reply, although the kernel ends
 /// the attempt with ECONNREFUSED as for the target's RST.
 #[tokio::test]

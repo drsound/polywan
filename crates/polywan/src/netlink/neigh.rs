@@ -1,6 +1,6 @@
 //! The neighbour and forwarding-database subscription of FR-OFL-5's
-//! trigger (design note 11 D6): its own socket on `RTNLGRP_NEIGH`, with a
-//! receive buffer past `rmem_max` (Fable PK11-F7), so that neighbour churn
+//! trigger: its own socket on `RTNLGRP_NEIGH`, with a
+//! receive buffer past `rmem_max`, so that neighbour churn
 //! never overflows the routing subscription. It forwards only the entries
 //! of the devices the State watches (a neighbour's device, a forwarding
 //! database's bridge), parsed in the task, so that other devices' churn
@@ -34,8 +34,8 @@ pub enum Neighbours {
     DumpBegins,
     /// A part of a dump: fills the cache without retiring.
     Dump(Vec<Entry>),
-    /// The dump is complete (Codex PK11A-R21: parts are bounded, only this
-    /// marker ends a resynchronisation) for the devices `watched`;
+    /// The dump is complete (parts are bounded, only this marker ends a
+    /// resynchronisation) for the devices `watched`;
     /// `complete`: every entry of theirs fitted in the bound.
     Synced { watched: BTreeSet<u32>, complete: bool },
     /// Entries notified, each with whether it is a deletion.
@@ -59,7 +59,7 @@ struct Control {
 const BATCH: usize = 256;
 
 /// The longest a dump may go without an answer before it counts as failed
-/// (Fable PK11A-F30: a large dump that keeps answering is not cut).
+/// (a large dump that keeps answering is not cut).
 const IDLE: Duration = Duration::from_secs(10);
 
 /// The pause after repeated losses grows from 1 s to this.
@@ -222,7 +222,7 @@ where
 
 /// Forwards the notifications, and dumps at the start, when the watched
 /// devices change and when the State asks, concurrently, so that a long
-/// dump never holds a notification back (Codex PK11A-R25): the State takes
+/// dump never holds a notification back: the State takes
 /// a dump's entries only for what no notification since its beginning
 /// touched (R26), and every notification queued when a dump completes is
 /// forwarded before its entries (security review 11a 3b2 confirmation,
@@ -276,7 +276,7 @@ where
                 };
                 // What was queued at the completion, up to the fence's
                 // marker, so that sustained notifications cannot hold the
-                // dump's entries back (Codex PK11A-R34).
+                // dump's entries back.
                 if let Err(e) = sub.mark() {
                     return End::Lost(format!("neighbour subscription: {e}"));
                 }
@@ -300,8 +300,7 @@ where
                 }
                 *synced = true;
                 allowed = Instant::now() + if complete { SPACING } else { SPACING_OVERFLOW };
-                // A dump asked for meanwhile keeps the spacing (Codex
-                // PK11A-R31).
+                // A dump asked for meanwhile keeps the spacing.
                 due = due.map(|d| d.max(allowed));
             }
             changed = control.watched.changed() => {

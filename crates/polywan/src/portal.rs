@@ -1,5 +1,4 @@
-//! The portal-login window (SPEC.md FR-PORTAL-1 to FR-PORTAL-3; design note
-//! 12 D10 as amended by PK12-D11 and Fable PK12-F8). `polywan portal-login
+//! The portal-login window (SPEC.md FR-PORTAL-1 to FR-PORTAL-3). `polywan portal-login
 //! UPLINK [--for DURATION]` opens a window during which the default stage
 //! sends new connections through that uplink first (B + 579, table T + 96,
 //! one route per family while the family's path is ready), so that a
@@ -53,8 +52,8 @@ pub struct Window {
     pub id: UplinkId,
     /// Its end on `CLOCK_BOOTTIME` (milliseconds, `state::boottime_ms`).
     pub end_ms: u64,
-    /// The deadline of the kill switch's authorisation last seen installed
-    /// (F8, Codex PK12C-C1, C11): an extension does not move it.
+    /// The deadline of the kill switch's authorisation last seen installed: an
+    /// extension does not move it.
     pub authorised_until: Option<u64>,
 }
 

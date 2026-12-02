@@ -1,4 +1,4 @@
-//! Local networks' set arithmetic (design note 9 D12, D18): private
+//! Local networks' set arithmetic: private
 //! on-link prefixes, the shapes of CVE-2024-3661 (public prefixes, short
 //! masks, Router Advertisements' on-link prefixes), the overlays' cuts,
 //! discovery and broadcast destinations, expiry.
@@ -272,7 +272,7 @@ fn an_absent_overlay_cuts_what_it_routed_when_last_present() {
     let cuts = present_cuts(&present, &Scope::of(&c), &overlays);
     assert_eq!(cuts.get("wg0"), Some(&vec![n("192.168.50.0/24")]), "{cuts:?}");
     // The kernel's link-local route on the overlay cuts nothing: neither
-    // the lines' fe80::/10 nor what is remembered (PK9-R19).
+    // the lines' fe80::/10 nor what is remembered.
     let mut linked = present.clone();
     linked.insert_route(&Scope::default(), route(TABLE_MAIN, "fe80::/64", WG, None));
     let cuts = present_cuts(&linked, &Scope::of(&c), &overlays);
@@ -288,7 +288,7 @@ fn an_absent_overlay_cuts_what_it_routed_when_last_present() {
     );
     assert!(of(&l, Family::V6).allows("fe80::1".parse().unwrap()));
     // wg0 gone, a hostile network announcing its prefix on-link: the
-    // remembered prefix (and a file's AllowedIPs) still cut it (PK9-R14).
+    // remembered prefix (and a file's AllowedIPs) still cut it.
     let mut gone = system(
         vec![
             route(TABLE_MAIN, "192.168.0.0/16", UPLINK, None),
@@ -336,8 +336,8 @@ fn expired_and_gatewayed_routes_do_not_count() {
     let l = local(&s);
     assert_eq!(of(&l, Family::V6).allowed, vec![n("fd00:3::/64"), n("fe80::/10")]);
     assert!(of(&l, Family::V4).allowed.is_empty());
-    // While main's IPv6 re-read is awaited, the expired route stays
-    // (PK9-F44); a route gone from the view goes at once (PK9-R18).
+    // While main's IPv6 re-read is awaited, the expired route stays; a route
+    // gone from the view goes at once.
     let c = cfg();
     let overlays = crate::overlay::derive(&c, &s, &Devices::new());
     let held: BTreeSet<Family> = [Family::V6].into();
@@ -368,7 +368,7 @@ fn subtraction_keeps_what_lies_outside() {
     );
 }
 
-/// Mythos L13: [`less`] gives what subtracting one cut at a time gives,
+/// [`less`] gives what subtracting one cut at a time gives,
 /// on random nets and cuts of both families, and stays fast with
 /// thousands of host cuts inside one wide prefix.
 #[test]
@@ -440,7 +440,7 @@ fn subtraction_matches_one_cut_at_a_time() {
 fn an_overlay_present_without_routes_keeps_its_remembered_cut() {
     // wg0 present (its interface, no route yet: wg-quick resolving its
     // endpoint), a network announcing its prefix on-link: the remembered
-    // prefix cuts it as while wg0 was absent (PK9-F48).
+    // prefix cuts it as while wg0 was absent.
     let s = system(
         vec![
             route(TABLE_MAIN, "192.168.0.0/16", UPLINK, None),
@@ -485,7 +485,7 @@ fn an_overlay_present_without_routes_keeps_its_remembered_cut() {
 #[test]
 fn a_throw_route_in_an_overlays_table_cuts_nothing() {
     // tailscaled's throw route for a local subnet that a subnet router
-    // also advertises: the LAN keeps it (PK9-F52).
+    // also advertises: the LAN keeps it.
     let mut throw = route(51820, "192.168.1.0/24", WG, None);
     throw.kind = RouteType::Throw;
     throw.nexthops.clear();
@@ -512,7 +512,7 @@ fn the_record_keeps_the_parts_a_local_network_can_hold() {
         ]),
         vec![n("10.0.0.0/8"), n("100.64.0.0/10"), n("192.168.50.0/24")]
     );
-    // Past the bound, the ranges they touch, whole (PK9-R21).
+    // Past the bound, the ranges they touch, whole.
     let many: Vec<IpNet> = (0..2000u32)
         .map(|i| IpNet::from(std::net::IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + i * 2))))
         .collect();
@@ -522,10 +522,10 @@ fn the_record_keeps_the_parts_a_local_network_can_hold() {
 #[test]
 fn the_record_keeps_each_family_and_its_aggregates() {
     // Both ULA halves aggregate to fc00::/7, which still cuts once
-    // remembered (PK9-R22).
+    // remembered.
     let kept = remembered(&[n("fc00::/8"), n("fd00::/8"), n("10.20.0.0/16")], &[]);
     assert_eq!(kept, vec![n("10.20.0.0/16"), n("fc00::/7")]);
-    // The IPv4 routes back first: the IPv6 prefixes stay (PK9-R23).
+    // The IPv4 routes back first: the IPv6 prefixes stay.
     let again = remembered(&[n("10.20.0.0/16")], &kept);
     assert_eq!(again, kept);
     // Routing nothing: everything stays; routing another IPv6 prefix:

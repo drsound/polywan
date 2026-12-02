@@ -1,6 +1,6 @@
-//! The start-up handshake of a registered service (FR-GRP-2, FR-API-3,
-//! design note 14 D8 with C6 and the alias rules of SPEC 416df84): the
-//! daemon's answer to `POST /v1/attach` in its unit form, and the client,
+//! The start-up handshake of a registered service (FR-GRP-2, FR-API-3
+//! with C6 and the alias rules of SPEC 416df84): the daemon's answer to
+//! `POST /v1/attach` in its unit form, and the client,
 //! `polywan attach --unit NAME`, that the generated `ExecStartPre=+` runs.
 //!
 //! The daemon identifies the requesting service by its peer process
@@ -618,8 +618,8 @@ mod tests {
     }
 
     /// Every 409 code is a refusal the client reads back, except those of
-    /// the commands that are not launch or attach (Mythos L15: the client
-    /// printed covered_by_unit as an unknown refusal).
+    /// the commands that are not launch or attach (the client printed
+    /// covered_by_unit as an unknown refusal).
     #[test]
     fn every_conflict_code_of_launch_and_attach_reads_as_a_refusal() {
         let others = [
@@ -788,7 +788,7 @@ mod tests {
         (409, json!({"error": {"code": code, "message": "m"}}))
     }
 
-    /// FR-GRP-2 (owner, 2026-11-20): a terminal group's `manager_unreachable`
+    /// FR-GRP-2: a terminal group's `manager_unreachable`
     /// refusal is asked again within the window, and a later answer
     /// decides; a busy daemon at the window's end never turns it into a
     /// start without the group, even without `--fail-closed`; other answers,

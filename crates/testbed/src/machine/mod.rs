@@ -550,7 +550,7 @@ impl Machine {
         }
     }
 
-    /// Admission (D9, PK8-D23): no other machine of the level running, this
+    /// Admission: no other machine of the level running, this
     /// one stopped, and the host's free memory minus the machine's memory
     /// and the overhead above the reserve.
     pub(crate) fn admit(&self, cfg: &Config) -> Result<()> {
@@ -750,7 +750,7 @@ impl Machine {
         })
     }
 
-    /// Hot-plugs `nic` into `slot`, which setup preflighted (PK8-D11), and
+    /// Hot-plugs `nic` into `slot`, which setup preflighted, and
     /// returns the guest's name of the new interface. Refused after a
     /// suspend in the current boot: PCI hot-plug fails until a reboot.
     /// A NIC whose address another one already has (a cloned adapter)
@@ -845,7 +845,7 @@ impl Machine {
     }
 
     /// Suspends to RAM for `d` (`rtcwake -m mem`: the RTC alarm wakes the
-    /// machine) and proves it slept deeply in the same boot (PK8-D7): the
+    /// machine) and proves it slept deeply in the same boot: the
     /// kernel's sleep state is `deep`, its suspend entry and exit are
     /// logged, and `CLOCK_BOOTTIME - CLOCK_MONOTONIC` grew by at least
     /// `d` less a second. From then on this boot refuses hot-plug.
@@ -872,7 +872,7 @@ impl Machine {
         );
         let before_log = count(&pre);
         let before: op::Clocks = self.op("vm.clocks", &())?;
-        // Recorded before the suspend, keyed by this boot (PK8-D22's note).
+        // Recorded before the suspend, keyed by this boot.
         self.record_suspend(&boot)?;
         // Detached from the SSH session, which the sleep may end.
         self.sh(&format!(

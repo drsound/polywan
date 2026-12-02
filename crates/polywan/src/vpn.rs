@@ -1,5 +1,4 @@
-//! The VPN default (SPEC.md FR-ROUTE-9, design note 9 D7 as amended in
-//! round 1): for each managed family, the main-table routes through a
+//! The VPN default (SPEC.md FR-ROUTE-9): for each managed family, the main-table routes through a
 //! VPN-type interface (§2) that the main table itself chooses, copied into
 //! table T + 97 while the kill switch is off; why nothing is copied
 //! otherwise; the routes the main table does not choose. Pure: the State
@@ -236,7 +235,7 @@ pub fn compute(
 fn family(cfg: &Resolved, system: &System, vpn_links: &BTreeSet<u32>, f: Family, now: Instant) -> FamilyDefault {
     let mut out = FamilyDefault::default();
     // A unicast route through a VPN-type interface: other types take part
-    // in the main table's choice, never as candidates (PK9-R9).
+    // in the main table's choice, never as candidates.
     let vpn =
         |r: &ObservedRoute| r.kind == RouteType::Unicast && r.nexthops.iter().any(|h| vpn_links.contains(&h.ifindex));
     let name = |i: u32| link_name(system, i);
@@ -318,7 +317,7 @@ fn family(cfg: &Resolved, system: &System, vpn_links: &BTreeSet<u32>, f: Family,
                 };
                 refuse(w, why, &mut out);
             }
-            // A gateway of the other family (`RTA_VIA`, Fable PK12-F5).
+            // A gateway of the other family (`RTA_VIA`).
             [w] if vpn(w) && w.translated() => {
                 let why = NotCopied::UnsupportedShape {
                     route: describe(system, w),

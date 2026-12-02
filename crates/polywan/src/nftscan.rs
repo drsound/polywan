@@ -78,7 +78,7 @@ pub fn label_writers(ruleset: &Value) -> Vec<(String, Vec<u8>)> {
 }
 
 /// Where the kernel's SIP helper may be assigned to forwarded traffic
-/// (FR-UDP-5, design note 10 D10, PK10-D13): rules of other `ip`, `ip6` and
+/// (FR-UDP-5): rules of other `ip`, `ip6` and
 /// `inet` tables, in a base chain of the prerouting or forward hook or in
 /// any regular chain (it may be jumped to), with a `ct helper set` naming
 /// a helper object of type `"sip"` of their table (a map counts when one
@@ -145,7 +145,7 @@ pub fn sip_helpers(ruleset: &Value, downlinks: &[String]) -> SipHelpers {
             },
         });
         // A wildcard or a named set (`@name`) is not understood: the rule
-        // may apply (PK10-R9).
+        // may apply.
         fn literal(v: &Value) -> Option<&str> {
             v.as_str().filter(|n| !n.contains('*') && !n.starts_with('@'))
         }
@@ -177,8 +177,8 @@ pub fn iptables_sip(saved: &[(Family, String)], downlinks: &[String]) -> Vec<(Fa
         .iter()
         .flat_map(|(f, text)| logical_lines(text).into_iter().map(move |l| (*f, l)))
         .filter(|(_, l)| {
-            // The free-text values are no options (PK10-R20), nor is any
-            // quoted argument (Mythos L12: a string match's "-i").
+            // The free-text values are no options, nor is any
+            // quoted argument (a string match's "-i").
             let q = quoted_arguments(l);
             let mut t: Vec<String> = Vec::new();
             let mut i = 0;
@@ -209,13 +209,13 @@ pub fn iptables_sip(saved: &[(Family, String)], downlinks: &[String]) -> Vec<(Fa
 }
 
 /// The arguments of an `iptables-save` line: a quoted argument (a
-/// comment's text) is one, its backslash escapes undone (PK10-R17).
+/// comment's text) is one, its backslash escapes undone.
 pub(crate) fn arguments(line: &str) -> Vec<String> {
     quoted_arguments(line).into_iter().map(|(a, _)| a).collect()
 }
 
 /// [`arguments`], each with whether any of it was quoted: a quoted
-/// argument is free text, never an option (Mythos L12: a comment `"-i"`).
+/// argument is free text, never an option (a comment `"-i"`).
 pub(crate) fn quoted_arguments(line: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let (mut arg, mut quoted, mut started) = (String::new(), false, false);
@@ -239,7 +239,7 @@ pub(crate) fn quoted_arguments(line: &str) -> Vec<(String, bool)> {
     out
 }
 
-/// Whether a save's text ends inside a quoted argument (Mythos L12).
+/// Whether a save's text ends inside a quoted argument.
 pub(crate) fn quote_left_open(text: &str) -> bool {
     let mut open = false;
     let mut chars = text.chars();
@@ -257,7 +257,7 @@ pub(crate) fn quote_left_open(text: &str) -> bool {
 
 /// The lines of a save, a line whose quote is still open at its end joined
 /// with the next ones (a comment holding a line break): no part of a rule
-/// reads as a line of its own (Mythos L12).
+/// reads as a line of its own.
 pub(crate) fn logical_lines(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut open = false;
@@ -299,7 +299,7 @@ pub(crate) fn logical_lines(text: &str) -> Vec<String> {
 /// printable: names and comments may hold control characters.
 const RULE_TEXT: usize = 1024;
 
-/// Who writes conntrack label bit `bit` (FR-MARK-4's clear, PK10-D16),
+/// Who writes conntrack label bit `bit` (FR-MARK-4's clear),
 /// in every table, PolyWAN's own included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BitWriters {
@@ -639,7 +639,7 @@ fn nat_kind(s: &Value) -> Option<NatKind> {
 /// table's for `ip` and `ip6`; else both, narrowed by every family
 /// constraint of the rule (`meta nfproto`, any match on an IPv4 or IPv6
 /// header field, whatever its operator, the `snat` statement's family) and
-/// by its positive source networks' families (PK11B-T25). Contradictory
+/// by its positive source networks' families. Contradictory
 /// constraints leave none (the rule matches nothing).
 fn nat_families(family: &str, src: Option<&[Interval]>, expr: &[Value]) -> Vec<Family> {
     match family {
@@ -868,7 +868,7 @@ mod tests {
         );
     }
 
-    /// Mythos L12: a quote left open at the end joins no line.
+    /// A quote left open at the end joins no line.
     #[test]
     fn an_open_quote_at_the_end_joins_no_line() {
         assert_eq!(
@@ -1039,7 +1039,7 @@ mod tests {
                     addr("daddr", r#"{"prefix":{"addr":"203.0.113.0","len":24}}"#)
                 ),
             ),
-            // An uplink named beside a mark (PK6-R18); a range across the
+            // An uplink named beside a mark; a range across the
             // LAN (R19); a set less an exclusion (R20).
             (
                 "inet marked",
@@ -1093,14 +1093,14 @@ mod tests {
                 .any(|s| s.place == place("ip docker"))
         );
         // An administrator's table named polywan in another family is
-        // inspected (PK6-R8).
+        // inspected.
         assert_eq!(
             source_nat(&rules(&[("ip polywan", r#"[{"masquerade":null}]"#)]), &["wana"], &[]).len(),
             1
         );
     }
 
-    /// PK11B-T25: an inet rule's family from its constraints.
+    /// An inet rule's family from its constraints.
     #[test]
     fn nat_families_follow_the_rules_constraints() {
         let e = |j: &str| -> Vec<Value> { serde_json::from_str(j).unwrap() };

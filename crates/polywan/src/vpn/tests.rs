@@ -1,4 +1,4 @@
-//! The VPN default's choice against fixtures (design note 9 D7, D18):
+//! The VPN default's choice against fixtures:
 //! NetworkManager's and OpenVPN's shapes, the refusals, the routes not
 //! chosen, the kill switch, the borrowed source address.
 

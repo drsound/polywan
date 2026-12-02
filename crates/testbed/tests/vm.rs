@@ -253,8 +253,8 @@ fn polywan_config_full(uplinks: &[Uplink], host: bool, health: &HealthSpec, rout
     }
 }
 
-/// The fixture (PK8-D13, with provider C's server up but its line left
-/// alone), PolyWAN installed ([`install_package`]), the lines A, B (and
+/// The fixture (with provider C's server up but its line left alone),
+/// PolyWAN installed ([`install_package`]), the lines A, B (and
 /// the LAN) configured by the machine's network manager, PolyWAN made to
 /// require the fixture, configured, enabled and started, and routing
 /// checked ([`routes`]).
@@ -480,13 +480,13 @@ fn after_boot(m: &Machine, when: &str) -> Result<()> {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_targets_match_their_description() {
-    // D8 1, PK8-D8: each target boots from its clean snapshot as its
+    // D8 1: each target boots from its clean snapshot as its
     // environment record describes it, with management only on its
     // address and the NIC pairs present, and has exactly what its entry in
     // the capability manifest says, each capability exercised: the guest's
-    // own checks (`caps.check`), the kernel's log over netconsole
-    // (PK8-D14), the fixture with the target's PPPoE provider and
-    // simulated Wi-Fi ready (their probes are the check), a PPPoE session
+    // own checks (`caps.check`), the kernel's log over netconsole, the fixture
+    // with the target's PPPoE provider and simulated Wi-Fi ready (their probes
+    // are the check), a PPPoE session
     // from the target's PPP stack, a line on a NIC pair configured by the
     // target's network manager getting both families' addresses and
     // default routes, NIC hot-plug, suspend to RAM. Every configured
@@ -809,7 +809,7 @@ fn vm_nic_unplug_replug_and_another_port() {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_suspend_and_resume() {
-    // D8 4 (PK8-D7): with the fixture and the installed PolyWAN routing, a
+    // D8 4: with the fixture and the installed PolyWAN routing, a
     // 10 s suspend to RAM is deep sleep in the same boot (the proof is
     // `Machine::suspend`'s: sleep state `deep`, the kernel's entry and
     // exit, CLOCK_BOOTTIME - CLOCK_MONOTONIC grown by 9 s or more); the
@@ -898,7 +898,7 @@ fn state_events(m: &Machine, uplink: &str, after: u64) -> Result<(Vec<String>, u
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_suspend_cancels_rounds_and_probes_at_resume() {
-    // AS-80's suspend (FR-PROBE-4, PK12-D9, D16), the release build without
+    // AS-80's suspend (FR-PROBE-4), the release build without
     // test hooks: PolyWAN installed with lines A and B, rounds running 4 s
     // of every 5 (quality gates make them run to completion, one target
     // never answers). A real 10 s suspend to RAM is seen as a resume from
@@ -1278,9 +1278,9 @@ fn long_flow(m: &Machine, case: &str, family: Family, accelerated: bool) -> Resu
 
 /// Watches a long-lived flow (the agent's, 15 s) its caller started:
 /// accelerated within a few exchanges when `accelerated`, never otherwise
-/// (checked until the flow ends, a last time after its report, Codex
-/// PK11B-T97). `entries` lists the flow's conntrack entries, `output` the
-/// agent's output, whose last line is its report once it ended (a ready
+/// (checked until the flow ends, a last time after its report). `entries`
+/// lists the flow's conntrack entries, `output` the agent's output, whose
+/// last line is its report once it ended (a ready
 /// line comes first). The entries seen and the flow's report.
 fn watch_flow(
     m: &Machine,
@@ -2293,7 +2293,7 @@ impl Control {
             Some((want, code)) => ensure!(
                 state == want
                     && reasons.iter().any(|r| r == code)
-                    // Both reporting paths, each on its own (Codex PK11B-T98).
+                    // Both reporting paths, each on its own.
                     && ["status: ", "check-config: "].iter().all(|from| warned
                         .iter()
                         .any(|w| w.starts_with(from) && w.contains(code) && w.contains(chain.as_str()))),
@@ -2469,7 +2469,7 @@ fn published_flow(m: &Machine, case: &str, accelerated: bool) -> Result<()> {
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_ipsec_without_xfrm_user_warns_with_pfkey() {
     // AS-72's kernel without the IPsec netlink interface whose PF_KEY
-    // interface is loaded (night decision 28, FR-OFL-5), on the routers
+    // interface is loaded (FR-OFL-5), on the routers
     // whose `xfrm_user` is a module: made impossible to load (an `install`
     // line of modprobe, so that the socket's creation answers
     // `EPROTONOSUPPORT` as on a kernel without it) and `af_key` loaded
@@ -2603,7 +2603,7 @@ fn vm_common_rulesets_leave_offload_active() {
                      -v {GUEST_BIN}:/tb:ro alpine:3.22 /tb agent serve >/dev/null"
                 ))?;
                 // Not accelerated because docker0 is not declared, not
-                // because the published port's rules suspend (PK11B-T99).
+                // because the published port's rules suspend.
                 offload_clean(m, &["lan"], "with a port published")?;
                 container_flow(m, "tb-flow", false)?;
                 published_flow(m, case, false)?;
@@ -2629,7 +2629,7 @@ fn vm_common_rulesets_leave_offload_active() {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_power_loss_and_reboot() {
-    // D8 5 (PK8-D7, PK8-D12): with the fixture and the installed PolyWAN
+    // D8 5: with the fixture and the installed PolyWAN
     // enabled, data written and synced (its directory too) before a power
     // cut survives it; each power cut, reboot and reset gives a new boot
     // identifier; the journal shows the cut and the reset boots ended
@@ -3484,14 +3484,14 @@ fn vm_packaged_unit_routes_over_the_pairs() {
     // with three uplinks on the NIC pairs, both families: A and B by DHCPv4
     // and Router Advertisements, C by PPPoE (IPCP, IPv6CP and Router
     // Advertisements on the PPP link), each configured by the machine's
-    // own network manager in its native form (netplan with PK8-D19's remedy
-    // for networkd's foreign routes; PPPoE as the target's manifest says,
-    // PK8-D21). PolyWAN balances over the three in both families, and the
+    // own network manager in its native form (netplan with the remedy
+    // for networkd's foreign routes; PPPoE as the target's manifest
+    // says). PolyWAN balances over the three in both families, and the
     // traffic leaving the machine is counted where it arrives, at each
     // provider: every uplink carries connections in both families, and
     // each provider counts exactly the connections the servers attribute to
     // it. Again after the provider ends the PPPoE session (the line's own
-    // configuration reconnects, PK8-D21) and after a reboot (the lines, the
+    // configuration reconnects) and after a reboot (the lines, the
     // fixture and PolyWAN come back by themselves). Where a target has no
     // PPPoE (`pppoe = "none"`), A and B only. Every
     // target, the emulated armv7 machine included (its NIC pairs are QEMU's
@@ -3582,7 +3582,7 @@ fn vm_packaged_unit_routes_over_the_pairs() {
         };
         routed(m, "after the installation")?;
         if uplinks.contains(&Uplink::C) {
-            // PK8-D21: the line's own configuration reconnects, dual
+            // The line's own configuration reconnects, dual
             // stack, after the provider ends the session.
             let ppp = Uplink::C.l3_iface();
             let ifindex = |m: &Machine| -> Result<String> {
@@ -3657,7 +3657,7 @@ fn egress_counted(r: &EgressReport, uplinks: &[Uplink]) -> Result<String> {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_fixture_supervises_its_helpers() {
-    // PK8-D13: the fixture's service is ready once its own probes passed
+    // The fixture's service is ready once its own probes passed
     // (the test server from every provider, DHCPv4 and Router
     // Advertisements on A and B, PPPoE discovery on C, each on the line's
     // wire); a helper's death is logged and makes it degraded, and the next
@@ -3788,7 +3788,7 @@ fn station_settled(m: &Machine, want: &wifi::Station, when: &str) -> Result<()> 
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_wifi_roams_and_survives_a_carrier_loss() {
-    // PK8-D29, PK8-D30 on the desktops, PolyWAN installed and using the
+    // On the desktops, PolyWAN installed and using the
     // Wi-Fi with lines A and B. The fixture is ready once its probe station
     // associated with each access point and got a DHCPv4 lease and a SLAAC
     // address through it; the machine's station, configured as a desktop
@@ -3963,8 +3963,8 @@ fn vm_issue29_wifi_scans_keep_a_permanent_mac_line_ready() {
     // the name, index and flags only), each counted by the daemon's own
     // debug line as it ignores it; five completed scans of its channel leave the station's
     // paths with no change of state, the active sets unchanged and the
-    // station in the balancing (Codex PK19-E1: read as the link's state,
-    // the event dropped the permanent address that identifies the line).
+    // station in the balancing (read as the link's state, the event
+    // dropped the permanent address that identifies the line).
     each_where(
         "vm_issue29_wifi_scans_keep_a_permanent_mac_line_ready",
         |c| c.wifi,
@@ -4107,7 +4107,7 @@ const DIRTY: &str = "/root/polywan-vmlevel-dirty";
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_machinery_recovers_from_failures() {
-    // PK8-D6, PK8-D16: a failing guest operation fails the call and leaves
+    // A failing guest operation fails the call and leaves
     // the machine usable; a driver killed with SIGKILL, after dirtying the
     // disk and the NIC configuration, has its machine collected and
     // stopped within 3 min, its diagnostics kept; the next acquisition
@@ -4287,8 +4287,8 @@ fn findings_of(s: &serde_json::Value, code: &str) -> Vec<String> {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_network_manager_reports_a_captive_portal() {
-    // AS-98's NetworkManager cases (FR-PORTAL-3, FR-KS-13; design note 12
-    // D11) with the real message bus and NetworkManager, the release build:
+    // AS-98's NetworkManager cases (FR-PORTAL-3, FR-KS-13) with the real
+    // message bus and NetworkManager, the release build:
     // PolyWAN installed in host mode with lines A and B by NetworkManager,
     // whose connectivity check asks a test server on the internet node
     // (an HTTP server serving another page than the expected answer, as a
@@ -4388,7 +4388,7 @@ fn vm_network_manager_reports_a_captive_portal() {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_resolved_servers_of_a_router_line() {
-    // AS-98's provider resolver (FR-COEX-5; design note 12 D11) with the
+    // AS-98's provider resolver (FR-COEX-5) with the
     // real message bus and systemd-resolved, the release build: PolyWAN
     // installed as a router with lines A and B by the target's network
     // manager (netplan with systemd-networkd), whose DHCP gives each line
@@ -4501,8 +4501,8 @@ fn expires_s(text: &str) -> Option<f64> {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_portal_window_across_a_suspend() {
-    // AS-84's suspend cases (FR-PORTAL-1, FR-PORTAL-2, FR-KS-4; design note
-    // 12 D10), the release build with the kill switch on (an absent overlay
+    // AS-84's suspend cases (FR-PORTAL-1, FR-PORTAL-2, FR-KS-4), the release
+    // build with the kill switch on (an absent overlay
     // declared): a 40 s window and a 50 s suspend to RAM: at the resume the
     // daemon ends it at once on CLOCK_BOOTTIME (`expired`), its route and
     // the authorisation removed. Without the daemon (killed during a 60 s
@@ -6518,7 +6518,7 @@ fn conflict_guarded(m: &Machine, gateway: &str, devices: &[&str], when: &str) ->
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_identity_conflicts_stay_under_the_kill_switch() {
-    // Mythos L3 (FR-KS-1, FR-DISC-1), the release build, the kill switch on
+    // FR-KS-1, FR-DISC-1: the release build, the kill switch on
     // (an absent overlay declared): a device that matches a declared
     // uplink's identity while it is in a conflict stays a declared uplink
     // for the kill switch. The router's traffic to provider A's gateway
@@ -6614,7 +6614,7 @@ const CONFLICT: ::polywan::doc::Code = ::polywan::doc::Code::IdentityConflict;
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_a_conflict_a_downlink_shares_is_degraded_under_the_kill_switch() {
-    // Mythos L3, the owner's exception (FR-KS-1, identity_conflict's
+    // the owner's exception (FR-KS-1, identity_conflict's
     // severity), the release build: a device that a downlink also names
     // (a by `interface = "wana"`, a second downlink by wana's permanent
     // address) is not guarded: with the kill switch on the finding is
@@ -7620,7 +7620,7 @@ fn as89_registered_services_under_the_packaged_unit() {
             let journal = unit_journal(m, "pwt-a.service")?;
             ensure!(!kept_from_starting(&journal), "pwt-a: {journal}");
 
-            // Mythos L1: an unprivileged account's unicast copy of the bus's
+            // An unprivileged account's unicast copy of the bus's
             // "systemd left" signal, sent to the daemon's connection, is not
             // taken for the bus's own (the manager stays reachable).
             let lost = "the system manager is not reachable";
@@ -8132,7 +8132,7 @@ fn as89_a_restart_of_dbus_broker() {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn as89_a_forged_owner_loss_is_ignored() {
-    // Mythos L1 (FR-GRP-1): any peer of the system bus can send the daemon
+    // FR-GRP-1: any peer of the system bus can send the daemon
     // a unicast `NameOwnerChanged` with the bus's interface, saying that
     // the system manager left. Only the bus's own signal counts: sent by an
     // unprivileged user to each of the daemon's connections (seen on the
@@ -9852,7 +9852,7 @@ fn vm_resource_regression() {
 #[test]
 #[ignore = "vm level (POLYWAN_VM_CONFIG)"]
 fn vm_kernel_canary() {
-    // The kernel canary (impl-2.1 plan, owner 2026-11-01): the kernel
+    // The kernel canary (impl-2.1 plan): the kernel
     // packages in POLYWAN_CANARY_KERNEL (local .deb files, space separated:
     // a stable release of a supported series or a mainline release
     // candidate, one release) are installed on each x86_64 dpkg target

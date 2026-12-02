@@ -1,5 +1,4 @@
-//! The offload ruleset scanner (SPEC.md FR-OFL-7, FR-OFL-8, FR-CT-4;
-//! design note 11 D8 and "11b session 7"): pure, over the listings the
+//! The offload ruleset scanner (SPEC.md FR-OFL-7, FR-OFL-8, FR-CT-4): pure, over the listings the
 //! inspection lane takes. Every source (the JSON listing of `nft`, the
 //! lines of `iptables-nft-save` that tell the options of iptables-nft's
 //! opaque `xt` expressions, `iptables-legacy-save`, `ebtables-legacy -L`)
@@ -188,9 +187,9 @@ pub enum Cond {
     DhcpClient,
     /// Only IPv6 packets with a routing header of type 0 (RH0, deprecated
     /// by RFC 5095): per packet, except in a rule whose only per-packet
-    /// condition it is and whose only effects drop or reject (owner,
-    /// 2026-11-03: ufw's shipped rule; the RH0 packets of an accelerated
-    /// connection pass, a documented residual).
+    /// condition it is and whose only effects drop or reject (ufw's shipped
+    /// rule; the RH0 packets of an accelerated connection pass, a documented
+    /// residual).
     Rh0,
     /// Can differ between a connection's packets (FR-OFL-7's list).
     PerPacket(&'static str),
@@ -235,8 +234,8 @@ pub enum Stmt {
     /// `notrack`, `ct helper set`, CHECKSUM, `flow add` (FR-CT-2's), NAT
     /// statements.
     Harmless,
-    /// Counters, logging, comments, tracing: observation only (Codex
-    /// PK11B-T73: what an RH0 drop may carry).
+    /// Counters, logging, comments, tracing: observation only (what an
+    /// RH0 drop may carry).
     Observe,
     /// A rate limit: a condition on some packets; `named` for a named one.
     Limit {
@@ -257,7 +256,7 @@ pub enum Stmt {
     },
     /// MSS clamping.
     Mss,
-    /// iptables' CHECKSUM: fills in partial checksums (Codex PK11B-T35).
+    /// iptables' CHECKSUM: fills in partial checksums.
     Checksum,
     /// A rewrite of some packets' fields (DSCP, priority, TTL, payload),
     /// or a set update.
@@ -337,7 +336,7 @@ struct Class {
     oif: Side,
     /// The bridge (bridge pass).
     bridge: Option<String>,
-    /// What `ct state` shows at the chain's place (Codex PK11B-T33).
+    /// What `ct state` shows at the chain's place.
     ct: Ct,
 }
 
@@ -492,7 +491,7 @@ impl<'a> Scan<'a> {
                 _ => Tri::Maybe,
             },
             Cond::Family { v4, v6 } => match pass {
-                // The zone pass's classes carry no family (PK11B-T43).
+                // The zone pass's classes carry no family.
                 Pass::Bridge | Pass::Zone => Tri::Maybe,
                 _ => Tri::from(if k.v4 { *v4 } else { *v6 }),
             },
@@ -513,7 +512,7 @@ impl<'a> Scan<'a> {
             Cond::Mark { value, mask, negated } => {
                 if *mask == u32::MAX && self.exempt.contains(value) && pass == Pass::Established {
                     // Forwarded packets never carry a declared overlay's
-                    // transport mark (Codex PK11-D2).
+                    // transport mark.
                     Tri::from(*negated)
                 } else {
                     Tri::Maybe
@@ -601,16 +600,16 @@ impl<'a> Scan<'a> {
                 continue;
             }
             let rule_syn = syn || rule.conds.contains(&Cond::Syn);
-            // An RH0 drop never splits a connection's packets (owner,
-            // 2026-11-03): it is no cause, and taints nothing.
+            // An RH0 drop never splits a connection's packets: it is no cause,
+            // and taints nothing.
             let rh0_exempt = pass == Pass::Established && rh0_drop(rule);
             let per_packet = rule
                 .conds
                 .iter()
                 .any(|c| matches!(c, Cond::PerPacket(_)) || (*c == Cond::Rh0 && !rh0_exempt))
                 || rule.stmts.iter().any(|s| matches!(s, Stmt::Limit { .. } | Stmt::Quota));
-            // A path that only some packets take stays tainted (Codex
-            // PK11B-T72): the exemption is the rule's own RH0 condition.
+            // A path that only some packets take stays tainted: the
+            // exemption is the rule's own RH0 condition.
             let reached_tainted = !tainted.and(&m.any).is_empty();
             self.judge(
                 chain,
@@ -661,7 +660,7 @@ impl<'a> Scan<'a> {
                     }
                     Stmt::Vmap(vm) => {
                         // The exact part as the statements before left it: a
-                        // limit makes the map's verdicts partial (PK11B-T39).
+                        // limit makes the map's verdicts partial.
                         self.vmap(
                             vm,
                             rule,
@@ -691,7 +690,7 @@ impl<'a> Scan<'a> {
         back_tainted = back_tainted.or(&tainted.and(&live));
         back = back.or(&live);
         // A base chain's policy applies to what reaches its end and to what
-        // returns from it, explicitly or through a goto (PK11B-T40).
+        // returns from it, explicitly or through a goto.
         if let Some(b) = &chain.base
             && b.policy_drop
             && !back_tainted.is_empty()
@@ -745,7 +744,7 @@ impl<'a> Scan<'a> {
             Verdict::Return => {
                 *back = back.or(any);
                 *back_tainted = back_tainted.or(&tainted.and(any));
-                // Returned on some packets only (PK11B-T40).
+                // Returned on some packets only.
                 if splits {
                     *back_tainted = back_tainted.or(any);
                 }
@@ -824,7 +823,7 @@ impl<'a> Scan<'a> {
                 continue;
             }
             // A drop entry the reached classes select, on a split or tainted
-            // path, drops some packets (PK11B-T39, T52).
+            // path, drops some packets.
             let exempt = syn && only_verdicts(rule);
             if *v == Verdict::Drop && !exempt && pass == Pass::Established && (splits || !tainted.and(&any).is_empty())
             {
@@ -1008,8 +1007,8 @@ impl<'a> Scan<'a> {
 
     /// The established pass's classes for a base chain. The protocols are
     /// TCP and UDP because PolyWAN admits only those into its flowtable
-    /// (`nft::generate`'s `OFFLOAD_L4`; Linux also offloads GRE, Codex
-    /// PK11B-T31): the universe grows with the admission.
+    /// (`nft::generate`'s `OFFLOAD_L4`; Linux also offloads GRE): the
+    /// universe grows with the admission.
     fn classes(&self, chain: &Chain, hook: Hook, priority: i32) -> Vec<Class> {
         let ct = ct_view(hook, priority);
         let mut v = Vec::new();
@@ -1083,9 +1082,9 @@ impl<'a> Scan<'a> {
                         .devices
                         .as_ref()
                         .is_none_or(|d| d.iter().any(|d| self.scope.devices.contains(d)));
-                    // FR-OFL-7: the chain itself, whatever its rules (Codex
-                    // PK11B-T36): at the flowtable's priority its order with
-                    // the flowtable is undefined.
+                    // FR-OFL-7: the chain itself, whatever its rules: at the
+                    // flowtable's priority its order with the flowtable is
+                    // undefined.
                     if listed {
                         self.find(
                             Code::OffloadEstablishedRule,

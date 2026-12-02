@@ -306,7 +306,7 @@ pub enum Command {
 /// The subcommands the daemon runs as its own children.
 #[derive(Subcommand)]
 pub enum Internal {
-    /// The availability test of groups (FR-GRP-1, design note 14 D6): one
+    /// The availability test of groups (FR-GRP-1): one
     /// JSON line on standard output.
     GroupTest {
         /// Only whether the `bpf` system call is allowed here (offload

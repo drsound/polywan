@@ -1,5 +1,4 @@
-//! The run record (SPEC.md IMPL-5, IMPL-12; design note 13 D7 with Codex
-//! PK13-D5, D6, D16, D17): how the previous run ended, for
+//! The run record (SPEC.md IMPL-5, IMPL-12): how the previous run ended, for
 //! `daemon_started`.
 //!
 //! The daemon reads the previous record, then records its own run as

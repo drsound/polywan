@@ -1,5 +1,5 @@
-//! Traffic control on the flowtable's devices (FR-OFL-7, owner O7, design
-//! note 11 D8): the classifiers that choose a class from the packet mark,
+//! Traffic control on the flowtable's devices (FR-OFL-7): the classifiers that
+//! choose a class from the packet mark,
 //! which accelerated packets do not receive, read from the qdiscs, classes
 //! and filters of each device, and a subscription to `RTNLGRP_TC` that
 //! reads them again at every change, apart from the ruleset's inspection
@@ -68,18 +68,17 @@ const FLOWER_CT: std::ops::RangeInclusive<u16> = 91..=98;
 
 /// How long a reading of every watched device may take (FR-OFL-8's 1 s
 /// verdict, with the coalescing): a device not read within it is
-/// "inspection incomplete" (Codex PK11B-T59).
+/// "inspection incomplete".
 const READ_BUDGET: Duration = Duration::from_millis(800);
 /// How long a dump may stay silent.
 const IDLE: Duration = Duration::from_secs(1);
 /// Readings made again, at most, when a change arrived meanwhile.
 const REREADS: usize = 3;
 /// `TCM_IFINDEX_MAGIC_BLOCK`: a shared block's filters, dumped or
-/// notified without their devices (Codex PK11B-T56).
+/// notified without their devices.
 const MAGIC_BLOCK: u32 = 0xffff_ffff;
 /// The `flow` keys of the packet mark and of conntrack (`nfct`, its
-/// tuple's addresses and ports), which accelerated packets leave without
-/// (Codex PK11B-T57, owner O10).
+/// tuple's addresses and ports), which accelerated packets leave without.
 const FLOW_KEYS_NFCT: std::ops::RangeInclusive<u32> = 8..=12;
 /// At most this many qdiscs, classes and filters per device are judged; a
 /// device with more is "inspection incomplete".
@@ -177,7 +176,7 @@ pub struct Classifier {
 
 /// A qdisc's verdicts: CAKE with a non-zero `fwmark` mask (owner O7; a
 /// qdisc added again without the option shows `fwmark 0`), and CAKE with
-/// `nat` and a per-host isolation (owner 2026-11-02: measured on 7.1 and
+/// `nat` and a per-host isolation (measured on 7.1 and
 /// 6.1, per-host fairness behind masquerade went from 50/50 to 80/20 with
 /// the flowtable, accelerated packets leaving without their conntrack
 /// entry).
@@ -222,7 +221,7 @@ pub fn qdisc(m: &TcRaw) -> Result<Vec<Classifier>, String> {
 /// old method uses the mark as the class); `flow` by its keys, `u32` by
 /// its mark match, `basic` and `cgroup` by a `meta` ematch on `nf_mark`;
 /// flower by its conntrack keys, which accelerated packets leave without
-/// (measured on 7.1 and 6.1, owner 2026-11-02); `bpf` and an `ipt` ematch
+/// (measured on 7.1 and 6.1); `bpf` and an `ipt` ematch
 /// cannot be judged; flower without them, `matchall` and `route` classify
 /// by what accelerated packets keep.
 pub fn filter(m: &TcRaw) -> Result<Option<Classifier>, String> {
@@ -372,9 +371,9 @@ fn egress_parents(qdiscs: &[TcRaw], classes: &[TcRaw]) -> Result<Vec<u32>, Strin
 /// Reads `ifindex`'s traffic control on the way out, by then: its qdiscs
 /// and classes, then the filters of every egress parent, those of a
 /// shared block included (they come with the block's index instead of the
-/// device's, Codex PK11B-T56); at most [`OBJECTS_MAX`] objects, counted as
+/// device's); at most [`OBJECTS_MAX`] objects, counted as
 /// they arrive (T62); and its TCX egress programs, which are no
-/// traffic-control objects, under `tcx` (limit FW11, design note 14 D12).
+/// traffic-control objects, under `tcx` (limit FW11).
 pub async fn read(ifindex: u32, until: Instant, tcx: Tcx) -> Result<Vec<Classifier>, String> {
     let mut count = 0usize;
     let mut dump = async |kind: u16, parent: u32| -> Result<Vec<TcRaw>, String> {
@@ -524,7 +523,7 @@ where
                     due = None;
                     let devices = watched.borrow_and_update().clone();
                     // Read again the devices a change reached during the
-                    // reading (Codex PK11B-T59), within one budget and up to
+                    // reading, within one budget and up to
                     // REREADS times; those still changing are published as
                     // unread, so that their known causes stay, and read
                     // again next (T63).

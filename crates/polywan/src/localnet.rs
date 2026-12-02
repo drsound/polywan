@@ -1,5 +1,4 @@
-//! The kill switch's local networks (SPEC.md FR-KS-12; design note 9 D12,
-//! as amended in rounds 1 and 2): per uplink and family, from the whole
+//! The kill switch's local networks (SPEC.md FR-KS-12): per uplink and family, from the whole
 //! current view, the private destinations of the uplink's on-link routes,
 //! its link-local range, the discovery destinations and its private
 //! directed broadcasts, less every prefix a declared overlay's tables
@@ -148,7 +147,7 @@ fn subtract(n: IpNet, cut: &IpNet) -> Vec<IpNet> {
 
 /// `nets` less every prefix of `cuts`: the cuts merged, then each net's
 /// gaps between the cuts it holds written as prefixes, in time linear in
-/// the cuts after their sort (Mythos L13: subtracting one cut at a time
+/// the cuts after their sort (subtracting one cut at a time
 /// from every piece was quadratic, seconds on the State's thread for an
 /// overlay with thousands of routes inside a wide on-link prefix).
 fn less(nets: Vec<IpNet>, cuts: &[IpNet]) -> Vec<IpNet> {
@@ -275,7 +274,7 @@ fn onlink_route(r: &ObservedRoute, ifindex: u32, now: Instant, held: bool) -> bo
 
 /// An IPv6 link-local prefix: the kernel's own fe80::/64 on every device
 /// with a carrier, scoped to the device, so an overlay's says nothing of
-/// what the lines carry (PK9-R19). A multicast prefix an overlay routes
+/// what the lines carry. A multicast prefix an overlay routes
 /// still cuts the discovery groups (AS-97).
 fn link_scoped(p: &IpNet) -> bool {
     matches!(p, IpNet::V6(n) if n.network().segments()[0] & 0xffc0 == 0xfe80)
@@ -283,16 +282,16 @@ fn link_scoped(p: &IpNet) -> bool {
 
 /// The prefixes every declared overlay's tables route, longer than `/1`
 /// (`/7`), reject routes included, `throw` routes not (the lookup goes on
-/// past them: tailscaled's for the local subnets it leaves to the LAN,
-/// PK9-F52), by overlay: conservatively, every table holding a route
-/// through the overlay's interface, derived or not, and the derived table;
+/// past them: tailscaled's for the local subnets it leaves to the LAN), by
+/// overlay: conservatively, every table holding a route through the
+/// overlay's interface, derived or not, and the derived table;
 /// in `main`, only the routes through the interface. One walk of the
 /// family's tables other than `main`, then `main` and the overlays'
 /// tables, whatever the number of overlays. An overlay that
 /// routes nothing of the family, absent or present before its routes
 /// (Tailscale before its login, wg-quick resolving its endpoint), is cut
 /// by what `remembered` gives for it (what it routed when last routing
-/// any, its files' `AllowedIPs`, already filtered as cuts; PK9-F48).
+/// any, its files' `AllowedIPs`, already filtered as cuts).
 fn overlay_prefixes(
     system: &System,
     scope: &Scope,
@@ -357,7 +356,7 @@ fn overlay_prefixes(
         .map(|(p, i)| (p, overlays[i].interface.clone()))
         .collect();
     // Remembered prefixes are cuts already: an aggregate such as fc00::/7
-    // stays one (PK9-R22).
+    // stays one.
     for (_, o) in overlays.iter().enumerate().filter(|(i, _)| !routing.contains(i)) {
         out.extend(
             remembered
@@ -374,10 +373,10 @@ fn overlay_prefixes(
 }
 
 /// The prefixes an overlay record keeps at most for one overlay: past it,
-/// the ranges they touch (PK9-R21).
+/// the ranges they touch.
 const RECORDED: usize = 1024;
 
-/// What the overlay record keeps of an overlay's prefixes (PK9-R21): only
+/// What the overlay record keeps of an overlay's prefixes: only
 /// their parts inside the private and discovery ranges, the only ones a
 /// local network's element can hold, aggregated; past [`RECORDED`], those
 /// ranges whole (a wider cut, never a narrower one).
@@ -406,8 +405,8 @@ pub fn recordable(prefixes: &[IpNet]) -> Vec<IpNet> {
 /// What the overlay record keeps for an overlay that routes `present`
 /// now, having kept `before`: per family, what it routes now, or, routing
 /// nothing of the family yet (Tailscale before its login, a tunnel whose
-/// routes come later, its IPv4 routes arriving first), what it kept
-/// (PK9-R17, PK9-R23); trimmed by [`recordable`].
+/// routes come later, its IPv4 routes arriving first), what it kept; trimmed by
+/// [`recordable`].
 pub fn remembered(present: &[IpNet], before: &[IpNet]) -> Vec<IpNet> {
     let of =
         |v: &[IpNet], f: Family| -> Vec<IpNet> { v.iter().filter(|p| Family::of(p.addr()) == f).copied().collect() };

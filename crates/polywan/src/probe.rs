@@ -1,5 +1,5 @@
 //! Prober (SPEC.md §5.2, spike S5): one task per ready path, running the
-//! rounds the State commands one at a time (FR-PROBE-4, design note 12 D5:
+//! rounds the State commands one at a time (FR-PROBE-4:
 //! the schedule is the State's, [`crate::schedule`]), ICMP echo over a raw
 //! socket and TCP handshakes, every socket bound to the path's source and
 //! interface and marked with the path's probe value before its first packet
@@ -10,7 +10,7 @@
 //! (FR-PROBE-3). A task is aborted as soon as its path stops being ready or
 //! its interface index, source or configuration changes, which cancels its
 //! open attempts; a rename of the same device only changes the name later
-//! sockets bind to (PK12-D19).
+//! sockets bind to.
 
 use std::collections::HashMap;
 use std::io;
@@ -124,7 +124,7 @@ pub struct RoundReport {
     pub ended: std::time::SystemTime,
     /// The suspend offset at the round's start and end
     /// ([`crate::clock`]): a round that ran across a suspend is cancelled
-    /// on receipt (PK12-D9).
+    /// on receipt.
     pub offsets: (i64, i64),
     pub passed: bool,
     pub reachable: usize,
@@ -150,8 +150,7 @@ pub enum Command {
     /// suspend offset the State's last check read without seeing a resume:
     /// the round's start offset is the lower of it and the prober's own
     /// reading, so that a round commanded before a suspend and started
-    /// after it is still seen as across it (Fable PK12B-F2, Codex
-    /// PK12B-C8).
+    /// after it is still seen as across it.
     Start { round: u64, offset: i64 },
     /// Cancel this round if it is running (a resume, FR-PROBE-4).
     Cancel(u64),
@@ -191,16 +190,14 @@ pub enum Report {
 /// commands.
 pub struct Prober {
     /// Its place in the heartbeat's epochs, given up first when the prober
-    /// is dropped, before its aborted task drops the queue (Codex
-    /// PK13-D1).
+    /// is dropped, before its aborted task drops the queue.
     registration: Option<crate::heartbeat::Registration>,
     spec: Spec,
-    /// Shared with the task: a rename is seen by the next socket at once
-    /// (Codex PK12B-C2).
+    /// Shared with the task: a rename is seen by the next socket at once.
     name: Arc<Name>,
     commands: mpsc::Sender<Command>,
     _task: AbortOnDrop,
-    /// The diagnostic batch running, apart from the rounds (PK12-D8): one
+    /// The diagnostic batch running, apart from the rounds: one
     /// at a time, aborted with the prober.
     batch: Option<AbortOnDrop>,
 }
@@ -542,7 +539,7 @@ async fn tcp_connect(spec: &Spec, name: &Name, target: SocketAddr, deadline: Ins
     let _ = s.set_linger(Some(Duration::ZERO));
     // An ICMP error ends the attempt with ECONNREFUSED as a RST does; with
     // the error queue on, only the ICMP error leaves an entry there
-    // (Mythos L2, FR-PROBE-3).
+    // (FR-PROBE-3).
     let queue = match target {
         SocketAddr::V4(_) => nix::sys::socket::setsockopt(&s, nix::sys::socket::sockopt::Ipv4RecvErr, &true),
         SocketAddr::V6(_) => nix::sys::socket::setsockopt(&s, nix::sys::socket::sockopt::Ipv6RecvErr, &true),
@@ -684,7 +681,7 @@ impl Icmp {
                 return;
             };
             // Every receipt counts towards the batch, a failed one too, and
-            // only an emptied socket skips the yield (Mythos I10).
+            // only an emptied socket skips the yield.
             let mut read = 0;
             let mut emptied = false;
             while read < BATCH {

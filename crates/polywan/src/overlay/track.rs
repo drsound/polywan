@@ -1,9 +1,8 @@
-//! The State's bookkeeping of the overlays (design note 9 D3, D5, D6, as
-//! amended in rounds 1 and 2): the WireGuard reads to request, coalesced
+//! The State's bookkeeping of the overlays: the WireGuard reads to request, coalesced
 //! per device (one in flight, one more owed when asked meanwhile), their
 //! results by device incarnation, and what lasts across passes: the
 //! default-route history since the start, the refusal's grace (only the
-//! finding waits 500 ms, PK9-D14), the transport's authorisation and the
+//! finding waits 500 ms), the transport's authorisation and the
 //! tunnel's first traffic under the kill switch (FR-KS-5), the published
 //! state and its `overlay_changed` events.
 
@@ -27,7 +26,7 @@ use crate::system::System;
 pub const GRACE: Duration = Duration::from_millis(500);
 
 /// How often a derived WireGuard overlay is read while it waits for its
-/// tunnel under the kill switch (design note 9 D3).
+/// tunnel under the kill switch.
 pub const TUNNEL_POLL: Duration = Duration::from_secs(5);
 
 /// How often a device is read while its bootstrap window is open.
@@ -61,7 +60,7 @@ pub struct Job {
     pub interface: String,
     pub ifindex: u32,
     /// The device's incarnation as the tracker counts them: a completion
-    /// of an earlier one is dropped (PK9-R3).
+    /// of an earlier one is dropped.
     pub incarnation: u64,
     /// The peers too (the dump completes); otherwise the first part only.
     pub peers: bool,
@@ -79,7 +78,7 @@ struct Read {
     /// The next poll of a tunnel awaited.
     poll: Option<Instant>,
     /// Counts the device's incarnations: a deletion of its link starts a
-    /// new one (PK9-R3; lost notifications only read it again, PK9-F34).
+    /// new one (lost notifications only read it again).
     incarnation: u64,
     /// When the last read completed.
     last: Option<Instant>,
@@ -107,20 +106,19 @@ struct Tunnel {
     authorised: Option<SystemTime>,
     /// Each peer's received bytes at the last read since the
     /// authorisation; a growth on a peer seen twice means the tunnel
-    /// carried traffic (PK9-R6).
+    /// carried traffic.
     rx: BTreeMap<wireguard::PeerKey, u64>,
     /// Each peer's sent bytes at the last read: a growth means initiations
     /// (or data) keep leaving (FR-KS-13).
     tx: BTreeMap<wireguard::PeerKey, u64>,
     /// Per peer, since when it sends without a handshake since the
     /// authorisation (or its latest older than 180 s), and when it was last
-    /// seen sending: a healthy peer does not hide another's failure
-    /// (PK9-R16); and the last read on both clocks (a clock step resets the
-    /// observation, PK9-D11).
+    /// seen sending: a healthy peer does not hide another's failure; and the
+    /// last read on both clocks (a clock step resets the observation).
     failing: BTreeMap<wireguard::PeerKey, (Instant, Instant)>,
-    /// Every peer's current endpoint (FR-KS-13's line, design note 10 D13:
+    /// Every peer's current endpoint (FR-KS-13's line:
     /// the transport's entries name a line only when all leave through
-    /// it, PK10-R11).
+    /// it).
     endpoints: BTreeSet<std::net::SocketAddr>,
     read_at: Option<(Instant, SystemTime)>,
     up: bool,
@@ -262,7 +260,7 @@ pub struct Tracker {
     /// whose answer does not count.
     refresh: BTreeMap<String, Option<u64>>,
     /// Since when each overlay is derived, on the wall clock (its
-    /// derivation epoch, PK9-D20).
+    /// derivation epoch).
     derived: BTreeMap<String, SystemTime>,
     published: BTreeMap<String, Published>,
     /// The `overlay_not_derived` and `overlay_waiting_for_endpoint`
@@ -287,7 +285,7 @@ impl Tracker {
     }
 
     /// Derives every overlay from the view (the producers' snapshot of a
-    /// pass, PK9-D13) and asks for the reads it lacks: a WireGuard device
+    /// pass) and asks for the reads it lacks: a WireGuard device
     /// not read on its current incarnation.
     pub fn derive(&mut self, cfg: &Resolved, system: &System) {
         self.current = super::derive(cfg, system, &self.devices);
@@ -302,10 +300,9 @@ impl Tracker {
         self.peers.retain(|i, _| configured.contains(i.as_str()));
         // A device not read on its current incarnation, or whose reads
         // gave nothing yet (at startup too), is read, unless one is in
-        // flight or waits for its retry (PK9-R1); also a declared one whose
+        // flight or waits for its retry; also a declared one whose
         // peers are not known (never read, or the last read failed: the
-        // wait for an endpoint and the bootstrap window need them, PK9-F50,
-        // PK9-F55).
+        // wait for an endpoint and the bootstrap window need them).
         for (interface, i, peers) in present(&self.current, &self.undeclared) {
             let read = matches!(self.devices.get(interface), Some((at, Device::Read(_))) if *at == i);
             let unpeered = peers && !matches!(self.peers.get(interface), Some((at, _)) if *at == i);
@@ -353,7 +350,7 @@ impl Tracker {
 
     /// Marks a read owed for the overlays `which` selects.
     fn touch_where(&mut self, which: impl Fn(&Overlay) -> bool) {
-        // A failing read keeps its backoff (PK9-F35).
+        // A failing read keeps its backoff.
         for o in self.current.iter().filter(|o| which(o)) {
             self.reads.entry(o.interface.clone()).or_default().wanted = true;
         }
@@ -368,11 +365,10 @@ impl Tracker {
     }
 
     /// The link of `ifindex` was deleted: the overlays on it start a new
-    /// incarnation, whose device is read again before it is derived
-    /// (PK9-R3), once a derivation has found its new index. Lost
-    /// notifications only read every device again: a reset would withdraw
-    /// every working overlay for a recreation with a reused index
-    /// (PK9-F34).
+    /// incarnation, whose device is read again before it is derived, once a
+    /// derivation has found its new index. Lost notifications only read every
+    /// device again: a reset would withdraw
+    /// every working overlay for a recreation with a reused index.
     pub fn new_incarnation(&mut self, ifindex: u32) {
         let names = self
             .current
@@ -425,7 +421,7 @@ impl Tracker {
 
     /// A link notification of `ifindex` (by name or by the index last
     /// seen), or another program's rule (`None`): the WireGuard overlays it
-    /// concerns are read again (D5, PK9-F14). A new incarnation is read
+    /// concerns are read again. A new incarnation is read
     /// once a derivation finds it unread.
     pub fn touch_link(&mut self, system: &System, ifindex: Option<u32>) {
         let name = ifindex.and_then(|i| system.links.get(&i)).map(|l| l.name.clone());
@@ -454,8 +450,7 @@ impl Tracker {
             if r.flight.is_some() || r.unseen {
                 continue;
             }
-            // An owed read and a poll wait for a failure's retry (PK9-F35,
-            // PK9-R8).
+            // An owed read and a poll wait for a failure's retry.
             let retry_due = r.retry.is_none_or(|(at, _)| now >= at);
             let fast = polled_fast && r.last.is_none_or(|l| now >= l + FAST);
             let due = retry_due && (r.wanted || r.retry.is_some() || fast || r.poll.is_some_and(|at| now >= at));
@@ -600,7 +595,7 @@ impl Tracker {
                     // FR-KS-13, per peer: sending without a handshake yet,
                     // or its latest older than 180 s, and receiving
                     // nothing; one made before the authorisation counts (a
-                    // tunnel up before a restart of PolyWAN, PK9-F49).
+                    // tunnel up before a restart of PolyWAN).
                     let wall = SystemTime::now();
                     let stepped = t.read_at.is_some_and(|(m, w)| {
                         let mono = now.duration_since(m);
@@ -721,7 +716,7 @@ impl Tracker {
                 }
             }
             // The grace of a refusal, measured from the first refusal
-            // whatever its reasons (PK9-D14).
+            // whatever its reasons.
             let since = match o.outcome {
                 Outcome::Refused(..) => Some(*self.refused.entry(i.clone()).or_insert((now, wall))),
                 _ => {
@@ -798,8 +793,7 @@ impl Tracker {
                     }
                     let t = self.tunnels.get_mut(i).expect("inserted");
                     // The authorisation follows the applied table's element:
-                    // lost (a missing table), the evidence starts again
-                    // (PK9-R7).
+                    // lost (a missing table), the evidence starts again.
                     if !authorised.contains(&d.transport) {
                         *t = Tunnel::new(ifindex, d.transport, t.wireguard);
                     } else if t.authorised.is_none() {
@@ -1080,7 +1074,7 @@ impl Tracker {
 
 /// A not-connecting overlay and where its transport tries to go: the
 /// device's listen port, when read on its current index, and its failing
-/// peers' endpoints (design note 10 D13).
+/// peers' endpoints.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotConnecting {
     pub interface: String,

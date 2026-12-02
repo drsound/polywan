@@ -145,7 +145,7 @@ pub struct Channels {
     pub times: Times,
     /// The hook user as the status shows it (FR-HOOK-3) and the
     /// configuration in force: a test publishes its resolution only while
-    /// its configuration is still that one (Codex PK13C-C8).
+    /// its configuration is still that one.
     pub hook_user: Option<(Arc<crate::hooks::UserState>, watch::Receiver<Arc<Notify>>)>,
 }
 
@@ -187,7 +187,7 @@ pub async fn run(notify: &Notify, c: &Channels) -> Result<Vec<Report>, Refusal> 
     }
     if !notify.hooks.is_empty() {
         // Resolved again for each test (FR-HOOK-3), shown by the status only
-        // while this configuration is in force (Codex PK13C-C7, C8).
+        // while this configuration is in force.
         let resolved = crate::hooks::resolve_user(&notify.hook_user).await;
         if let Some((state, config)) = &c.hook_user {
             state.publish(&resolved, notify, config);

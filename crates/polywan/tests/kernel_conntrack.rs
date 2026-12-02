@@ -1,6 +1,6 @@
 //! PolyWAN's ctnetlink messages against the running kernel (FR-UDP-4,
-//! FR-MARK-4, FR-CT-6, INV-7; design note 10 D2, PK10-D14): a dump
-//! filtered by mark in both families, and by protocol and ports in one; an
+//! FR-MARK-4, FR-CT-6, INV-7): a dump filtered by mark in both families,
+//! and by protocol and ports in one; an
 //! entry created before any label rule has no labels extension
 //! (`ENOSPC`); a clear keeps the other bits, foreign ones included;
 //! deletion by tuple and id refuses a stale id; full batches. Loopback UDP
@@ -148,7 +148,7 @@ EOF");
     // The unfiltered dump still sees the other mark's entry.
     assert!(by_port(&dump(Filter::All).await, 40003).is_some());
 
-    // By protocol and ports in one family (PK10-D14): both destinations on
+    // By protocol and ports in one family: both destinations on
     // the same ports come back, the address being the caller's to compare;
     // another source port does not.
     flow("[::1]:51820", "[::1]:7000");
@@ -165,7 +165,7 @@ EOF");
     let mut dsts: Vec<String> = found.iter().map(|e| e.original.dst.to_string()).collect();
     dsts.sort();
     assert_eq!(dsts, ["::1", "fd00::2"]);
-    // Directional zones (PK10-D4, PK10-D24): set before conntrack; the
+    // Directional zones: set before conntrack; the
     // entries are named by the tuple the kernel wrote, zone included.
     sh("nft -f - <<'EOF'
 table inet ct10zones {

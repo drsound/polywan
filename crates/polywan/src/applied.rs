@@ -1,4 +1,4 @@
-//! The applied-routing snapshot (design note 7, D7): what PolyWAN's routing
+//! The applied-routing snapshot: what PolyWAN's routing
 //! artifacts in the kernel show, read from the State's view, which follows
 //! the notifications and dumps (§12.2). Later packages read it for
 //! decisions that must rest on what is installed rather than on what is
@@ -81,7 +81,7 @@ pub struct Outstanding {
     pub batch: bool,
     /// An nftables transaction in flight.
     pub nft_change: bool,
-    /// An ended `nft` child's retirement in transit (PK7-D27).
+    /// An ended `nft` child's retirement in transit.
     pub retirement: bool,
     /// A replacement owed for lost nftables notifications.
     pub overrun: bool,

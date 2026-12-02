@@ -59,14 +59,14 @@ impl Release {
     }
 
     /// Whether the kernel can have TCX programs (`BPF_TCX_EGRESS`, Linux
-    /// 6.6; limit FW11, design note 14 C8).
+    /// 6.6; limit FW11).
     pub fn tcx_possible(&self) -> bool {
         self.version >= (6, 6, 0)
     }
 
     /// Whether the release of a netfilter socket waits for the deferred
     /// destruction of the tables' objects only when some is queued, not
-    /// while it already runs (FR-OFL-5 as amended, design note 11b session
+    /// while it already runs (FR-OFL-5 as amended session
     /// 4): `nft_rcv_nl_event` flushes the destroy work under
     /// `if (!list_empty(&nf_tables_destroy_list))` until upstream
     /// 9f6958ba2e90, in stable 6.1.98 and 6.6.39, mainline 6.10. There the
@@ -91,8 +91,7 @@ impl Release {
     /// hardware address; 69c54f80f4a7 (7.1) transmits directly to the
     /// session's peer. Never backported: every 6.19.y and 7.0.y release
     /// has it (stable ended at 6.19.14 and 7.0.14; Ubuntu 26.04's 7.0
-    /// kernels checked up to 7.0.0-43). Measured on Ubuntu's 7.0.0-38
-    /// (design note 11b session 12).
+    /// kernels checked up to 7.0.0-43). Measured on Ubuntu's 7.0.0-38.
     pub fn pppoe_transmission_broken(&self) -> bool {
         let (major, minor, _) = self.version;
         (6, 19) <= (major, minor) && (major, minor) < (7, 1)
@@ -102,8 +101,7 @@ impl Release {
     /// without the VLAN tag the bridge adds there (FR-OFL-3, PLAT-6):
     /// before 6.19, which added `nf_flow_encap_push` (the tags pushed at
     /// transmission); measured on 6.1.190 and 6.12.113, untagged frames on
-    /// the tagged port after admission, tagged on 7.0 and 7.1 (design note
-    /// 11c session 13).
+    /// the tagged port after admission, tagged on 7.0 and 7.1.
     pub fn bridge_vlan_tag_dropped(&self) -> bool {
         let (major, minor, _) = self.version;
         (major, minor) < (6, 19)

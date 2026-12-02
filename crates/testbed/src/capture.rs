@@ -450,7 +450,7 @@ const LOOPBACK_INDEX: u32 = 1;
 /// Frames are stamped by the kernel (`SO_TIMESTAMPNS`, CLOCK_REALTIME) and
 /// the agent moves the stamp to CLOCK_MONOTONIC at receipt, with the two
 /// clocks' difference read then: a step of the system clock before the
-/// frame arrived changes nothing (Codex PK12B-C28); one while the frame
+/// frame arrived changes nothing; one while the frame
 /// waits in the socket's queue (under 0.5 ms, measured) would shift it by
 /// the step (C29, a documented limit: the test VMs' clocks step only at
 /// boot, then slew). Network namespaces share both clocks, so times of two

@@ -1,4 +1,4 @@
-//! Operations on conntrack entries (design note 10): the label clear of
+//! Operations on conntrack entries: the label clear of
 //! `forget uplink` (FR-MARK-4) and `reset-udp-flows` (FR-UDP-6). They run
 //! in the conntrack lane, or in the command line for an offline `forget`,
 //! over [`crate::netlink::conntrack`], and stop between batches when their
@@ -20,12 +20,11 @@ use crate::netlink::conntrack::{
 };
 
 /// The kernel's conntrack hash size, a setting below `/proc/sys`: an
-/// enumeration is complete only when it did not change meanwhile
-/// (PK10-D1).
+/// enumeration is complete only when it did not change meanwhile.
 const BUCKETS: &str = "net/netfilter/nf_conntrack_buckets";
 
 /// A job's cancellation, set by the State, read by the lane before each
-/// batch (PK10-D7): a batch already sent completes.
+/// batch: a batch already sent completes.
 #[derive(Clone, Debug, Default)]
 pub struct Cancel(Arc<AtomicBool>);
 
@@ -78,7 +77,7 @@ async fn next(dump: &mut Dump) -> Result<Option<Vec<Entry>>, String> {
     dump.next().await.map_err(|e| format!("conntrack dump: {e}"))
 }
 
-/// Why rules still write `bit`, from the whole ruleset (PK10-D16).
+/// Why rules still write `bit`, from the whole ruleset.
 fn writers(ruleset: &serde_json::Value, bit: u8) -> Option<String> {
     let w = crate::nftscan::bit_writers(ruleset, bit);
     if !w.chains.is_empty() {
@@ -174,13 +173,13 @@ async fn clear_into(bit: u8, nft: &Path, cancel: &Cancel, out: &mut Cleared) -> 
 pub const LISTED: usize = 10_000;
 
 /// The entries remembered so that a dump that repeats one never selects it
-/// twice (PK10-D2); beyond them, a repeated entry is counted again.
+/// twice; beyond them, a repeated entry is counted again.
 const REMEMBERED: usize = 65_536;
 
-/// Why a reset stopped when the State cancelled it (PK10-R1).
+/// Why a reset stopped when the State cancelled it.
 const CANCELLED: &str = "cancelled by a reload that turned UDP recovery off or changed the uplinks, downlinks or translations the reset judges, or by a change of the loaded table that may have removed its label rules; run it again if needed";
 
-/// What a reset judges, frozen when it is queued (design note 10 D9).
+/// What a reset judges, frozen when it is queued.
 #[derive(Clone, Debug)]
 pub struct ResetPlan {
     pub paths: Vec<ResetPath>,
@@ -335,7 +334,7 @@ impl MainRoutes {
 
 /// The main table of both families, read by the job itself: the view keeps
 /// neither the private prefixes routed through a router behind a downlink
-/// nor the routes through the uplinks (design note 9 D2).
+/// nor the routes through the uplinks.
 async fn main_routes(direction: &Direction) -> Result<MainRoutes, String> {
     use crate::netlink::msg::{ObservedRoute, TABLE_MAIN, route_dump};
     let client = crate::netlink::Client::new().map_err(|e| format!("netlink socket: {e}"))?;
@@ -426,7 +425,7 @@ fn tally(d: Deletion, [deleted, ended, refused, failed]: [&mut u64; 4]) {
     } += 1;
 }
 
-/// Whether `id` is selected for the first time (PK10-D2): beyond
+/// Whether `id` is selected for the first time: beyond
 /// [`REMEMBERED`] entries, a repeated one is counted again.
 fn first_seen(seen: &mut HashSet<Identity>, id: Identity) -> bool {
     if seen.len() < REMEMBERED {
@@ -505,8 +504,8 @@ async fn reset_into(plan: &ResetPlan, cancel: &Cancel, out: &mut Reset) -> Resul
     Ok(())
 }
 
-/// What a recovery evaluation judges, frozen when it is queued (design
-/// note 10 D8): one uplink's path value, its evaluated families, and the
+/// What a recovery evaluation judges, frozen when it is queued: one uplink's
+/// path value, its evaluated families, and the
 /// inputs of the unlabelled count.
 #[derive(Clone, Debug)]
 pub struct RecoveryPlan {
@@ -550,7 +549,7 @@ pub struct Recovered {
     pub error: Option<String>,
 }
 
-/// Why an evaluation stopped when the State cancelled it (PK10-D7).
+/// Why an evaluation stopped when the State cancelled it.
 const SUPERSEDED: &str = "cancelled: its inputs changed";
 
 /// UDP recovery's evaluation of one failed uplink (FR-UDP-3, FR-UDP-4):
@@ -690,8 +689,8 @@ async fn sweep_into(value: u32, mask: u32, cancel: &Cancel, out: &mut Swept) -> 
     Ok(())
 }
 
-/// The transport entries of a WireGuard device (design note 10 D13,
-/// PK10-D14): per family and endpoint port (peers usually share one), a
+/// The transport entries of a WireGuard device: per family and endpoint
+/// port (peers usually share one), a
 /// dump filtered in the kernel by UDP and the ports in the original
 /// direction, the destination addresses compared here (6.1 to 7.1 compare
 /// IPv6 addresses inverted), the source among the router's addresses (a
@@ -711,7 +710,7 @@ pub async fn transport(
     .unwrap_or_else(|_| Err("the lookup exceeded its time".into()))
 }
 
-/// A transport lookup's bounds (PK10-R25): it never holds the conntrack
+/// A transport lookup's bounds: it never holds the conntrack
 /// lane for long, and a device with more endpoint ports is not looked up
 /// (its line stays unnamed).
 const TRANSPORT_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
@@ -754,8 +753,8 @@ async fn transport_dumps(
     Ok(out)
 }
 
-/// The uplink a transport's entries all leave through (FR-KS-13, design
-/// note 10 D13): at least one entry, every one in the default zone with
+/// The uplink a transport's entries all leave through (FR-KS-13): at least one
+/// entry, every one in the default zone with
 /// the same uplink's path value; `uplinks` gives each configured uplink's
 /// path value under the mask. An inference, documented: WireGuard's
 /// socket may live in another namespace, a local flow may match.
@@ -863,7 +862,7 @@ mod tests {
     }
 
     /// With `nexthop_compat_mode` 0 a route through a nexthop object carries
-    /// only its id (PK10-R4).
+    /// only its id.
     #[test]
     fn nexthop_objects_answer_by_their_interfaces() {
         let downlinks = BTreeSet::from([3]);

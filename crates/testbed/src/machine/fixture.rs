@@ -1,4 +1,4 @@
-//! The fixture supervisor of the `vm` level (pkg8-design.md PK8-D13): a
+//! The fixture supervisor of the `vm` level: a
 //! guest service, `polywan-testbed-fixture.service` (`Type=notify`), whose
 //! main process is `polywan-testbed vm fixture run`. It builds the
 //! topology of a [`Spec`] around the machine's root namespace (the NIC
@@ -241,7 +241,7 @@ fn write_state(s: &State) -> Result<()> {
 
 /// Fails unless operation `op` may run: the fixture's own operations
 /// (install, status, wait) and the case's always may; any other fails while an installed fixture is degraded or
-/// failed in this boot (PK8-D13: the case fails at its next step), and
+/// failed in this boot (the case fails at its next step), and
 /// the operations that use the fixture's networks ([`uses_fixture`])
 /// also unless it is ready in this boot (its state lives in `/run`) with
 /// its supervisor running.
@@ -432,7 +432,7 @@ fn wait_for_nics(d: &Devices) -> Result<()> {
     }
 }
 
-/// The fixture's own probes (PK8-D13): each provider reaches the
+/// The fixture's own probes: each provider reaches the
 /// internet's test server in every family, and each line's provider
 /// answers a probe client on its wire (DHCPv4 and Router Advertisements
 /// on A and B, PPPoE discovery on C).

@@ -1,5 +1,5 @@
-//! FR-OFL-7's retirement storm (design note 11 D11; owner, 2026-11-02:
-//! a sustained rate, not a burst). Offload is suspended with
+//! FR-OFL-7's retirement storm (a sustained rate,
+//! not a burst). Offload is suspended with
 //! `offload_retirement_storm` while retirements begin at more than two per
 //! second on average over 30 s, and resumes once 60 s pass with at most 6.
 //! Measured (session 11b-9, Linux 7.1, 6.1 and 7.0): ordinary bursts
@@ -160,7 +160,7 @@ mod tests {
         assert_eq!(s.next_wake(), None);
     }
 
-    /// Codex PK11B-T71: a storm forgotten (offload made inactive) leaves
+    /// A storm forgotten (offload made inactive) leaves
     /// no wake behind.
     #[test]
     fn a_forgotten_storm_has_no_wake() {

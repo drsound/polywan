@@ -1,5 +1,5 @@
 //! The router's lines configured the way the machine's own network manager
-//! configures them (pkg8-design.md, D5 change; `LineManager::Distribution`):
+//! configures them (D5 change; `LineManager::Distribution`):
 //! a NetworkManager connection matched by the NIC's address (keyfile), an
 //! ifupdown stanza naming the interface, or a netplan file matching the
 //! NIC's address (rendered by systemd-networkd), as the distribution's
@@ -9,11 +9,11 @@
 //!
 //! Under netplan, systemd-networkd keeps its defaults until a case
 //! configures lines: then the documented remedy of PolyWAN's startup
-//! refusal (FR-COEX-1, PK8-D19) goes first, the `networkd.conf` drop-in
+//! refusal (FR-COEX-1) goes first, the `networkd.conf` drop-in
 //! that stops networkd from managing foreign routes and rules, as a user
 //! following that message writes it.
 //!
-//! PPPoE (provider C, PK8-D21) as the target's capability manifest says
+//! PPPoE (provider C) as the target's capability manifest says
 //! ([`Pppoe`]): NetworkManager's PPPoE connection of `wanc`, matched by its
 //! address; ifupdown's
 //! `ppp` provider (a peer file and a `inet ppp` stanza, `pon`/`poff`); or,
@@ -119,7 +119,7 @@ enum Kind {
 const PPP_PEER: &str = "polywan-testbed-c";
 /// The unit that runs the peer where netplan has no PPPoE.
 const PPP_UNIT: &str = "polywan-testbed-pppoe-c.service";
-/// PK8-D19's remedy, at the path PolyWAN's refusal names.
+/// The remedy, at the path PolyWAN's refusal names.
 const NETWORKD_DROPIN: &str = "/etc/systemd/networkd.conf.d/polywan.conf";
 
 /// `lines.configure`: writes each line in the manager's native form and
@@ -321,7 +321,7 @@ fn ifupdown(l: &Line) -> Result<String> {
 }
 
 /// netplan files for the lines, one per line matched by the NIC's
-/// address, applied together after PK8-D19's remedy.
+/// address, applied together after the remedy.
 fn netplan(lines: &[Line]) -> Result<Vec<String>> {
     networkd_remedy()?;
     let mut names = Vec::new();
@@ -361,7 +361,7 @@ fn netplan(lines: &[Line]) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// PK8-D19: the drop-in PolyWAN's FR-COEX-1 refusal names, then
+/// The drop-in PolyWAN's FR-COEX-1 refusal names, then
 /// systemd-networkd restarted, as its message says. Recorded so that the
 /// teardown removes the drop-in first and restarts networkd after.
 fn networkd_remedy() -> Result<()> {

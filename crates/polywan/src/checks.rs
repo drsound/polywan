@@ -119,7 +119,7 @@ pub fn kernel(osrelease: &str) -> Findings {
     f
 }
 
-/// PLAT-6 (night decision 20): `flow_offload = "on"` on a kernel below
+/// PLAT-6: `flow_offload = "on"` on a kernel below
 /// offload's floor, where offload stays inactive in every mode; `forwards`:
 /// managed firewall mode with downlinks (otherwise FR-CFG-11 and FR-FW-2
 /// say why "on" does nothing). `release`: the running kernel's.
@@ -169,7 +169,7 @@ pub fn offload_inactive(cfg: &Resolved, release: Option<&crate::offload::kernel:
 }
 
 /// The offload causes' texts as online `check-config` shows them, for a
-/// candidate that may not run yet (owner, 2026-11-02): "would be
+/// candidate that may not run yet: "would be
 /// suspended" and "would stay active" instead of the status's present.
 pub fn hypothetical(mut f: Findings) -> Findings {
     for d in &mut f.items {
@@ -183,7 +183,7 @@ pub fn hypothetical(mut f: Findings) -> Findings {
     f
 }
 
-/// `offload_udp_timeout` for online `check-config` (night decision 22),
+/// `offload_udp_timeout` for online `check-config`,
 /// while offload could be active.
 pub fn offload_udp_timeout(cfg: &Resolved, release: Option<&crate::offload::kernel::Release>) -> Findings {
     let mut f = Findings::default();
@@ -206,8 +206,8 @@ pub fn offload_udp_timeout(cfg: &Resolved, release: Option<&crate::offload::kern
     f
 }
 
-/// `offload_ipsec_unfollowed` for online `check-config` (night decision
-/// 28), while offload could be active: `available` tells whether the
+/// `offload_ipsec_unfollowed` for online `check-config`, while offload
+/// could be active: `available` tells whether the
 /// kernel has the IPsec netlink interface, `pfkey` whether PF_KEY is
 /// present (asked only without the first).
 pub fn offload_ipsec_unfollowed(
@@ -356,11 +356,11 @@ pub fn offload_tc(found: &[crate::offload::scan::Found], mode: FlowOffload) -> F
         };
         let object = Object::new(ObjectKind::Interface, i);
         let cake = x.rule.starts_with("qdisc cake");
-        // Flower's conntrack keys (owner 2026-11-02).
+        // Flower's conntrack keys.
         let ct = x.what.ends_with("conntrack fields");
         match code {
             Code::OffloadTcMarkFilter => {
-                // CAKE's nat with a per-host isolation (owner 2026-11-02).
+                // CAKE's nat with a per-host isolation.
                 let nat = cake && x.what == "nat";
                 let core = if nat {
                     format!("traffic control on {i} isolates hosts through conntrack ({}, nat){more}", x.rule)
@@ -452,8 +452,7 @@ pub fn offload_routing(
                 RuleAttribute::FwMark(v) => mark = Some(*v),
                 RuleAttribute::FwMask(v) => mask = Some(*v),
                 // FRA_DSCP and FRA_DSCP_MASK, which the crate keeps raw:
-                // the kernel dumps a DSCP rule with a TOS of 0 (Codex
-                // PK11B-T65).
+                // the kernel dumps a DSCP rule with a TOS of 0.
                 RuleAttribute::Other(nla)
                     if matches!(netlink_packet_core::Nla::kind(nla), 25 | 30) && !by.iter().any(|b| b == "DSCP") =>
                 {
@@ -491,8 +490,8 @@ pub fn offload_routing(
             );
         }
         // The kernel's defaults: a mark without a mask matches it whole, a
-        // mask without a mark (`fwmark 0/MASK`) selects a zero value (Codex
-        // PK11B-T64); a mask of 0 selects nothing.
+        // mask without a mark (`fwmark 0/MASK`) selects a zero value; a
+        // mask of 0 selects nothing.
         let k = mask.unwrap_or(if mark.unwrap_or(0) != 0 { u32::MAX } else { 0 });
         if let Some(v) = (k != 0).then(|| mark.unwrap_or(0)) {
             let overlay = marks.iter().any(|&(value, m)| k & m == m && v & m == value);
@@ -1514,12 +1513,12 @@ fn configured_names<'a>(config: &Resolved, identification: &'a Identification) -
 /// alike. PolyWAN's own flowtable is not one of them in managed mode, where
 /// only PolyWAN writes its table (another program's flowtable there is
 /// tampering the table's comparison repairs); in external mode PolyWAN
-/// installs none, so any flowtable counts (design note 11 F2). Also the
+/// installs none, so any flowtable counts. Also the
 /// devices `below` each configured interface (by name, [`Below`]): a
 /// flowtable that lists a bridge's port, a VLAN's lower device or a PPPoE
-/// line's device accelerates the interface's connections just the same
-/// (night decision 26); `below` holds what the system shows when the check
-/// runs, empty where no system is read.
+/// line's device accelerates the interface's connections just the same; `below`
+/// holds what the system shows when the check runs, empty where no system is
+/// read.
 pub fn flowtables(
     ruleset: &Value,
     config: &Resolved,
@@ -1532,7 +1531,7 @@ pub fn flowtables(
     let mut v = Findings::default();
     for (ft, selector) in nftctl::flowtable_devices(ruleset) {
         if ft == own {
-            // Night decision 24: left by a run in managed mode whose
+            // Left by a run in managed mode whose
             // removal did not complete; once, whatever it lists.
             if !managed
                 && !v
@@ -2180,7 +2179,7 @@ mod tests {
         assert_eq!(f.items[0].detail(), "Why: offload would stay active.");
     }
 
-    /// Night decision 28: the warning only while offload could be active,
+    /// The warning only while offload could be active,
     /// the kernel has no IPsec netlink interface and PF_KEY is present;
     /// PF_KEY is not asked when the interface exists.
     #[test]
@@ -2318,7 +2317,7 @@ mod tests {
         );
     }
 
-    /// Night decision 20: "on" below offload's kernel floor warns; "auto",
+    /// "on" below offload's kernel floor warns; "auto",
     /// a supported kernel, or no forwarding does not.
     #[test]
     fn on_below_the_offload_floor_warns() {
@@ -2337,7 +2336,7 @@ mod tests {
     }
 
     /// The remedy's example never touches PolyWAN's bits, also with a field
-    /// across two bytes (PK6-R17).
+    /// across two bytes.
     #[test]
     fn mark_writer_remedy_keeps_the_field() {
         for (mask, example) in [
@@ -2848,7 +2847,7 @@ mod tests {
             "a trailing * is a possible prefix; unrelated devices are fine: {e:?}"
         );
         assert!(e[0].contains("inet f ft") && e[0].contains("\"wan*\"") && e[0].contains("uplink wana"));
-        // PolyWAN's own flowtable, only in managed mode (design note 11 F2);
+        // PolyWAN's own flowtable, only in managed mode;
         // another flowtable in PolyWAN's table is not its own.
         let r: Value = serde_json::from_str(
             r#"{"nftables":[{"flowtable":{"family":"inet","table":"polywan","name":"ofl_ft","dev":["lan","wana"]}},{"flowtable":{"family":"inet","table":"polywan","name":"other","dev":"lan"}}]}"#,
@@ -2867,7 +2866,7 @@ mod tests {
             "[firewall]\nmode = \"external\"\n[[downlink]]\ninterface = \"lan\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\n[uplink.ipv4]\n",
         );
         // External mode installs none: PolyWAN's own is a leftover, once,
-        // with its remedy (night decision 24).
+        // with its remedy.
         let f = flowtables(
             &r,
             &external,
@@ -2892,7 +2891,7 @@ mod tests {
         assert_eq!(finding["detail"], own.detail());
     }
 
-    /// Night decision 26: another program's flowtable that lists a device
+    /// Another program's flowtable that lists a device
     /// below a configured interface (OpenWrt's fw4 lists the bridge's
     /// ports) is refused like a direct match, with its own texts; a direct
     /// match keeps its own, and nothing below is known without a system.

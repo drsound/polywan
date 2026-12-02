@@ -550,8 +550,7 @@ fn as83_route_steps_within_and_beyond_the_settling_period(fam: Family) -> Result
     let gap = Duration::from_secs(2);
     let [host, del, vpn] = steps.replace();
     // At the period's end, and within FR-DISC-5's 1 s of the change that
-    // began it, for the status and for A's route in table T + 1 (Codex
-    // PK12A-C24).
+    // began it, for the status and for A's route in table T + 1.
     let within = |what: &str, from: Instant, at: Instant| {
         let after = at.saturating_duration_since(from);
         eprintln!("{fam}: {what} after {after:?}");
@@ -1917,8 +1916,7 @@ fn as81_losses_that_need_rise(fam: Family) -> Result<()> {
         Ok(())
     })?;
     wait_risen(&f, fam, cursor, "address removed and added again")?;
-    // The same at once after the loss: one episode, no second hold (Codex
-    // PK12B-C16).
+    // The same at once after the loss: one episode, no second hold.
     let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || {
         steps.ip(&t, &format!("addr del {extra} dev wana"))?;
         steps.ip(&t, &format!("addr add {extra} dev wana{nodad}"))?;
@@ -1933,8 +1931,8 @@ fn as81_losses_that_need_rise(fam: Family) -> Result<()> {
         Ok(())
     })?;
     wait_risen(&f, fam, cursor, "default route removed and added again")?;
-    // The same at once after the loss, before any pass can run (Fable
-    // PK12B-F3: the hold starts at the loss's notification).
+    // The same at once after the loss, before any pass can run (the
+    // hold starts at the loss's notification).
     let cursor = carrier_loss(&t, &f, Duration::from_secs(1), || {
         steps.ip(&t, &format!("route del default via {} dev wana", steps.gw))?;
         steps.ip(&t, &format!("route append default via {} dev wana", steps.gw))?;

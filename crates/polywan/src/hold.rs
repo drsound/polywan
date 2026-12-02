@@ -1,5 +1,5 @@
-//! The roaming hold (SPEC.md FR-HEALTH-3; design note 12 D7 with PK12-D10,
-//! D17): a path that was `up` and loses readiness to a loss of carrier
+//! The roaming hold (SPEC.md FR-HEALTH-3): a path that was `up` and loses
+//! readiness to a loss of carrier
 //! alone, and is ready again within [`HOLD_MS`] on the same incarnation
 //! with its local addresses and its gateway kept throughout on the same
 //! basis, returns to `up` at once with `carrier_restored`; its next round
@@ -48,8 +48,8 @@ pub struct Hold {
     path: ReadyPath,
     /// Its gateway was a retained one (FR-DISC-3): the basis it must keep.
     retained: bool,
-    /// The route its gateway rests on, which must not go (Codex
-    /// PK12B-C11): another route giving the same gateway is no continuity.
+    /// The route its gateway rests on, which must not go: another route
+    /// giving the same gateway is no continuity.
     support: Option<Support>,
     /// Its local addresses, none of which may go.
     local: BTreeSet<IpAddr>,
@@ -98,7 +98,7 @@ impl Hold {
     /// The view breaks the hold only by the absence of its gateway's
     /// route: the same device, basis and addresses, no other failure. An
     /// expiry of that route the view shows but its re-read has not
-    /// confirmed waits for the re-read (PK12-D17, Codex PK12B-C17); any
+    /// confirmed waits for the re-read; any
     /// other failure ends the hold at once.
     pub fn waits_for_route(&self, d: &Discovered) -> bool {
         let route_only = match d.ready {

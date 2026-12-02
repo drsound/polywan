@@ -3,13 +3,13 @@
 //! IPsec policy leave no offload evidence (FR-OFL-4), but evidence recorded
 //! before a policy appeared would re-admit a connection the kernel tore
 //! down at the policy's routing change, and with NAT before IPsec the
-//! flowtable would then send it in cleartext (measured on 6.1, design note
-//! 11c): every policy or association change, and every loss of
+//! flowtable would then send it in cleartext (measured on 6.1): every policy or
+//! association change, and every loss of
 //! notifications, retires, which empties the evidence. Nothing is decoded:
 //! any message counts. The socket's creation loads `xfrm_user` when it is a
 //! module; a kernel without it (`EPROTONOSUPPORT`) has no IPsec netlink
 //! interface to follow, which is reported once (and, with the older PF_KEY
-//! interface present, warned about by the State: night decision 28). The State runs it only
+//! interface present, warned about by the State). The State runs it only
 //! while offload can be active, and installs no offload object before it
 //! answered.
 
@@ -25,12 +25,12 @@ use super::{ENOBUFS, MSG_DONTWAIT};
 /// `XFRMNLGRP_MIGRATE` (`linux/xfrm.h`): a policy or an association that
 /// expires is deleted with a message to the expiry group only
 /// (`xfrm_exp_policy_notify`, `xfrm_exp_state_notify`), a migration goes to
-/// its own (Codex PK11B-T80).
+/// its own.
 const GROUPS: [u32; 4] = [2, 3, 4, 7];
 
 /// The datagrams read at most before a change is forwarded: any message
 /// counts, and a sustained flow of them must neither delay the retirement
-/// nor hold an executor thread (Codex PK11B-T79).
+/// nor hold an executor thread.
 const DRAIN: usize = 64;
 
 /// `EPROTONOSUPPORT`: no `xfrm_user` in this kernel.
@@ -51,8 +51,7 @@ pub enum Xfrm {
     /// meanwhile is covered by this one).
     Changed,
     /// The subscription failed: changes are not followed until it is
-    /// opened again, so offload installs nothing meanwhile (Codex
-    /// PK11B-T78).
+    /// opened again, so offload installs nothing meanwhile.
     Lost,
 }
 
@@ -84,14 +83,14 @@ fn drain(socket: &netlink_sys::TokioSocket, buf: &mut [u8]) -> io::Result<()> {
 }
 
 /// Whether this kernel has the IPsec netlink interface, for online
-/// `check-config` (night decision 28): only `EPROTONOSUPPORT` says it has
+/// `check-config`: only `EPROTONOSUPPORT` says it has
 /// not; like the subscription's, the socket's creation loads `xfrm_user`
 /// when it is a module.
 pub fn available() -> bool {
     netlink_sys::Socket::new(NETLINK_XFRM).map_or_else(|e| e.raw_os_error() != Some(EPROTONOSUPPORT), |_| true)
 }
 
-/// The older PF_KEY interface's presence (`af_key`, night decision 28):
+/// The older PF_KEY interface's presence (`af_key`):
 /// its policies are possible, not known to exist.
 pub fn pfkey_present() -> bool {
     std::path::Path::new("/proc/net/pfkey").exists()

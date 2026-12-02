@@ -6,7 +6,7 @@
 //! management on `net0` with the management MAC and address, QEMU's user
 //! network with the guest's SSH forwarded to a port of the driving host's
 //! loopback and nothing else reachable (`restrict=on`: no route to the host
-//! or beyond, PK8-D10); the four NIC pairs on `net1` to `net8` with the
+//! or beyond); the four NIC pairs on `net1` to `net8` with the
 //! pairs' MACs, each pair's two NICs joined like a cable by UDP on the
 //! loopback (ports `ssh_port + 1` to `ssh_port + 8`). Every device has a
 //! fixed PCI slot, so that the guest's names never change.
@@ -17,7 +17,7 @@
 //! writes across power cuts and resets until the next rollback. Power is
 //! the QEMU process (started daemonized, cut by SIGKILL); reset and the
 //! NICs' links go through QMP. No hot-plug (the manifest says so). The
-//! serial console goes to a file, the machine's pre-SSH log (PK8-D14),
+//! serial console goes to a file, the machine's pre-SSH log,
 //! which the lease keeps with the results.
 
 use std::io::{BufRead, BufReader, Write};

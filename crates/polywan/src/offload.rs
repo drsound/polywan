@@ -1,4 +1,4 @@
-//! PolyWAN's software flow offload (SPEC.md §4.8.1, design note 11): which
+//! PolyWAN's software flow offload (SPEC.md §4.8.1): which
 //! configured interfaces are eligible (FR-OFL-3, [`eligible`]), whether
 //! offload can be active at all (FR-OFL-1, PLAT-6's kernel floor,
 //! [`kernel`]), and the plan of the offload objects the generator installs
@@ -81,8 +81,7 @@ pub struct Plan {
 
 /// The inactive reason that applies, the first in the order `off`,
 /// `external_mode`, `host_mode`, `kernel`: the configuration's choices
-/// first, which the user can change at once (night decision 21, the
-/// owner's choice).
+/// first, which the user can change at once (the owner's choice).
 pub(crate) fn inactive(cfg: &Resolved, kernel: Option<&Release>) -> Option<Inactive> {
     if cfg.routing.flow_offload == FlowOffload::Off {
         Some(Inactive::Off)
@@ -102,8 +101,8 @@ pub(crate) fn inactive(cfg: &Resolved, kernel: Option<&Release>) -> Option<Inact
 /// active, the flowtable's devices (every eligible stack) and the eligible
 /// interfaces as the ends the admission pairs. The interfaces are named as
 /// in `names`, the generator's snapshot, so that the plan and the rest of
-/// the table always agree (Fable PK11A-F17: package 12's `permanent_mac`
-/// names interfaces by what the system shows); an interface the snapshot
+/// the table always agree (package 12's `permanent_mac` names interfaces
+/// by what the system shows); an interface the snapshot
 /// does not name is absent. `suspended` are the interfaces whose stacks
 /// leave the objects (FR-OFL-7's bridge filter), still eligible.
 pub fn plan(
@@ -247,18 +246,16 @@ pub fn scan_scope(
 }
 
 /// Why the planned table leaves the offload objects out for now, without
-/// a suspension: no state change is reported meanwhile (FR-OFL-9; owner,
-/// 2026-10-31).
+/// a suspension: no state change is reported meanwhile (FR-OFL-9).
 #[derive(Clone, Debug)]
 pub enum Withheld {
     /// This replacement carrying them failed twice: the same table without
     /// them follows at once, and its outcome tells whether the kernel
     /// refused the objects (`offload_install_failed`) or the table. Another
-    /// table (a reload meanwhile) attributes nothing (Codex PK11A-R46).
+    /// table (a reload meanwhile) attributes nothing.
     Probe(std::sync::Arc<nft::Table>),
     /// The table failed without them too: its retries under FR-REC-5 go
-    /// without them until one applies, one transaction per retry (Fable
-    /// PK11A-F41).
+    /// without them until one applies, one transaction per retry.
     TableFailed,
 }
 
@@ -273,14 +270,14 @@ pub struct Sequence {
     pub withhold: bool,
     /// A retirement that only re-creates the objects failed twice:
     /// `offload_retirement_failed` (never for an application of an earlier
-    /// epoch, Codex PK11A-R51).
+    /// epoch).
     pub suspend: bool,
     /// The outcome of that table without the objects: `Some(true)` means
     /// the kernel refused the objects (`offload_install_failed`).
     pub probe: Option<bool>,
 }
 
-/// Offload's runtime in the State (design note 11 D5 to D7): the kernel
+/// Offload's runtime in the State: the kernel
 /// read at startup, the suspension state, the retirement scheduler and the
 /// last plan.
 #[derive(Debug, Default)]
@@ -297,17 +294,16 @@ pub struct Runtime {
     pub started: bool,
     /// The neighbour and forwarding-database cache (FR-OFL-5, owner O2),
     /// and whether a dump of the watched devices completed since the
-    /// subscription started: until then no object is installed (Codex
-    /// PK11A-R19).
+    /// subscription started: until then no object is installed.
     pub neigh: neigh::Cache,
     pub neigh_synced: bool,
     /// The scope of the ruleset scanner's last verdict: until a first one
     /// no object is installed, so that a start with an incompatible ruleset
-    /// never installs them (design note 11 D8), and a verdict for another
-    /// scope is taken again before admitting (Codex PK11B-T46).
+    /// never installs them, and a verdict for another
+    /// scope is taken again before admitting.
     pub scanned: Option<scan::Scope>,
-    /// The devices the subscription watches (Codex PK11A-R23, Fable
-    /// PK11A-F29), and the subscription itself, running only while offload
+    /// The devices the subscription watches, and the subscription itself,
+    /// running only while offload
     /// can be active (security review 11a 3b2, I3), with the count of those
     /// started.
     pub neigh_watched: BTreeSet<u32>,
@@ -318,15 +314,14 @@ pub struct Runtime {
     /// The traffic-control subscription (FR-OFL-7, owner O7), running with
     /// the neighbours' on the same devices, the count of those started,
     /// the devices it watches, and whether a reading covered them all:
-    /// until then no object is installed, as for the scanner's scope
-    /// (Codex PK11B-T46).
+    /// until then no object is installed, as for the scanner's scope.
     pub tc_task: Option<crate::netlink::tc::Handle>,
     pub tc_generation: u64,
     pub tc_watched: BTreeSet<u32>,
     pub tc_synced: bool,
     /// Each watched device's last complete reading, and the error of a
     /// later one that failed: a failure adds "inspection incomplete"
-    /// without clearing what the device showed (Codex PK11B-T58).
+    /// without clearing what the device showed.
     pub tc_read: BTreeMap<u32, Vec<crate::netlink::tc::Classifier>>,
     pub tc_failed: BTreeMap<u32, String>,
     /// The IPsec subscription (FR-OFL-5), running with the neighbours',
@@ -342,7 +337,7 @@ pub struct Runtime {
     /// decision 28).
     pub xfrm_unavailable: bool,
     pub pfkey: bool,
-    /// PolyWAN's own failures (FR-OFL-9, design note 11 D9): whether the
+    /// PolyWAN's own failures (FR-OFL-9): whether the
     /// kernel may hold the offload objects (a change carrying them was
     /// dispatched since the last removal verified by reading back); whether
     /// the last retirement failed, so that the next is its retry; whether
@@ -354,36 +349,34 @@ pub struct Runtime {
     pub may_hold: bool,
     /// On a kernel whose flush is conditional, a flowtable PolyWAN deleted
     /// may still be under destruction (no barrier committed since): the
-    /// next change carrying the objects runs with the barrier (Codex
-    /// PK11B-T16).
+    /// next change carrying the objects runs with the barrier.
     pub unfenced: bool,
     /// The next application carrying the objects (a replacement, or the
     /// objects alone) is the retry of a failed retirement whose second
-    /// transaction failed: it counts as that retirement's retry (FR-OFL-9,
-    /// Codex PK11B-T17).
+    /// transaction failed: it counts as that retirement's retry
+    /// (FR-OFL-9).
     pub retry_by_replacement: bool,
     /// Objects a previous run left that the start could not remove: until
     /// they are, a pass makes only the withdrawals FR-HEALTH-5 requires
-    /// (IMPL-7: their removal comes before any other mutation; owner,
-    /// 2026-10-30, after Codex PK11A-R36, R42).
+    /// (IMPL-7: their removal comes before any other mutation).
     pub left_at_start: bool,
     /// The kind of the last failed retirement (`true`: a replacement
     /// carrying the objects), whose retry the next of that kind is: each
-    /// kind gets its own (Fable PK11A-F37). Any successful retirement and
-    /// a verified absence of the objects end it (Codex PK11A-R47).
+    /// kind gets its own. Any successful retirement and
+    /// a verified absence of the objects end it.
     pub retry: Option<bool>,
     /// Why the planned table leaves the objects out for now (FR-OFL-9).
     pub withheld: Option<Withheld>,
     /// The inventory of the offload objects the kernel holds, installed
     /// or left inert by a removal by name, since the last whole
-    /// replacement (`nft::Table::offload_inventory`, Codex PK11B-T82):
+    /// replacement (`nft::Table::offload_inventory`):
     /// what a change of the objects alone deletes before creating the new
     /// ones. `None` when unknown, and then such a change replaces the
     /// table.
     pub installed: Option<std::sync::Arc<nft::Table>>,
     /// The configuration's generation for that sequence: a reload's commit
     /// starts a new one, and an application dispatched before it no longer
-    /// updates it (Codex PK11A-R50).
+    /// updates it.
     pub epoch: u64,
     pub removal_owed: bool,
     pub removal_failed: bool,
@@ -409,9 +402,9 @@ pub struct Runtime {
     /// FR-OFL-3's PPP inputs (owner O6), the pppd finding of each
     /// configured interface that is a PPP device and the devices
     /// `/proc/net/pppoe` lists, with the offsets between the wall and boot
-    /// clocks the pppd reader compares with; and night decision 22's UDP
+    /// clocks the pppd reader compares with; and the UDP
     /// timeouts. PPP devices go by name and index, so that a device created
-    /// again under the same name is read again (Codex PK11A-R37). Read
+    /// again under the same name is read again. Read
     /// again when due (startup, full reconciliations, a link or address
     /// change of a PPP device) or when a configured PPP device has no
     /// finding yet, one read at a time; whether one completed.
@@ -442,7 +435,7 @@ pub struct ReadFlight {
 
 /// How long a read of offload's inputs may take before its PPP devices
 /// count as unidentified (a user database or home directory that does not
-/// answer, Codex PK11A-R38); no other read starts until it ends.
+/// answer); no other read starts until it ends.
 pub const READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// What [`read`] found.
@@ -450,12 +443,12 @@ pub const READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10
 pub struct Read {
     pub pppd: BTreeMap<PppDevice, ppp::Finding>,
     /// None when `/proc/net/pppoe` could not be read or was larger than
-    /// read: the last sessions are kept (Mythos L11: any local user can
-    /// add sessions until the bound is passed).
+    /// read: the last sessions are kept (any local user can add
+    /// sessions until the bound is passed).
     pub sessions: Option<BTreeSet<String>>,
     pub clock: pppd::Clock,
     pub udp_timeouts: Option<(u64, u64)>,
-    /// Whether `/proc/net/pfkey` exists (night decision 28).
+    /// Whether `/proc/net/pfkey` exists.
     pub pfkey: bool,
 }
 
@@ -569,7 +562,7 @@ impl Runtime {
         // A previous run's objects, removed by the start or by
         // `remove-offload`, may still be under destruction on a kernel
         // whose flush is conditional: the first installation keeps the
-        // barrier (Codex PK11B-T23).
+        // barrier.
         let unfenced = kernel.as_ref().is_none_or(Release::conditional_flush);
         Runtime {
             kernel,
@@ -665,8 +658,7 @@ impl Runtime {
     /// inactive or suspended as a whole, FR-OFL-7), and the state's
     /// transition since its last report, if any. While offload could be
     /// active but the neighbour subscription's first dump is `pending`,
-    /// there are no objects and nothing is reported yet (Codex PK11A-R19,
-    /// R28).
+    /// there are no objects and nothing is reported yet.
     pub fn objects(
         &mut self,
         cfg: &Resolved,
@@ -694,12 +686,11 @@ impl Runtime {
     /// dispatched in `epoch` (`replace`: a whole replacement, `objects`:
     /// carrying the offload objects, `retirement`: counted as one), which
     /// succeeded when `ok`. An application dispatched before the current
-    /// epoch leaves the sequence alone, its outcome going the core's way
-    /// (Codex PK11A-R50). A
+    /// epoch leaves the sequence alone, its outcome going the core's way. A
     /// failed retirement is retried once at once; a second failure of a
     /// replacement carrying the objects withholds them, and the same table
     /// without them tells whether the kernel refused the objects or the
-    /// table (owner, 2026-10-31; design note 11, security M2 of 3a).
+    /// table.
     pub fn sequence(
         &mut self,
         epoch: u64,
@@ -713,10 +704,10 @@ impl Runtime {
         if epoch != self.epoch {
             return s;
         }
-        // Only the refused table's own fallback is attributed (Codex
-        // PK11A-R46), by structure: the runtime sets' elements drift on
-        // their own; a table that fails without the objects keeps them out
-        // of its retries until one applies (Fable PK11A-F41).
+        // Only the refused table's own fallback is attributed, by
+        // structure: the runtime sets' elements drift on their own; a
+        // table that fails without the objects keeps them out
+        // of its retries until one applies.
         if replace && !objects {
             if let Some(Withheld::Probe(failed)) = self.withheld.take()
                 && failed.without_offload().same_structure(&table.without_offload())
@@ -724,8 +715,7 @@ impl Runtime {
                 s.probe = Some(ok);
             }
             match ok {
-                // The kernel holds no objects: nothing to retry (Codex
-                // PK11A-R47).
+                // The kernel holds no objects: nothing to retry.
                 true => {
                     self.retry = None;
                     self.retry_by_replacement = false;
@@ -735,18 +725,17 @@ impl Runtime {
         }
         if retirement {
             // A replacement that retries a retirement counts as the
-            // retirement (Codex PK11B-T17), as does a change of the
+            // retirement, as does a change of the
             // objects alone, which consumes the mark too.
             let by_replacement = objects && std::mem::take(&mut self.retry_by_replacement);
             let kind = replace && !by_replacement;
-            // Any successful retirement ends the retry (Fable PK11A-F34);
-            // each kind has its own (PK11A-F37).
+            // Any successful retirement ends the retry;
+            // each kind has its own.
             s.retry = !ok && self.retry != Some(kind);
             self.retry = s.retry.then_some(kind);
             s.withhold = !ok && !s.retry && kind;
             s.suspend = !ok && !s.retry && !kind;
-            // Set here, never cleared: only the fallback consumes it
-            // (PK11A-F38).
+            // Set here, never cleared: only the fallback consumes it.
             if s.withhold {
                 self.withheld = Some(Withheld::Probe(std::sync::Arc::clone(table)));
             }
@@ -755,7 +744,7 @@ impl Runtime {
     }
 
     /// A new configuration restarts FR-OFL-9's sequence: no earlier failure
-    /// counts for its table (Fable PK11A-F40, Codex PK11A-R50).
+    /// counts for its table.
     pub fn restart_sequence(&mut self) {
         self.withheld = None;
         self.retry = None;
@@ -764,13 +753,13 @@ impl Runtime {
     }
 }
 
-/// The margin of night decision 22 (FR-OFL-5, FR-OFL-7): on a kernel before
+/// The UDP timeout margin (FR-OFL-5, FR-OFL-7): on a kernel before
 /// 6.14 every retirement leaves an accelerated UDP connection's conntrack
 /// entry the stream timeout minus the flowtable's UDP timeout to live;
 /// below this, a silence of a call, a game or a tunnel can end it.
 pub const UDP_TIMEOUT_MARGIN: u64 = 60;
 
-/// The two timeouts of night decision 22 on `kernel`: read from `read` (a
+/// The two UDP timeouts on `kernel`: read from `read` (a
 /// sysctl's name below `net/netfilter` to its value) only before 6.14,
 /// where the kernel shortens the entries; `None` from 6.14 or when either
 /// cannot be read.
@@ -810,7 +799,7 @@ pub fn link_retires(old: &crate::netlink::msg::ObservedLink, new: &crate::netlin
 }
 
 /// Whether a resynchronisation's dump shows other routes, rules or
-/// nexthop objects than the view had (FR-OFL-5's re-reads, design note 11
+/// nexthop objects than the view had (FR-OFL-5's re-reads
 /// F15): every fact of a route that a forwarding decision reads, its
 /// remaining lifetime excepted (a countdown or a refresh decides nothing;
 /// a route that expires is gone from the dump).
@@ -835,7 +824,7 @@ pub fn rules(rules: &[crate::netlink::msg::ObservedRule]) -> Vec<netlink_packet_
 
 /// What a route is for [`routing_differs`] and [`table_routes`]: its key,
 /// next hops, nexthop object, source, type, IPv6 router preference and
-/// whether it has a lifetime (Codex PK11A-R14), not the lifetime left.
+/// whether it has a lifetime, not the lifetime left.
 type RouteFacts = (
     crate::system::RouteKey,
     Vec<crate::netlink::msg::ObservedHop>,

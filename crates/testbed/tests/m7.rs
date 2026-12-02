@@ -62,8 +62,8 @@ fn start_prepared(t: &Topology, mut f: Polywan) -> Result<Polywan> {
     f.start(t)?;
     f.wait_installed(t)?;
     f.wait_settled(t)?;
-    // The objects come once the neighbour cache is seeded (Codex
-    // PK11A-R19): their first installation is the start's retirement.
+    // The objects come once the neighbour cache is seeded: their
+    // first installation is the start's retirement.
     f.wait_log(
         t,
         "offload retirement completed: cause startup",
@@ -325,7 +325,7 @@ fn as73_retirement_triggers_return_accelerated_connections() -> Result<()> {
 
 /// AS-73 (part): a neighbour's new link-layer address on a listed device
 /// retires (`neighbour`), and so does its return; a state change with the
-/// same address does not (FR-OFL-5, design note 11 D6); a neighbour the
+/// same address does not (FR-OFL-5); a neighbour the
 /// cache does not know retires (O2). A VXLAN device's forwarding entries,
 /// which carry a remote address, a port and a VNI, are decoded: the strict
 /// subscription goes on (security review 11a 3b2, I-b).
@@ -472,7 +472,7 @@ fn as73_a_forwarding_move_after_ageing_retires() -> Result<()> {
     Ok(())
 }
 
-/// AS-73 (part, FR-OFL-5, owner 2026-10-30): more forwarding entries on a
+/// AS-73 (part, FR-OFL-5): more forwarding entries on a
 /// listed bridge than PolyWAN keeps report `offload_neighbour_overflow`,
 /// naming the bridge, and an address it does not know still retires.
 #[test]
@@ -538,7 +538,7 @@ fn lane_steps(faults: &Faults, from: usize) -> Vec<String> {
 const ELEMENTS: &str = "apply the nftables elements";
 const RETIRE: &str = "retire the offload objects";
 
-/// AS-73 (part, FR-OFL-5, night decision 25): a batch whose 20 ms elapse
+/// AS-73 (part, FR-OFL-5): a batch whose 20 ms elapse
 /// while one of PolyWAN's nftables applications runs (an element change of
 /// the kill switch's local networks, held in flight by a test hook) starts
 /// when that application completes; an application waiting when a
@@ -743,7 +743,7 @@ fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
     assert!(flowtable_exists(&t)?, "a live daemon's objects stay");
     let mut f = kill_with_objects(&t, f)?;
     // A trusted script of an earlier form, without the flowtable's
-    // deletion: this release's statements follow (Codex PK11A-R39).
+    // deletion: this release's statements follow.
     let partial: String = text
         .lines()
         .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("delete flowtable"))
@@ -786,7 +786,7 @@ fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
     Ok(())
 }
 
-/// AS-74 (part, IMPL-7, owner 2026-10-30): when the start cannot remove the
+/// AS-74 (part, IMPL-7): when the start cannot remove the
 /// offload objects a killed run left, a pass only withdraws routes until
 /// the daemon has removed them by name, which it does at once; the start's
 /// installation completes after that.
@@ -821,7 +821,7 @@ fn as74_a_start_that_cannot_remove_leftovers_waits_for_their_removal() -> Result
     Ok(())
 }
 
-/// AS-74 (part, night decision 22): on a kernel before 6.14 (min), a UDP
+/// AS-74 (part): on a kernel before 6.14 (min), a UDP
 /// stream timeout less than 60 s above the flowtable's UDP timeout
 /// suspends offload with `"auto"`, with its finding, and offload resumes at
 /// the full reconciliation after the defaults are back; from 6.14 (cur) the
@@ -875,7 +875,7 @@ fn as74_a_short_udp_timeout_suspends_before_6_14() -> Result<()> {
     Ok(())
 }
 
-/// FR-OFL-5 as amended (owner 2026-11-01): retirements in two phases leave
+/// FR-OFL-5 as amended: retirements in two phases leave
 /// no connection accelerated without its conntrack offload flag (kernel
 /// defect F3b, FR-OFL-10): 64 TCP flows, 100 route retirements (another
 /// program's route added, then deleted), each followed by an observation.
@@ -927,7 +927,7 @@ fn as73_two_phase_retirements_leave_no_connection_without_its_flag() -> Result<(
     Ok(())
 }
 
-/// FR-OFL-5 as amended (design note 11b session 4): the kernel behaviour
+/// FR-OFL-5 as amended: the kernel behaviour
 /// the two-phase retirement relies on, without PolyWAN. 32 TCP flows are
 /// accelerated by a flowtable of their own table; after a route change the
 /// table is deleted by `nft -f`, then, on a kernel whose flush waits only
@@ -1080,7 +1080,7 @@ fn kernel_a_deleted_flowtable_ends_closing_connections_before_6_14() -> Result<(
             })
         })?;
         // Both FINs crossed the router once the client's socket is in
-        // TIME-WAIT (Codex PK11C9-A1).
+        // TIME-WAIT.
         t.wait_for("both FINs of every flow", Duration::from_secs(3), || {
             let waiting = client.run("ss", ["-Htn", "state", "time-wait"])?;
             Ok(dsts
@@ -1131,7 +1131,7 @@ fn kernel_a_deleted_flowtable_ends_closing_connections_before_6_14() -> Result<(
     Ok(())
 }
 
-/// PLAT-6, FR-OFL-3 (design note 11b session 12): the kernel's PPPoE
+/// PLAT-6, FR-OFL-3: the kernel's PPPoE
 /// transmission by a flowtable, without PolyWAN. A TCP flow from the LAN
 /// leaves through provider C's PPPoE line under a flowtable listing the
 /// line's whole stack; provider C counts the PPPoE frames that reach its
@@ -1163,7 +1163,7 @@ fn kernel_pppoe_flowtable_frames_reach_the_session_peer() -> Result<()> {
     ))?;
     // Provider C's Ethernet device: PPPoE session frames longer than LCP's
     // echoes, with an empty destination address, with the device's own
-    // (the session's peer, Codex PK11B-T77) and with any other.
+    // (the session's peer) and with any other.
     let peer = t.ns(Node::IspC).sh("cat /sys/class/net/wan/address")?;
     let peer = peer.trim();
     t.ns(Node::IspC).nft(&format!(
@@ -1249,7 +1249,7 @@ fn filter_vlans(t: &Topology, shape: Shape, protocol: &str) -> Result<String> {
     Ok(vlans)
 }
 
-/// FR-OFL-3 (owner 2026-11-01, Incus's bridge): a bridge that filters
+/// FR-OFL-3 (Incus's bridge): a bridge that filters
 /// VLANs, by the kernel's flowtable without PolyWAN. The router's bridge
 /// downlink filters VLANs ([`filter_vlans`]). A TCP flow from each LAN host
 /// to a server through line A, under a flowtable listing the bridge, its
@@ -1324,8 +1324,7 @@ fn kernel_vlan_filtering_bridge(shape: Shape, protocol: &str) -> Result<()> {
     eprintln!("{seen}");
     // Untagged on the container's port for the bridge's own VLAN, tagged
     // on a port that sends it tagged except where the release drops the
-    // tag: the counter proves itself in the untagged shapes (Fable
-    // PK11C-F4).
+    // tag: the counter proves itself in the untagged shapes.
     assert_eq!(
         untagged_after > untagged_before,
         !tagged || dropped,
@@ -1554,7 +1553,7 @@ fn as72_a_vlan_filtering_bridge_is_accelerated_and_its_vlan_changes_retire() -> 
     Ok(())
 }
 
-/// AS-72 (part, ns; FR-OFL-3, FR-OFL-5; Codex PK11B-T86, T87): the
+/// AS-72 (part, ns; FR-OFL-3, FR-OFL-5): the
 /// bridge's VLAN notifications, which no link message accompanies. A
 /// bridge downlink filtering VLANs as Incus ships it, the client's flow
 /// accelerated. Blocking the client's VLAN on its port (`bridge vlan set …
@@ -1676,7 +1675,7 @@ fn as72_a_bridges_vlan_notifications_retire_and_move_its_pvid() -> Result<()> {
     Ok(())
 }
 
-/// AS-74 (part, FR-OFL-9 as amended, Codex PK11B-T5): a retirement whose
+/// AS-74 (part, FR-OFL-9 as amended): a retirement whose
 /// installation fails after its removal committed leaves no flowtable,
 /// which the read-back establishes; the next application carrying the
 /// objects, of the objects alone (FR-OFL-2: nothing else differs) and in
@@ -1736,7 +1735,7 @@ fn as74_a_failed_installation_after_the_removal_is_retried_with_the_objects_alon
     Ok(())
 }
 
-/// AS-74 (part, FR-OFL-9 as amended, Codex PK11B-T17): when the
+/// AS-74 (part, FR-OFL-9 as amended): when the
 /// application that retries a retirement whose second transaction failed
 /// (the objects alone, FR-OFL-2) fails too, it counts as the retirement's
 /// retry: offload is suspended
@@ -1803,7 +1802,7 @@ fn as74_a_failed_retry_with_the_objects_suspends_as_the_retirement() -> Result<(
 const QUEUE_RULE: &str = "nft add table inet m7q && nft add chain inet m7q f '{ type filter hook forward priority 0; }' \
      && nft add rule inet m7q f ct state established queue num 7 bypass";
 
-/// FR-OFL-9 (Codex PK11B-T89): a suspension removes the objects by name;
+/// FR-OFL-9: a suspension removes the objects by name;
 /// when that removal keeps failing, it is retried under its backoff (1 s,
 /// then doubling), not at every pass, and `offload_removal_failed` is
 /// reported; once it succeeds, the objects are gone and the rest of the
@@ -1853,7 +1852,7 @@ fn as74_a_failing_removal_for_a_suspension_waits_for_its_backoff() -> Result<()>
     Ok(())
 }
 
-/// FR-OFL-9 (Codex PK11B-T91): a change of the offload objects alone that
+/// FR-OFL-9: a change of the offload objects alone that
 /// commits and then reports a failure (as an `nft_path` that exits
 /// non-zero after its transaction; injected by the `after:` test hook)
 /// leaves the objects the kernel holds unknown: the retry replaces the
@@ -1969,7 +1968,7 @@ fn as74_a_change_of_the_objects_that_commits_and_fails_is_retried_by_a_replaceme
     Ok(())
 }
 
-/// FR-OFL-5 as amended (Codex PK11B-T19): another program deletes
+/// FR-OFL-5 as amended: another program deletes
 /// PolyWAN's table between a replacement's two phases; the second fails
 /// instead of creating a table holding only the offload objects, and the
 /// table is repaired, with the objects.
@@ -2027,7 +2026,7 @@ fn as73_a_table_deleted_between_the_phases_is_not_recreated_with_only_the_object
     Ok(())
 }
 
-/// AS-73 (part, FR-OFL-5 as amended, Codex PK11B-T6, T10): while a
+/// AS-73 (part, FR-OFL-5 as amended): while a
 /// retirement waits between its phases (held by a test hook), another
 /// program changes the ruleset (PolyWAN lists its table) and a reload
 /// comes: no listing taken between the phases, which lack the objects, is
@@ -2085,7 +2084,7 @@ fn as73_a_reload_and_a_foreign_change_between_the_phases() -> Result<()> {
     Ok(())
 }
 
-/// FR-OFL-5 (night decision 12) with two phases (Codex PK11B-T3): a
+/// FR-OFL-5 with two phases: a
 /// `firewall.nft_path` script that runs `nft` as its child is recognised,
 /// and the runs of a two-phase retirement stay PolyWAN's: the State judges
 /// each run's transaction before the next starts, so none is read as
@@ -2140,7 +2139,7 @@ fn as73_a_forking_nft_path_runs_both_phases_as_polywans() -> Result<()> {
 /// slow path and nothing is dropped; the status shows the set's occupancy
 /// and failed updates, the flowtable's connections, and after sustained
 /// refusals `offload_evidence_pressure`, a warning that suspends nothing
-/// (FR-OFL-4, FR-API-6, design note 11 D12). The sets hold one element
+/// (FR-OFL-4, FR-API-6). The sets hold one element
 /// (`POLYWAN_TEST_EVIDENCE_SIZE`): a set filled by another program would be
 /// lost at the retirement its change causes.
 #[test]
@@ -2331,7 +2330,7 @@ fn as72_one_element_sets_admit_one_connection_across_retirements() -> Result<()>
 /// forwards skips prerouting, and a counter that stays still while its
 /// flow sends every 50 ms shows an accelerated connection whatever its
 /// conntrack entry's OFFLOAD flag says. Under load the flag misses
-/// accelerated connections (design note 11b); prerouting rather than
+/// accelerated connections; prerouting rather than
 /// forward because the path guard rejects in the routing decision.
 fn flow_counters(t: &Topology, dsts: &[IpAddr]) -> Result<()> {
     let mut text = String::from("table inet m7count {\n");
@@ -2351,7 +2350,7 @@ fn flow_counters(t: &Topology, dsts: &[IpAddr]) -> Result<()> {
     }
     text += "}\n";
     // Each flow's packets arriving on the LAN device, before the
-    // flowtable: a flow that sends nothing is never judged (Codex PK11B-T20).
+    // flowtable: a flow that sends nothing is never judged.
     text += "table netdev m7count {\n";
     for i in 0..dsts.len() {
         text += &format!("  counter s{i} {{}}\n");
@@ -2419,8 +2418,8 @@ fn named_counts_in(t: &Topology, family: &str, prefix: char, n: usize) -> Result
 /// that took the slow path. The cases that retire with flows running judge
 /// acceleration by this, not by the conntrack OFFLOAD flag: the flag misses
 /// connections accelerated after a route change's retirement and stays on
-/// returned ones until the old flowtable's destruction (kernel F3b, design
-/// note 11b; measured on 6.1 and 7.1).
+/// returned ones until the old flowtable's destruction (kernel F3b; measured on
+/// 6.1 and 7.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Path {
     /// Arrived, none on the slow path: accelerated.
@@ -2735,7 +2734,7 @@ enum Seen {
     Slow,
     /// The flag changed between the readings.
     Changing,
-    /// Fewer than two packets arrived: nothing to judge (Codex PK11B-T20).
+    /// Fewer than two packets arrived: nothing to judge.
     Silent,
 }
 
@@ -3341,7 +3340,7 @@ fn as74_lost_notifications_suspend_until_the_resynchronisation() -> Result<()> {
     Ok(())
 }
 
-/// FR-UDP-4 (design note 11, block 3c item 5): a reset that deleted an
+/// FR-UDP-4 (block 3c item 5): a reset that deleted an
 /// entry is followed by one retirement (cause `routing`), so that a tuple
 /// re-created after the deletion no longer inherits the deleted
 /// connection's evidence.
@@ -3383,7 +3382,7 @@ fn a_reset_that_deleted_entries_retires() -> Result<()> {
     Ok(())
 }
 
-/// AS-74 (part, FR-OFL-9; owner 2026-10-31): a failed replacement of the
+/// AS-74 (part, FR-OFL-9): a failed replacement of the
 /// table that carries the offload objects is retried once at once; when the
 /// retry fails too, the same table without the objects is applied at once.
 /// When that succeeds the kernel refused the objects: offload is suspended
@@ -3459,8 +3458,7 @@ fn as74_a_table_refused_with_the_objects_is_applied_without_them() -> Result<()>
         Ok(f.log().matches(Code::ApplyFailed.as_str()).count() > failures)
     })?;
     // Arming starts a new list of steps. The backoff's retries go without
-    // the objects while the table fails: one transaction each (Fable
-    // PK11A-F41).
+    // the objects while the table fails: one transaction each.
     let mut steps = Vec::new();
     t.wait_for("a retry under the backoff", Duration::from_secs(10), || {
         steps = faults.steps();
@@ -4060,7 +4058,7 @@ fn as72_local_traffic_and_a_helper_are_never_accelerated() -> Result<()> {
     let e = tcp_entry(&t, client, helped)?.context("the helped connection's entry")?;
     assert!(e.helper.is_some(), "no helper: {e:?}");
     flows.wait(&t, plain, true, Duration::from_secs(2))?;
-    // Both kept exchanging in both directions meanwhile (Codex PK11A-R49).
+    // Both kept exchanging in both directions meanwhile.
     for (what, flow) in [("the router's own", local_flow), ("the helped", helped_flow)] {
         let report = flow.stop()?;
         assert!(report.continuous(Duration::from_secs(1)), "{what} flow: {report:?}");
@@ -4265,7 +4263,7 @@ fn as72_ipsec_connections_are_never_accelerated() -> Result<()> {
     );
 
     // A policy that expires: the kernel deletes it with a message to the
-    // expiry group only, which retires as well (Codex PK11B-T80).
+    // expiry group only, which retires as well.
     let before = f.log().matches(cause).count();
     t.router().sh(&format!(
         "ip xfrm policy add src {wana4}/32 dst 203.0.113.250/32 dir out limit time-hard 2 tmpl src {wana4} dst {gw4} proto esp mode tunnel"
@@ -4558,7 +4556,7 @@ fn as72_vpn_default_flows_and_the_kill_switchs_final_stage() -> Result<()> {
     metered.wait(&t, pinned, true, Duration::from_secs(5))?;
     let client = lan_client(fam);
     metered.never(&t, "the flow through the tunnel", tunnelled, Duration::from_secs(2))?;
-    // It kept exchanging through the tunnel meanwhile (Codex PK11A-R49).
+    // It kept exchanging through the tunnel meanwhile.
     let report = flows.remove(0).stop()?;
     assert!(report.continuous(Duration::from_secs(1)), "{report:?}");
     assert_eq!(
@@ -4840,14 +4838,13 @@ fn suspends_and_resumes(t: &Topology, f: &Polywan, c: &Cause, on: bool, check: b
             s["findings"]["entries"]
         );
     }
-    // The objects leave with a suspension and stay with a warning (Codex
-    // PK11B-T67).
+    // The objects leave with a suspension and stay with a warning.
     t.wait_for("the flowtable as the state says", Duration::from_secs(3), || {
         Ok(flowtable_exists(t)? != suspends)
     })
     .with_context(|| c.name)?;
     if check {
-        // A candidate's texts say what would happen (owner, 2026-11-02).
+        // A candidate's texts say what would happen.
         let out = f.cli_config(&["check-config"])?;
         let text = polywan::output_text(&out);
         let expected = summary.replacen("flow offload is suspended", "flow offload would be suspended", 1);
@@ -4981,7 +4978,7 @@ fn as74_bridge_filtering_suspends_its_bridge() -> Result<()> {
     Ok(())
 }
 
-/// AS-74 (part, FR-OFL-7, D11; owner 2026-11-02): another program changing
+/// AS-74 (part, FR-OFL-7): another program changing
 /// nftables ten times a second suspends offload with
 /// `offload_retirement_storm` once more than 60 retirements began within
 /// 30 s; the changes go on while suspended (counted as the retirements
@@ -5033,7 +5030,7 @@ fn as74_a_retirement_storm_suspends_until_a_quiet_minute() -> Result<()> {
     Ok(())
 }
 
-/// FR-CFG-8 and FR-OFL-8 (owner, Codex PK11B-T70): online `check-config`
+/// FR-CFG-8 and FR-OFL-8 (owner): online `check-config`
 /// whose `nft list ruleset` fails while the other listings work says that
 /// it cannot tell whether the ruleset suits offload, and still accepts.
 #[test]
@@ -5067,7 +5064,7 @@ fn check_config_says_when_the_ruleset_cannot_be_listed() -> Result<()> {
     Ok(())
 }
 
-/// AS-33 (ns; FR-CT-2, night decision 26; Fable PK11C9-F1): another
+/// AS-33 (ns; FR-CT-2): another
 /// program's flowtable listing only the Ethernet device of provider C's
 /// PPPoE line, there before the line was ever identified (PolyWAN started
 /// before the line's pppd), degrades the status with `foreign_flowtable` as
@@ -5182,7 +5179,7 @@ fn take_over(t: &Topology, from: &str, away: &str, to: &str, (address, routes): 
 
 /// Waits for the next logged full reconciliation and one second more, so
 /// that its inspection's listing is done before a takeover's renames and
-/// the next one comes 10 s later (Fable PK12T-F10: names read around a
+/// the next one comes 10 s later (names read around a
 /// listing that a rename overlaps disagree, and the listing is then judged
 /// as any change).
 fn after_an_inspection(t: &Topology, f: &Polywan) -> Result<()> {
@@ -5287,7 +5284,7 @@ fn as82_a_listed_name_taken_over_moves_the_offload_objects() -> Result<()> {
     }
     // On a kernel that keeps a flowtable on the device it hooked, an
     // inspection meanwhile saw the veth under its new name and judged it
-    // the kernel's doing (Codex PK12T-C7); later kernels list the name.
+    // the kernel's doing; later kernels list the name.
     // Read from the listing, not the version: 6.1 and 6.12 keep the
     // device, 6.18 and 7.x follow the name (measured; the release between
     // is not established). An inspection overlapping an application (here
@@ -5362,7 +5359,7 @@ fn as82_a_name_taken_over_without_offload_objects() -> Result<()> {
     std::fs::write(&flag, "")?;
     let since = f.log().len();
     take_over(&t, "wana", "wanq", "wnew", &line)?;
-    // Ready again once the daemon matched the veth (Codex PK12T-C8): not
+    // Ready again once the daemon matched the veth: not
     // the status from before the renames. The table needs no change, so
     // no application is even attempted.
     t.wait_for(

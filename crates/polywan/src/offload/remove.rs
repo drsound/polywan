@@ -1,4 +1,4 @@
-//! FR-OFL-9's prepared removal (design note 11 D10): the nftables script
+//! FR-OFL-9's prepared removal: the nftables script
 //! that PolyWAN writes at startup in its runtime directory, which `polywan
 //! remove-offload` applies after any exit of the daemon (the unit's
 //! `ExecStopPost=`), and which a start applies to what a previous run left
@@ -115,7 +115,7 @@ pub enum Removed {
 /// statements) with `nft`, unless the listing of the flowtables proves
 /// PolyWAN's absent; a removal counts only when a listing then proves it
 /// absent. A prepared script that leaves it (an earlier form with fewer
-/// statements, Codex PK11A-R39) is followed by this binary's statements;
+/// statements) is followed by this binary's statements;
 /// a failed application is a failure unless the flowtable is gone anyway
 /// (removed meanwhile).
 pub async fn apply(nft: &Path, text: &str) -> Result<Removed, String> {
@@ -146,7 +146,7 @@ pub async fn apply(nft: &Path, text: &str) -> Result<Removed, String> {
     Err(error.unwrap_or_else(|| format!("flowtable {} is still in table inet {}", nft::FLOWTABLE, nft::TABLE)))
 }
 
-/// `polywan remove-offload` (FR-OFL-9, design note 11 D10), run by the
+/// `polywan remove-offload` (FR-OFL-9), run by the
 /// unit's `ExecStopPost=` after any exit of the daemon, SIGKILL included:
 /// with the instance lock (a live instance holding it owns its objects:
 /// nothing to do), the prepared script when it is trusted and passes the
@@ -174,7 +174,7 @@ pub async fn command(lock: &Path) -> anyhow::Result<()> {
     };
     let removed = remove(lock).await;
     // IMPL-5: the run record's completion, holding the lock, after the
-    // removal (slow storage never holds it back, Codex PK13A-C3), whatever
+    // removal (slow storage never holds it back), whatever
     // its outcome.
     if _lock.is_some() {
         crate::runrecord::complete(state::runtime_dir(lock));

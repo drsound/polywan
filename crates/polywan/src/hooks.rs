@@ -143,9 +143,9 @@ pub async fn resolve_user(name: &str) -> Result<(u32, u32), Refused> {
 /// while it resolves to UID 0 or GID 0, `None` otherwise. Written by the
 /// hooks notifier, which resolves the user of the configuration in force
 /// at each event and reload, and by notification tests only while their
-/// configuration is still the one in force (Codex PK13C-C7, C8); read by
+/// configuration is still the one in force; read by
 /// the State, whose damped `detection_changed` for `hook_user_invalid` is
-/// the log of its start and end (PK13C-C5).
+/// the log of its start and end.
 #[derive(Debug)]
 pub struct UserState(watch::Sender<Option<String>>);
 
@@ -180,7 +180,7 @@ impl UserState {
     /// Shows `r` while `notify` is the configuration in force (`config`'s
     /// current value), judged under the channel's lock after the
     /// resolution: a resolution of a configuration replaced meanwhile never
-    /// overwrites a newer one's (Codex PK13C-C7..C9).
+    /// overwrites a newer one's.
     pub fn publish(&self, r: &Result<(u32, u32), Refused>, notify: &Notify, config: &watch::Receiver<Arc<Notify>>) {
         let invalid = match r {
             Err(Refused::Privileged(why)) => Some(why.clone()),
@@ -257,8 +257,7 @@ pub async fn notifier(
                 continue;
             }
         };
-        // A reload not seen yet is handled first, whichever branch won
-        // (Codex PK13C-C6).
+        // A reload not seen yet is handled first, whichever branch won.
         if config.has_changed().unwrap_or(false) {
             reloaded(&mut config, &user).await;
         }
@@ -372,8 +371,8 @@ mod tests {
             Err(Refused::Unresolved(_))
         ));
         assert!(rx.borrow().is_none());
-        // A resolution of a configuration replaced meanwhile shows nothing
-        // (Codex PK13C-C9), nor does a clearing of one.
+        // A resolution of a configuration replaced meanwhile shows nothing, nor
+        // does a clearing of one.
         let _ = s.resolve(&root, &config).await;
         assert!(rx.borrow().is_none(), "stale");
         tx.send_replace(Arc::clone(&root));

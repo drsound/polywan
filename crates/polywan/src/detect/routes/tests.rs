@@ -149,7 +149,7 @@ fn an_automatic_mode_after_the_guard_names_its_device_and_settings() {
     );
     // The free table skips 51820, which holds routes and is looked up.
     assert!(d[0].detail.contains("Table = 51821"), "{}", d[0].detail);
-    // Declared, the overlay's own refusal reports it (PK9-R10).
+    // Declared, the overlay's own refusal reports it.
     let declared_cfg = cfg_with(&["wg1"]);
     let devices: Devices = [(
         "wg1".to_owned(),
@@ -170,7 +170,7 @@ fn an_automatic_mode_after_the_guard_names_its_device_and_settings() {
     ));
     let declared = after_guard(&declared_cfg, &s, &devices, &overlays);
     assert!(declared.is_empty(), "{declared:?}");
-    // Not the group's (PK9-R10): a conditional lookup of main, an
+    // Not the group's: a conditional lookup of main, an
     // administrator's lookup of default at another priority than the
     // kernel's, a suppress rule of an unrelated table.
     let mut s = s;
@@ -249,7 +249,7 @@ fn defaults_and_short_routes_that_polywan_never_uses() {
         // Longer prefixes win under INV-1: not reported.
         route(TABLE_MAIN, Some("10.0.0.0/8"), ETH, 0),
         route(TABLE_MAIN, Some("0.0.0.0/1"), LO, 9),
-        // A TOS-specific one too (PK9-R11).
+        // A TOS-specific one too.
         {
             let mut r = route(TABLE_MAIN, Some("128.0.0.0/1"), ETH, 9);
             r.tos = 4;

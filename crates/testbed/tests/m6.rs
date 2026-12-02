@@ -322,7 +322,7 @@ fn as77_reset_ends_only_the_flows_recovery_cannot_judge() -> Result<()> {
 
 /// FR-UDP-6's `labels_missing`: in external firewall mode, refused while
 /// PolyWAN's table is not loaded, accepted once `export-nft`'s output is;
-/// then UDP recovery evaluates a failed line in that mode too (PK10-F1).
+/// then UDP recovery evaluates a failed line in that mode too.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn reset_is_refused_without_the_label_rules() -> Result<()> {
@@ -543,7 +543,7 @@ fn as76_labels_survive_replacements_and_forget_clears_its_bit() -> Result<()> {
     unchanged("the same entry, only a's bit cleared", &[5, BIT_R])?;
     // The restart retries the pending clear by itself: the repeated
     // forget reports the release, or finds a already released (the
-    // receipts do not survive a restart, PK10-D10).
+    // receipts do not survive a restart).
     let out = f.cli_config(&["forget", "uplink", "a", "--json", "--socket", &socket])?;
     if out.status.success() {
         let answer: serde_json::Value = serde_json::from_slice(&out.stdout)?;
@@ -1226,7 +1226,7 @@ fn as75_main_routes_unlabelled_flows_and_a_vpn_default() -> Result<()> {
     let cursor = f.latest_event()?;
     // The flow paused across the evaluation: main routes it through a
     // again, so an entry created again by its next packet could keep the
-    // deleted one's id and translation (Codex PKC-1); its absence is the
+    // deleted one's id and translation; its absence is the
     // deletion's proof. Its last packet is at most about 16 s old at the
     // evaluation, within UDP's 30 s timeout.
     flows[0].pause()?;

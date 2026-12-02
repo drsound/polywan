@@ -1,4 +1,4 @@
-//! The watchdog's heartbeat (SPEC.md IMPL-12, design note 13 D2 to D4).
+//! The watchdog's heartbeat (SPEC.md IMPL-12).
 //!
 //! Every `WATCHDOG_USEC / 3` an epoch begins, unless the previous one is
 //! unfinished: a [`Token`] goes through the ordinary inbox of each task that
@@ -16,7 +16,7 @@
 //! Observer, the Reconciler or the State ends the daemon (FR-REC-7), and a
 //! token lost otherwise is a defect the watchdog reports. One answer per
 //! token, each carrying its epoch: an acknowledgement never counts for a
-//! later epoch, and a task never has two tokens outstanding (Codex PK13-D1).
+//! later epoch, and a task never has two tokens outstanding.
 //!
 //! The coordinator runs on the routing runtime, apart from the notifiers,
 //! hooks and API listeners, whose stalls never stop the keep-alives
@@ -149,8 +149,8 @@ pub struct Probers(Arc<Shared>);
 struct Shared {
     registry: Mutex<Registry>,
     /// Woken at each removal: an epoch holding a Prober's unacknowledged
-    /// answer looks again (Codex PK13A-C1: a Prober whose task ended before
-    /// the State removed it).
+    /// answer looks again (a Prober whose task ended before the State
+    /// removed it).
     removed: tokio::sync::Notify,
 }
 
@@ -345,7 +345,7 @@ mod tests {
         e.abort();
     }
 
-    /// Codex PK13A-C1: a Prober's task ends (its token dropped) before the
+    /// A Prober's task ends (its token dropped) before the
     /// State removes it; its removal then completes the epoch.
     #[tokio::test]
     async fn a_prober_removed_after_its_task_ended_leaves_the_epoch() {

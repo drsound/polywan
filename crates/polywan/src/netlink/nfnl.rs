@@ -58,7 +58,7 @@ pub(super) fn nfnetlink_message(subsystem: u16, kind: u16, flags: u16, seq: u32,
 }
 
 /// Hands each message of a datagram to `each` in order, so that the
-/// messages before a malformed one are kept (PK10-D23); bytes after the
+/// messages before a malformed one are kept; bytes after the
 /// last message are malformed too.
 pub(super) fn each_part<'a>(
     datagram: &'a [u8],
@@ -141,7 +141,7 @@ pub(super) fn socket() -> Result<TokioSocket, Error> {
 }
 
 /// The next datagram before `deadline`; past it, none, even one already
-/// queued (PK10-D22: a ready receive would win over the timer).
+/// queued (a ready receive would win over the timer).
 pub(super) async fn recv(socket: &mut TokioSocket, deadline: Instant) -> Result<Vec<u8>, Error> {
     if Instant::now() >= deadline {
         return Err(Error::TimedOut);

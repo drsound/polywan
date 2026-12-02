@@ -1,11 +1,11 @@
-//! The evidence sets and the flowtable in the status (FR-OFL-4, FR-API-6,
-//! design note 11 D12): the failed updates of each set from its failure
-//! counter, read with FR-FW-7's counters every 10 s, the sustained pressure
+//! The evidence sets and the flowtable in the status (FR-OFL-4, FR-API-6):
+//! the failed updates of each set from its failure counter, read with
+//! FR-FW-7's counters every 10 s, the sustained pressure
 //! they show (`offload_evidence_pressure`, with hysteresis), and the sample
 //! of the sets' occupancy and of the entries the flowtable holds, taken
-//! every [`SAMPLE_EVERY`] while PolyWAN's flowtable is applied (owner
-//! 2026-10-30: the status is never empty or waiting; a sample costs the
-//! kernel milliseconds, about 60 ms for a full set measured on 7.1).
+//! every [`SAMPLE_EVERY`] while PolyWAN's flowtable is applied (the status is
+//! never empty or waiting; a sample costs the kernel milliseconds, about 60 ms
+//! for a full set measured on 7.1).
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -60,7 +60,7 @@ pub const SAMPLE_AGAIN: Duration = Duration::from_secs(5);
 /// How long after a retirement's completion a sample waits: the returned
 /// connections enter the new flowtable only at their next packets in both
 /// directions, so a sample taken at once counts fewer than the flowtable
-/// soon holds again (Fable PK11B-F-T10).
+/// soon holds again.
 pub const SAMPLE_SETTLE: Duration = Duration::from_secs(1);
 
 /// How long a sample's dumps may take, each set's and the conntrack
@@ -84,7 +84,7 @@ pub struct Failures {
 
 impl Failures {
     /// Counters `names` created anew by a change of the offload objects
-    /// alone (Codex PK11B-T90): the next reading counts them from zero; the
+    /// alone: the next reading counts them from zero; the
     /// others keep their baselines.
     pub fn renew<'a>(&mut self, names: impl IntoIterator<Item = &'a String>) {
         for n in names.into_iter().filter(|n| set_of(n).is_some()) {
@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(f.total(), 7, "counted from zero after a replacement");
     }
 
-    /// Codex PK11B-T90: a counter re-created by a change of the objects
+    /// A counter re-created by a change of the objects
     /// alone counts from zero, above its old value too; the others keep
     /// their baselines.
     #[test]

@@ -584,7 +584,7 @@ fn as47_partial_artifacts_of_each_2_1_kind_are_repaired(fam: Family) -> Result<(
 }
 
 /// AS-64's derivation refusals, IPv4 (the family plays no part): each with
-/// FR-ROUTE-7's remedy, its finding only after half a second (PK9-D14),
+/// FR-ROUTE-7's remedy, its finding only after half a second,
 /// the rules withdrawn at once; zero mark, mark inside the field, no
 /// table, two tables, a table routing through an uplink, a nexthop object,
 /// a `blackhole` default beside the tunnel's default, wg-quick's automatic
@@ -879,8 +879,7 @@ fn as69_the_kill_switch_waits_for_the_transport_then_the_tunnel() -> Result<()> 
         Duration::from_secs(50),
         |s| has(s, Code::OverlayNotConnecting, "wg0"),
     )?;
-    // Its line, from the transport's entries, all on one uplink (design
-    // note 10 D13).
+    // Its line, from the transport's entries, all on one uplink.
     f.wait_status(&t, "the line named", Duration::from_secs(5), |s| {
         s["findings"]["entries"].as_array().into_iter().flatten().any(|x| {
             x["code"] == Code::OverlayNotConnecting.as_str()
@@ -932,7 +931,7 @@ fn blocked_entry(s: &serde_json::Value, destination: &str) -> Option<serde_json:
 /// its server are rejected through the uplinks, the destination is
 /// reported once with FR-KS-9's text (event `kill_switch_blocked`), its
 /// count of rejected packets grows with the retries, and nothing reaches
-/// the server (FR-KS-9, design note 9 D10, D11).
+/// the server (FR-KS-9).
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as69_an_undeclared_openvpn_is_reported_once() -> Result<()> {
@@ -1320,7 +1319,7 @@ fn tailscale_derivable(t: &Topology) -> Result<bool> {
     Ok(rule && (through || (bare && nothing)))
 }
 
-/// FR-OFL-8's validation corpus (design note 11 D15), run by hand:
+/// FR-OFL-8's validation corpus, run by hand:
 /// tailscaled's own rules on the router in each firewall mode, logged in to
 /// headscale, dumped by the script `POLYWAN_D15_DUMP` (run in the router's
 /// namespace with the prefix `POLYWAN_D15_OUT/NAME`); with
@@ -1359,7 +1358,7 @@ fn d15_tailscale_rulesets() -> Result<()> {
             load(d)?;
         }
         // The generation before the listings, the kernel's dumps of
-        // iptables-nft's tables after them (owner, 2026-11-03).
+        // iptables-nft's tables after them.
         let generation = nft_generation(&t)?;
         t.router().sh(&format!("sh {dump} {out}/{name}"))?;
         let xt = serde_json::json!({"generation": generation, "dumps": xt_dumps(&t)?});
@@ -1471,7 +1470,7 @@ fn tailscale_under_the_kill_switch(port: u16) -> Result<()> {
     only_tailscaleds_ports_at_its_control_server(&t, &f, port)
 }
 
-/// Night decision 35: at the address of a control server given by address,
+/// At the address of a control server given by address,
 /// only TCP to its port, 80 and 443 is tailscaled's. The router's
 /// connections bound to wana (past the exit node's route, without
 /// tailscaled's mark) to the control server's port are listed as
@@ -1603,9 +1602,9 @@ fn no_tailscale_reports(f: &polywan::Polywan, after: u64, dials: &str) -> Result
     Ok(())
 }
 
-/// AS-69's first control connection, its port-443 fallback provoked
-/// (night decision 31): the control server on 8080 by address, every new
-/// connection to 8080 after the first (the key's fetch) dropped until the
+/// AS-69's first control connection, its port-443 fallback provoked: the
+/// control server on 8080 by address, every new connection to 8080 after the
+/// first (the key's fetch) dropped until the
 /// attempt on 443 has reached the internet node, so that the Noise dial
 /// waits and tailscaled also tries port 443 half a second later; no
 /// login, hence no relay connection, can happen before. tailscaled
@@ -1971,7 +1970,7 @@ fn core_handles(t: &Topology) -> Result<Vec<(String, u64)>> {
         .collect())
 }
 
-/// as97's defect, in a case of its own (Codex PK11B-T81..T85): with the
+/// as97's defect, in a case of its own: with the
 /// kill switch on and offload active, a change of the offload objects alone
 /// (a foreign forward rule queueing established traffic suspends offload,
 /// its removal resumes it) re-creates nothing else of the table: the
@@ -3133,7 +3132,7 @@ fn as69_external_mode_reports_missing_stages_and_differing_transports() -> Resul
     Ok(())
 }
 
-/// Design note 9 D2 (Codex Q2): the view keeps every route of the tables of
+/// The view keeps every route of the tables of
 /// other software, so a router with a full table in another table (a VRF)
 /// holds it in memory. With 100 000 routes in such a table and a WireGuard
 /// overlay derived, a line's failure still changes the active set, also
@@ -5156,7 +5155,7 @@ fn as97_a_docker_like_container_on_a_host_under_the_kill_switch() -> Result<()> 
     Ok(())
 }
 
-/// FR-KS-12 with the VPN down (PK9-R14, security review L1): wg0 carries
+/// FR-KS-12 with the VPN down (security review L1): wg0 carries
 /// a private prefix; once wg0 is gone, a hostile network announcing that
 /// prefix on-link does not get it through the local-network exception, and
 /// neither after a restart while wg0 is still absent (the overlay record).
@@ -5203,7 +5202,7 @@ fn as97_an_absent_overlay_keeps_its_cut() -> Result<()> {
     wait_cut(&f, "cut after a restart")?;
     assert!(!set()?.contains("10.20.0.0/24"), "{}", set()?);
     // Back, before its routes (wg-quick resolving its endpoint): the cut
-    // holds (PK9-F48).
+    // holds.
     t.router().ip("link add wg0 type wireguard")?;
     t.router().ip("link set wg0 up")?;
     std::thread::sleep(Duration::from_secs(1));

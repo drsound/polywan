@@ -1,5 +1,5 @@
-//! When a path's diagnostic batch runs (SPEC.md FR-PROBE-6; design note 12
-//! D8, PK12-D8): for a ready path that is `down` while every `icmp`
+//! When a path's diagnostic batch runs (SPEC.md FR-PROBE-6): for a ready
+//! path that is `down` while every `icmp`
 //! attempt of its rounds since it went `down` was lost (the round that took
 //! it `down` included, at least one attempt made), 30 s after it went
 //! `down`, then every 10 minutes while it stays so. Pure, with the clock
@@ -39,7 +39,7 @@ impl Batch {
 
     /// A path `down` without an episode (warm-started `down`, or not ready
     /// at startup and then ready but `down`): one starts at `now`, for want
-    /// of the moment it went `down` (Codex PK12B-C13).
+    /// of the moment it went `down`.
     pub fn ensure_down(&mut self, now: Instant) {
         if self.next.is_none() {
             *self = Batch::down(now);

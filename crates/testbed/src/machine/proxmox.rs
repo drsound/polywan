@@ -24,7 +24,7 @@ pub struct Target {
     pub vmid: u32,
     /// The clean snapshot every acquisition restores.
     pub snapshot: String,
-    /// The slots setup preflighted for hot-plug (PK8-D11).
+    /// The slots setup preflighted for hot-plug.
     #[serde(default)]
     pub hotplug_slots: Vec<String>,
     /// The target's firewall limits new SSH connections.
@@ -576,9 +576,9 @@ mod tests {
             }
             match (s.method.as_str(), p) {
                 ("GET", "/nodes/pve/qemu/101/status/current") => ok(serde_json::json!({ "status": h.status })),
-                ("GET", "/nodes/pve/qemu/9212/status/current") => ok(serde_json::json!({ "status": "running" })),
+                ("GET", "/nodes/pve/qemu/102/status/current") => ok(serde_json::json!({ "status": "running" })),
                 // The pool's cache says running, the machine is stopped.
-                ("GET", "/nodes/pve/qemu/9213/status/current") => ok(serde_json::json!({ "status": "stopped" })),
+                ("GET", "/nodes/pve/qemu/103/status/current") => ok(serde_json::json!({ "status": "stopped" })),
                 ("GET", "/nodes/pve/qemu/101/config") => {
                     let mut c = serde_json::json!({ "memory": "4096", "parent": "clean", "net0": "virtio=BC:24:11:F8:0A:02,bridge=vmbr1,tag=10" });
                     if let Some(v) = &h.net9 {
@@ -643,8 +643,8 @@ mod tests {
                 }
                 ("GET", "/pools?poolid=ftr") => ok(serde_json::json!([{ "members": [
                     { "type": "qemu", "vmid": 101, "name": "a", "status": h.status },
-                    { "type": "qemu", "vmid": 9212, "name": "b", "status": "running" },
-                    { "type": "qemu", "vmid": 9213, "name": "d", "status": "running" },
+                    { "type": "qemu", "vmid": 102, "name": "b", "status": "running" },
+                    { "type": "qemu", "vmid": 103, "name": "d", "status": "running" },
                     { "type": "lxc", "vmid": 300, "name": "c", "status": "running" },
                 ]}])),
                 ("GET", "/nodes/pve/status") => ok(serde_json::json!({ "memory": { "free": 6u64 << 30 } })),
@@ -751,7 +751,7 @@ mod tests {
     fn admission_reads_the_pool_and_the_node() {
         let (_, server) = setup("stopped");
         let p = proxmox(&server);
-        assert_eq!(p.others_running().unwrap(), vec!["9212 b (running)".to_owned()]);
+        assert_eq!(p.others_running().unwrap(), vec!["102 b (running)".to_owned()]);
         assert_eq!(p.free_memory_mib().unwrap(), 6 * 1024);
         assert_eq!(p.memory_mib().unwrap(), 4096);
     }

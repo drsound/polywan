@@ -1,6 +1,6 @@
-//! Conntrack through ctnetlink (FR-UDP-4, FR-UDP-6, FR-MARK-4, INV-7;
-//! design note 10 D2, PK10-D14 to D19): PolyWAN's own messages over
-//! `NETLINK_NETFILTER`, as spike S9's `s9ct` sent them. A [`Dump`] streams
+//! Conntrack through ctnetlink (FR-UDP-4, FR-UDP-6, FR-MARK-4, INV-7):
+//! PolyWAN's own messages over `NETLINK_NETFILTER`, as spike S9's `s9ct`
+//! sent them. A [`Dump`] streams
 //! the entries of both families, filtered in the kernel by mark under a
 //! mask, or of one family by protocol and ports; a [`Mutator`] deletes
 //! entries by original tuple and id, and clears one of PolyWAN's label bits
@@ -60,7 +60,7 @@ const CTA_TUPLE_ZONE: u16 = 3;
 const CTA_FILTER_ORIG_FLAGS: u16 = 1;
 /// The filter's bits (`nf_internals.h`, not attribute numbers): protocol,
 /// source port, destination port. The address bits are not used: 6.1 to
-/// 7.1 compare IPv6 addresses inverted (PK10-D14).
+/// 7.1 compare IPv6 addresses inverted.
 const FILTER_PROTO_NUM: u32 = 1 << 3;
 const FILTER_SRC_PORT: u32 = 1 << 4;
 const FILTER_DST_PORT: u32 = 1 << 5;
@@ -193,7 +193,7 @@ pub struct Entry {
     /// `CTA_ZONE`, a zone of both directions; 0 when the kernel gave none.
     pub zone: u16,
     /// The zones of one direction only, inside the original and reply
-    /// tuples (PK10-D4).
+    /// tuples.
     pub tuple_zones: (Option<u16>, Option<u16>),
     /// `None` when no bit is set: ctnetlink writes `CTA_LABELS` only when
     /// at least one bit is set, so a missing extension shows only as
@@ -210,7 +210,7 @@ pub struct Entry {
     raw_original: Vec<u8>,
 }
 
-/// What names an entry when a dump repeats it (PK10-D2): the original
+/// What names an entry when a dump repeats it: the original
 /// tuple, the zones and the id.
 pub type Identity = (Tuple, (Option<u16>, Option<u16>), u16, u32);
 
@@ -281,7 +281,7 @@ pub type Outcome = Result<(), KernelError>;
 
 /// A batch's outcomes, one per request in order: `None` for a request
 /// whose acknowledgement did not come (its effect is unknown), with the
-/// error that ended the wait (PK10-D17).
+/// error that ended the wait.
 #[derive(Debug)]
 pub struct Batch {
     pub outcomes: Vec<Option<Outcome>>,
@@ -348,7 +348,7 @@ pub enum Filter {
     Offloaded,
     /// One family's entries of a protocol from a source port to a
     /// destination port, original direction (FR-KS-13's transport
-    /// entries, design note 10 D13); the addresses are the caller's to
+    /// entries); the addresses are the caller's to
     /// compare.
     Ports {
         ipv6: bool,
@@ -647,8 +647,7 @@ pub async fn dump_all(filter: Filter) -> Result<Vec<Entry>, Error> {
     Ok(out)
 }
 
-/// The entries a flowtable holds (FR-API-6's flowtable counters, design
-/// note 11 D12).
+/// The entries a flowtable holds (FR-API-6's flowtable counters).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Offloaded {
     pub connections: u64,
@@ -729,7 +728,7 @@ impl Mutator {
     }
 
     /// Sends one batch and collects its acknowledgements: an error keeps
-    /// the outcomes already acknowledged (PK10-D17, PK10-D21); `Err` only
+    /// the outcomes already acknowledged; `Err` only
     /// when nothing was sent.
     async fn send(&mut self, entries: &[&Entry], request: impl Fn(u32, &Entry) -> Vec<u8>) -> Result<Batch, Error> {
         let mut batch = Batch {

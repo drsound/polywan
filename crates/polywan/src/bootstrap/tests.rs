@@ -1,5 +1,5 @@
-//! The bootstrap windows' lifecycle (design note 9 D13, AS-70's unit
-//! part): triggers, the 10-minute allowance across restarts, the record
+//! The bootstrap windows' lifecycle (AS-70's unit part): triggers, the
+//! 10-minute allowance across restarts, the record
 //! written first, the revalidation, closings, an unreadable record.
 
 use super::*;

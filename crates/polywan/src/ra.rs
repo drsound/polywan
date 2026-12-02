@@ -7,7 +7,7 @@
 //! advertisements has one entry per window however many arrive, with the
 //! latest router lifetime and its receipt time, so that the daemon
 //! re-reads the tables of the interface's advertised default routes and
-//! follows a retained gateway's validity (FR-DISC-3, PK12-D6). A window's
+//! follows a retained gateway's validity (FR-DISC-3). A window's
 //! entries go as one report. A zero lifetime is reported at once, the
 //! first of each interface in a window (later ones wait for the window's
 //! report, at most 100 ms); the window's report then carries the latest
@@ -51,7 +51,7 @@ const WINDOW: Duration = Duration::from_millis(100);
 /// Beyond it, further routers of that interface in the window are dropped (their interfaces' tables are still
 /// re-read through the pairs reported); a zero lifetime among them is
 /// reported for its interface as an overflow, which ends the gateways
-/// learnt from advertisements there (Codex PK12A-C16): a revocation is
+/// learnt from advertisements there: a revocation is
 /// never lost, and an on-link sender able to flood could forge one anyway.
 const PAIRS: usize = 256;
 
@@ -155,7 +155,7 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::Sender<Vec<Advertisement>>) {
                 let received_ms = crate::state::boottime_ms().unwrap_or(0);
                 let mut now = Vec::new();
                 // Every receipt counts towards the batch, a failed one too,
-                // and only an emptied socket skips the yield (Mythos I10).
+                // and only an emptied socket skips the yield.
                 let mut emptied = false;
                 while read < crate::probe::BATCH {
                     let (len, from, hops) = match guard.try_io(|fd| receive(fd.get_ref(), &mut buf)) {
@@ -175,7 +175,7 @@ async fn listen(fd: AsyncFd<Socket>, tx: mpsc::Sender<Vec<Advertisement>>) {
                         // advertisement of the window already revoked or
                         // its interface's first went already: the kernel
                         // deletes the route as it processes the
-                        // advertisement (Fable PK12A-F17). The same channel
+                        // advertisement. The same channel
                         // keeps the order of the window's later report.
                         if window.add(a) {
                             now.push(a);

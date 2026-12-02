@@ -57,8 +57,8 @@ pub async fn run(cfg: &Config, state_dir: &StateDir) -> Result<()> {
     }
     let client = Client::new().context("netlink socket")?;
     // The uplinks' devices keep their gateway routes of main out of the
-    // view, as the daemon's (design note 9 D2, PK9-F37), identified by the
-    // daemon's matcher (Fable PK9-F39).
+    // view, as the daemon's, identified by the
+    // daemon's matcher.
     let scope = Scope {
         polywan_tables: layouts.iter().map(|(l, _)| l.tables()).collect(),
         identities: crate::identify::blocks_of(cfg),

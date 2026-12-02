@@ -137,7 +137,7 @@ fn other_transports_are_not_pppoe() {
     assert_eq!(finding(&[], "plugin pppoe.so nic-eth0 notty", None), not);
 }
 
-/// Codex PK11-D15: what `~/.ppprc` could change is unidentified while it
+/// What `~/.ppprc` could change is unidentified while it
 /// cannot be read; a transport on the command line or in the files it
 /// names comes after it.
 #[test]
@@ -192,8 +192,8 @@ fn what_cannot_be_read_is_unidentified() {
     assert_eq!(finding(&system, "file /srv/ppp.conf", None), pppoe("eth1"));
 }
 
-/// The process that wrote a file and the files it read (Codex PK11-D14,
-/// PK11-D15): a pid reused after its file was written, a file changed since
+/// The process that wrote a file and the files it read: a pid reused after
+/// its file was written, a file changed since
 /// the process started, another interface or link named, are unidentified;
 /// a clock set since widens the comparison.
 #[test]

@@ -1,6 +1,6 @@
 //! The capability manifest of the `vm` level's targets
-//! (`tests/vm/targets/capabilities.toml`, pkg8-design.md PK8-D8, PK8-D15,
-//! PK8-D21): what each target has, so that a case selects its targets by
+//! (`tests/vm/targets/capabilities.toml`): what each target has,
+//! so that a case selects its targets by
 //! capability rather than by name, and the guest's side of the checks
 //! that prove it (`vm_targets_match_their_description`): every declared
 //! capability is exercised on the machine, so that a manifest that lies
@@ -119,7 +119,7 @@ pub enum FirewallState {
     Inactive,
 }
 
-/// How a PPPoE line is configured on the target (PK8-D21): its supported
+/// How a PPPoE line is configured on the target: its supported
 /// configuration, which the scenario cases use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -872,8 +872,8 @@ pub struct PppoeSession {
 /// `caps.pppoe`: a PPPoE session from the distribution's PPP stack (its
 /// pppd, its PPPoE plugin, the kernel's PPPoE) against the fixture's
 /// provider C, over line C's wire: the stack every PPPoE configuration
-/// of PK8-D21 runs on. (The configuration itself, NetworkManager's,
-/// ifupdown's or a pppd unit, is the packaged-unit case's, D8 6.) Run
+/// runs on. (The configuration itself, NetworkManager's,
+/// ifupdown's or a pppd unit, is the packaged-unit case's.) Run
 /// from a macvlan of the router-side NIC in a scratch namespace, as the
 /// fixture's probes, so that nothing of the machine's own changes.
 pub fn pppoe_session(_: ()) -> Result<PppoeSession> {

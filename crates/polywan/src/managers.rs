@@ -1,6 +1,6 @@
 //! The managers' reader (design note `core-gate-nm-reader.md`, settled at
-//! the core gate; design note 9 D14): a read-only connection to the system
-//! message bus, when one exists, reads NetworkManager's connectivity check
+//! the core gate): a read-only connection to the system message bus, when
+//! one exists, reads NetworkManager's connectivity check
 //! settings (FR-KS-13). It runs in its own task on the I/O runtime and
 //! feeds the State's inbox; it never delays readiness or a pass.
 //! NetworkManager is read at the start, when its name changes owner, on
@@ -10,7 +10,7 @@
 //! NetworkManager, a failed call or an expired deadline make the view
 //! unknown, which raises nothing.
 //!
-//! Package 12 (design note 12 D11, PK12-D12, D13, D18) adds each
+//! Package 12 adds each
 //! NetworkManager device's connectivity (FR-PORTAL-3, FR-PROBE-6) and DNS
 //! servers, systemd-resolved's per-link servers (`DNSEx`, `DNS` before
 //! v247), and the per-interface records of the file sources: Debian's
@@ -54,7 +54,7 @@ const RESOLVED: &str = "org.freedesktop.resolve1";
 const RESOLVED_PATH: &str = "/org/freedesktop/resolve1";
 const RESOLVED_MANAGER: &str = "org.freedesktop.resolve1.Manager";
 
-/// The file sources (design note 12 D11, PK12-D13): Debian's resolvconf
+/// The file sources: Debian's resolvconf
 /// records, openresolv's (`keys` in current releases, `interfaces` in
 /// older ones and kept by current ones for compatibility), dhcpcd's own
 /// when no resolvconf runs, each one file per record named after its
@@ -66,7 +66,7 @@ pub const DHCPCD_DIR: &str = "/run/dhcpcd/hook-state/resolv.conf";
 pub const PPP_FILE: &str = "/etc/ppp/resolv.conf";
 
 /// The records' suffixes after an interface's name, as their producers
-/// write them (PK12-D18): dhclient's Debian hooks (`.dhclient`,
+/// write them: dhclient's Debian hooks (`.dhclient`,
 /// `.ip6.dhclient`), ifupdown (`.inet`, `.inet6`), dhcpcd (`.dhcp`,
 /// `.dhcp6`, `.ra`, and `.static` for its configured servers, as ifupdown's
 /// `.inet` are), pppd's Debian hook (`.pppd`); openresolv's hooks write the
@@ -229,7 +229,7 @@ async fn read(c: &zbus::Connection, devices: bool) -> zbus::Result<NetworkManage
     })
 }
 
-/// NetworkManager's devices by IP interface (PK12-D12): connectivity per
+/// NetworkManager's devices by IP interface: connectivity per
 /// family (unknown before 1.16) and the DNS servers of the device's IPv4
 /// (`NameserverData`, `Nameservers` before 1.14) and IPv6 configurations.
 /// An IP interface two devices claim is left out.
@@ -244,8 +244,7 @@ async fn devices(c: &zbus::Connection, nm: &zbus::Proxy<'_>) -> zbus::Result<BTr
         read.extend(futures_util::future::join_all(reads).await);
     }
     let mut found: BTreeMap<String, Option<Device>> = BTreeMap::new();
-    // A device read that fails (one removed meanwhile) leaves the others'
-    // (PK12-D12, Codex PK12C-C5).
+    // A device read that fails (one removed meanwhile) leaves the others'.
     for (interface, device) in read.into_iter().filter_map(|r| match r {
         Ok(d) => d,
         Err(e) => {
@@ -385,8 +384,8 @@ pub(crate) fn nameservers(text: &str) -> Vec<IpAddr> {
 }
 
 /// Whether `dir` and every directory above it are directories owned by
-/// root that others cannot write, none a symbolic link (PK12-D13, Codex
-/// PK12C-C8): nobody but root can replace a record or a directory on the
+/// root that others cannot write, none a symbolic link: nobody but root
+/// can replace a record or a directory on the
 /// way to it.
 fn protected(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -611,7 +610,7 @@ type Streams = futures_util::stream::SelectAll<zbus::MessageStream>;
 
 /// The streams that call for a new read: the properties of NetworkManager's
 /// main interface, its devices and their IP configurations, and
-/// systemd-resolved's manager (PK12-D12, CG-R11); the owners of both names.
+/// systemd-resolved's manager (CG-R11); the owners of both names.
 async fn streams(c: &zbus::Connection) -> zbus::Result<(Streams, Streams)> {
     let mut changed = Vec::new();
     for (sender, interface) in [
@@ -671,8 +670,7 @@ impl Reader {
     }
 
     /// Asks for a read whose view carries at least the generation returned:
-    /// evidence read before is older (a device recreated meanwhile, Codex
-    /// PK12C-C12).
+    /// evidence read before is older (a device recreated meanwhile).
     pub fn ask_fresh(&self) -> u64 {
         let g = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.ask();
@@ -690,7 +688,7 @@ pub fn spawn(handle: &tokio::runtime::Handle, done: mpsc::Sender<Item>) -> Reade
 
 async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>, generation: Arc<AtomicU64>) {
     let current = move || generation.load(Ordering::SeqCst);
-    // Namespace scenarios run no message bus (design note 12 D11).
+    // Namespace scenarios run no message bus.
     if let Some(path) = crate::test_hooks::managers_file() {
         return test_view(path, asked, done, current).await;
     }
@@ -749,8 +747,8 @@ async fn run(mut asked: mpsc::Receiver<()>, done: mpsc::Sender<Item>, generation
                     _ => break,
                 },
                 m = owner.next() => match m {
-                    // Only the bus's own signal (Mythos L1: a peer's
-                    // unicast copy would force a read at every message).
+                    // Only the bus's own signal (a peer's unicast copy
+                    // would force a read at every message).
                     Some(Ok(m)) if !crate::groups::manager::from_bus(&m) => {}
                     Some(Ok(_)) => due = Some(tokio::time::Instant::now()),
                     _ => break,
@@ -838,7 +836,7 @@ async fn test_view(
     }
 }
 
-/// The uplink a record named `record` belongs to (PK12-D18): exactly one
+/// The uplink a record named `record` belongs to: exactly one
 /// uplink's current interface name, alone or followed by a producer's
 /// suffix; none when no name or several fit (dotted names such as VLANs
 /// included).
@@ -931,7 +929,7 @@ fn on_link(system: &System, index: u32, server: IpAddr) -> bool {
 /// single-tier strategy with `last_resort = "block"`. Every local policy
 /// names whose connections it routes, and PolyWAN does not know which
 /// program forwards DNS: the first matching policy of any sender counts,
-/// as FR-COEX-5 orders them by the server alone (Codex PK12C-C4).
+/// as FR-COEX-5 orders them by the server alone.
 pub fn pinned(cfg: &Resolved, uplink: UplinkId, server: IpAddr) -> bool {
     let family = Family::of(server);
     let Some(p) = cfg

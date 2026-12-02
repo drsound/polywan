@@ -1,4 +1,4 @@
-//! The record's reading and attribution (design note 9 D10, D11, D18):
+//! The record's reading and attribution:
 //! both nft versions' listings, counts across a table replacement and an
 //! element's return, the 10 minutes, each report's choice and texts.
 
@@ -251,7 +251,7 @@ fn each_destination_has_one_report() {
     );
     assert_eq!(c(&key("192.0.2.7", "udp", Some(1194), 0), &on), Attribution::Undeclared);
     // tailscaled's unmarked attempts at its control server: TCP to the
-    // URL's port, 80 and 443 only (night decision 35).
+    // URL's port, 80 and 443 only.
     let mut v6 = on.clone();
     v6.uplinks[0].families.insert(Family::V6);
     v6.control = Some(("tailscale0".into(), "2001:db8:5::1".parse().unwrap(), [443, 80, 443]));
@@ -383,8 +383,8 @@ fn reports_are_rate_limited_and_survive_the_cut() {
     );
     let (events, _) = t.refresh(&cx, None, "");
     assert_eq!(events.len(), REPORTS);
-    // The others wait for the budget (Mythos L7: they were marked reported
-    // and never had their event).
+    // The others wait for the budget (they were marked reported and never
+    // had their event).
     t.read(
         at(10),
         &listing("rejected_output_v4", 1, &elems(0, 40), false),
@@ -431,7 +431,7 @@ fn a_reported_destination_stays_reported_when_the_cut_drops_it() {
 #[test]
 fn a_replaced_table_is_told_by_its_handle_not_its_sets() {
     // The kernel numbers sets per table: a table deleted and created again
-    // with the same layout gives its sets the same handles (PK9-R15).
+    // with the same layout gives its sets the same handles.
     let listing = |table: u64, packets: u64| {
         serde_json::json!({"nftables":[
             {"table":{"family":"inet","name":"polywan","handle":table}},

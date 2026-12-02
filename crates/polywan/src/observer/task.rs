@@ -1,4 +1,4 @@
-//! The Observer task (SPEC.md §12.2, design note 7 D2): it owns the
+//! The Observer task (SPEC.md §12.2): it owns the
 //! subscribed rtnetlink and nftables sockets, the Router Advertisement
 //! listener's channel and the dump socket, and forwards to the State, in
 //! order, the notifications, the results of the dumps the State requests
@@ -13,9 +13,9 @@
 //! needs to apply an acknowledged mutation to its view, and never re-adds
 //! one that a third party removed meanwhile. The drain stops at a marker
 //! whose answer the kernel queues behind what was queued when the
-//! completion arrived, so that sustained notifications cannot prolong it
-//! (PK7-D14). While a dump runs the subscription is not read: the
-//! notifications received meanwhile follow the dump's result.
+//! completion arrived, so that sustained notifications cannot prolong it. While
+//! a dump runs the subscription is not read: the notifications received
+//! meanwhile follow the dump's result.
 
 use tokio::sync::mpsc;
 use tracing::debug;
@@ -33,7 +33,7 @@ use super::{Reread, View};
 const BATCH: usize = 1000;
 
 /// The Router Advertisement reports forwarded at most in one item, beside
-/// a subscription's item too, so that they cannot hold the loop (PK7-R8):
+/// a subscription's item too, so that they cannot hold the loop:
 /// one item, so one pass of the State, however many reports wait (19h C1).
 const ADVERTISEMENTS: usize = 64;
 
@@ -49,8 +49,8 @@ pub enum Request {
         scope: Scope,
         tables: Vec<Reread>,
     },
-    /// The rules of both families (PK7-D17); those of `absent` that the
-    /// first dump lacks are confirmed by a second one (PK7-D24).
+    /// The rules of both families; those of `absent` that the
+    /// first dump lacks are confirmed by a second one.
     Rules {
         absent: Vec<crate::netlink::msg::ObservedRule>,
     },
@@ -67,12 +67,12 @@ pub enum Observed {
     Reread(Result<super::Tables, KernelError>),
     Rules(Result<Vec<netlink_packet_route::RouteNetlinkMessage>, KernelError>),
     /// Router Advertisements arrived from routers on interfaces (one entry
-    /// per window and pair, PK12-D6), in the order reported.
+    /// per window and pair), in the order reported.
     RouterAdvertisements(Vec<crate::ra::Advertisement>),
     Nftables(nftables::Event),
     Executed(Executed),
     /// An `nft` child of PolyWAN's ended, and whether it succeeded; the
-    /// transactions it committed were forwarded before this (PK7-D15).
+    /// transactions it committed were forwarded before this.
     Retired(u32, bool),
 }
 
@@ -91,7 +91,7 @@ pub struct Observer {
 /// the bounded items of a drain, it keeps forwarding nftables notifications
 /// (FR-KS-8's repair does not wait for a dump) and takes the requests that
 /// arrive: a token is acknowledged at once when no work is queued before
-/// it, otherwise it waits behind that work (IMPL-12, PK7-D14).
+/// it, otherwise it waits behind that work (IMPL-12).
 pub async fn run(
     mut o: Observer,
     mut requests: mpsc::Receiver<Request>,
@@ -109,7 +109,7 @@ pub async fn run(
     // Requests taken while busy, in their order.
     let mut queued: std::collections::VecDeque<Request> = std::collections::VecDeque::new();
     // A token is acknowledged at once only when no work precedes it: no
-    // request queued and no retirement pending (IMPL-12, PK7-D28).
+    // request queued and no retirement pending (IMPL-12).
     macro_rules! take {
         ($r:expr, $idle:expr) => {
             match $r {
@@ -122,7 +122,7 @@ pub async fn run(
     // acknowledgement, so before the child could end: they are forwarded
     // first, up to the marker, then its retirement; between the bounded
     // items the requests are taken, and the routing notifications
-    // forwarded unless a dump runs (PK7-D14, PK7-D27).
+    // forwarded unless a dump runs.
     macro_rules! retire {
         ($pid:expr, $succeeded:expr, $routes:expr) => {{
             if let Err(e) = o.nftables.mark() {
@@ -154,7 +154,7 @@ pub async fn run(
                     None => return Ok(()),
                 },
                 // Before the notifications, which can stay ready: a pending
-                // retirement holds back applications (PK7-D28).
+                // retirement holds back applications.
                 Some((pid, succeeded)) = o.retired.recv() => {
                     retire!(pid, succeeded, true);
                     None
@@ -162,7 +162,7 @@ pub async fn run(
                 // After an item of either subscription, one bounded item of
                 // the other and the waiting advertisements: a stream on one
                 // socket (a routing daemon's churn, a blocklist's set
-                // elements) never starves the other (PK7-R2).
+                // elements) never starves the other.
                 n = o.routes.next() => {
                     let first = n.map_err(|e| format!("netlink subscription: {e}"))?;
                     let mut all = vec![first];
@@ -188,7 +188,7 @@ pub async fn run(
         };
         let Some(r) = request else { continue };
         if let Request::Token(t) = r {
-            // Behind the retirements already pending (PK7-D28).
+            // Behind the retirements already pending.
             while let Ok((pid, succeeded)) = o.retired.try_recv() {
                 retire!(pid, succeeded, true);
             }
@@ -220,7 +220,7 @@ pub async fn run(
                         biased;
                         r = &mut fut => break r,
                         // A retirement waits neither for the dump nor
-                        // behind notifications that stay ready (PK7-D28).
+                        // behind notifications that stay ready.
                         Some((pid, succeeded)) = o.retired.recv() => retire!(pid, succeeded, false),
                         e = o.nftables.next() => {
                             let e = e.map_err(|e| format!("nftables subscription: {e}"))?;

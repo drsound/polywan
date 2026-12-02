@@ -1,6 +1,6 @@
 //! The availability decisions of startup and reload (FR-GRP-1,
-//! Availability; design note 14 D6, F1): the child's test when the
-//! configuration has groups (or only `bpf` when offload alone needs it,
+//! Availability): the child's test when the configuration has groups
+//! (or only `bpf` when offload alone needs it,
 //! for the TCX query), the system bus's socket for `unit` groups, and what
 //! they make of startup and of a reload.
 

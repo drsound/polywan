@@ -178,7 +178,7 @@ fn one_device_named_by_two_blocks_matches_neither() {
     assert!(i.conflicts.is_empty());
 }
 
-/// FR-KS-1 (Mythos L3): the devices of an uplink's identity conflict are
+/// FR-KS-1: the devices of an uplink's identity conflict are
 /// guarded by the kill switch, attributed to the first uplink claiming
 /// them; one a downlink also claims, or whose name the configuration would
 /// refuse, is left out, the downlink's reported.

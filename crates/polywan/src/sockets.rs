@@ -1,5 +1,5 @@
-//! FR-ROUTE-10's sockets carrying mark bits outside PolyWAN's field
-//! (design note 9 D9 as amended in round 1, PK9-D10, PK9-D18): the kernel's
+//! FR-ROUTE-10's sockets carrying mark bits outside PolyWAN's field:
+//! the kernel's
 //! socket tables (`netlink::sockdiag`), their owners found by the inode in
 //! `/proc/PID/fd` within a global budget, rotating over the processes
 //! across scans, and the `foreign_mark_socket` findings. A program is named
@@ -144,7 +144,7 @@ pub fn owners(inodes: &BTreeSet<u32>) -> BTreeMap<u32, Vec<Owner>> {
         let name =
             fs::read_to_string(format!("/proc/{pid}/comm")).map_or_else(|_| "?".to_owned(), |c| sanitise(&c, 16));
         let unit = unit(pid);
-        // The same process still holds the descriptor (PK9-D18).
+        // The same process still holds the descriptor.
         if start_time(pid) != Some(born) {
             continue;
         }
@@ -250,7 +250,7 @@ fn holders(owners: &[Owner]) -> String {
 
 /// The connected sockets with bits outside `field` whose holders the read
 /// found: the evidence that names the program behind a rejected
-/// destination of the same tuple and mark (FR-KS-9, PK9-D18).
+/// destination of the same tuple and mark (FR-KS-9).
 pub fn marked(field: u32, sockets: &[Socket], owners: &BTreeMap<u32, Vec<Owner>>) -> Vec<crate::record::Marked> {
     sockets
         .iter()

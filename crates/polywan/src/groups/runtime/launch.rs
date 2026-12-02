@@ -1,4 +1,4 @@
-//! The groups task's launch attachments (FR-GRP-3, design note 15 D3–D7).
+//! The groups task's launch attachments (FR-GRP-3).
 //!
 //! A launch attachment is an ordinary attachment `(group, cgroup_id)` of a
 //! launcher group, pinned and recorded with its path. It differs from a
@@ -9,8 +9,7 @@
 //!   the order attach, record, pin (D5), and acknowledged only after the
 //!   requester is revalidated; a request's own fresh attachment is removed
 //!   when the revalidation fails, a reused one stays (F7). A failure is
-//!   answered and reported once, never retried in the background (D7 b,
-//!   night decision 43).
+//!   answered and reported once, never retried in the background.
 //! - **Verification.** It is verified by the watcher's events (a removed
 //!   scope gives its parent's `IN_DELETE`, M5), by full reconciliations and
 //!   at the start, never by every pass (D7 a). Events are hints: an

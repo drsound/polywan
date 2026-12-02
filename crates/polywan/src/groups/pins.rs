@@ -1,4 +1,4 @@
-//! The pins of the group links (FR-GRP-1, design note 14 D3, D4): the
+//! The pins of the group links (FR-GRP-1): the
 //! directory `/sys/fs/bpf/polywan/`, the names, the inventory, the
 //! inspection of a pinned link through the kernel's `fdinfo` of its
 //! descriptor, the verdict (adopt, remove, or unknown) and the removal.

@@ -1,4 +1,4 @@
-//! The lease service (PK8-D16): the one actor on the driving host that
+//! The lease service: the one actor on the driving host that
 //! owns a machine's power for a case.
 //!
 //! The driver (a case) starts it as a transient unit, `systemd-run --unit
@@ -284,7 +284,7 @@ pub fn serve(a: ServeArgs) -> Result<()> {
         Some(addr) => match netconsole(addr, &a.results.join("netconsole.log"), stop.clone()) {
             Ok(h) => Some(h),
             Err(e) => {
-                // Best effort (PK8-D14): the case goes on without it.
+                // Best effort: the case goes on without it.
                 log.say(&format!("no netconsole collector on {addr}: {e:#}"));
                 None
             }

@@ -165,7 +165,7 @@ fn the_backlog_keeps_the_most_recent_changes_and_its_snapshot_in_progress() {
     let snap = s.start(at(MIN), id("x")).unwrap();
     assert_eq!(snap.contents.changes.len(), 51);
     // More than the budget while it runs: the snapshot stays whole in the
-    // state (Codex PK13B-C2), the oldest arrivals go, counted.
+    // state, the oldest arrivals go, counted.
     for _ in 0..3 {
         batch(&mut s, MIN + 1);
     }
@@ -512,9 +512,9 @@ fn the_summary_takes_the_open_batch_that_carries_outage_ended() {
     assert_eq!(lines(&s.waiting[0].contents), ["outage_ended"]);
 }
 
-/// A backlog older than the boot keeps its schedule's phase (Codex
-/// PK13B-C10): failing for an hour, rebooted, the next retry after a
-/// failure is at 75 min, not at 1 min.
+/// A backlog older than the boot keeps its schedule's phase: failing
+/// for an hour, rebooted, the next retry after a failure is at 75
+/// min, not at 1 min.
 #[test]
 fn a_reboot_keeps_the_schedule_phase_of_an_old_backlog() {
     let mut s = State::new("b1");
@@ -538,7 +538,7 @@ fn a_reboot_keeps_the_schedule_phase_of_an_old_backlog() {
     assert_eq!(s.backlog.as_ref().unwrap().due.boot, 10_000 + 14 * MIN);
 }
 
-/// The State's records merged in identifier order (Codex PK13B-C3): an
+/// The State's records merged in identifier order: an
 /// ended outage never seen, beside a newer open one, starts its recovery.
 #[test]
 fn an_unseen_ended_outage_beside_a_newer_open_one_is_not_lost() {
@@ -550,9 +550,9 @@ fn an_unseen_ended_outage_beside_a_newer_open_one_is_not_lost() {
     assert_eq!(s.outages.len(), 2);
 }
 
-/// `outage_ended` read before the State's decision (two channels, Codex
-/// PK13B-C21), with a coalescing window of 0: held, then composed into
-/// the summary once the decision arrives; after a restart without the
+/// `outage_ended` read before the State's decision (two channels), with
+/// a coalescing window of 0: held, then composed into the summary once
+/// the decision arrives; after a restart without the
 /// decision, an ordinary batch again.
 #[test]
 fn an_outage_ended_batch_read_before_the_decision_waits_for_it() {

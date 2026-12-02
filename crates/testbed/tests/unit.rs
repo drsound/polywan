@@ -624,7 +624,7 @@ fn previous_end(f: &polywan::Polywan) -> Result<(String, Option<String>)> {
 
 /// Waits for a keep-alive of the running main process: systemd's record of
 /// the last one grows while the same process runs (readiness alone sets it
-/// once, a failure clears it: Codex PK13A-C5, PK13A-C8).
+/// once, a failure clears it).
 fn keepalive(t: &testbed::Topology, unit: &testbed::unit::Unit) -> Result<()> {
     let pid = unit.main_pid()?.context("a main process")?;
     let stamp = || -> Result<u64> { Ok(unit.property("WatchdogTimestampMonotonic")?.parse()?) };
@@ -699,7 +699,7 @@ fn as86_a_stall_trips_the_watchdog_and_restarts() -> Result<()> {
     stall.clear()?;
     assert!(took <= Duration::from_secs(9), "SIGABRT {took:?} after the stall");
     // The removal after the exit (FR-OFL-9), before the restart (8 s
-    // later): absent while no restart has begun (Codex PK13A-C9).
+    // later): absent while no restart has begun.
     t.wait_for("the removal after the exit", Duration::from_secs(5), || {
         anyhow::ensure!(
             unit.property("NRestarts")? == "0",
@@ -806,7 +806,7 @@ fn as86_startup_and_stop_stalls_are_bounded_by_their_timeouts() -> Result<()> {
     })
     .with_context(report)?;
     // While it starts, no keep-alive reaches systemd (its record is read
-    // before the start ends: systemd clears it then, Fable PK13A-F1).
+    // before the start ends: systemd clears it then).
     let began = std::time::Instant::now();
     while began.elapsed() < Duration::from_secs(6) {
         assert_eq!(unit.property("ActiveState")?, "activating", "{}", report());
@@ -836,7 +836,7 @@ fn as86_startup_and_stop_stalls_are_bounded_by_their_timeouts() -> Result<()> {
     std::thread::sleep(Duration::from_millis(200));
     // A stop the daemon begins itself (a SIGTERM not from systemd): its
     // STOPPING=1 disarms the watchdog (3 s), so the stall ends at the stop
-    // timeout (5 s), not by the watchdog (Fable PK13A-F2).
+    // timeout (5 s), not by the watchdog.
     let pid = unit.main_pid()?.context("a main process")?;
     let began = std::time::Instant::now();
     testbed::netns::host("kill", ["-TERM", &pid.to_string()])?;

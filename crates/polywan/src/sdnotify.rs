@@ -120,7 +120,7 @@ impl Notifications {
             return false;
         }
         match self.notifier.send(&message) {
-            // READY=1 counts as delivered only when sent (Codex PK13-D2):
+            // READY=1 counts as delivered only when sent:
             // the keep-alives follow it.
             Sent::Again => true,
             sent => {

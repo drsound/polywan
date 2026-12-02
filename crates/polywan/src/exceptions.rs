@@ -9,7 +9,7 @@
 //! uplinks' while it is (once its rules are installed); IPv4 needs
 //! nothing, its suppression using the matched route's prefix. With the
 //! kill switch off nothing is deleted: legitimate path MTUs would be lost
-//! with forged ones (owner, 2026-11-25).
+//! with forged ones.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv6Addr};

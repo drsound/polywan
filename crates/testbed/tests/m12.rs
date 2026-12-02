@@ -927,7 +927,7 @@ fn as92_discovery_findings_appear_and_end() -> Result<()> {
     // The carrier toggled from the provider's side (IPv6 starts over at
     // its return): an administrative `down` of wanb would delete its
     // connected route, which ends B's IPv4 last gateway for good when the
-    // daemon reads the link between the two (FR-DISC-3, PK12-D5; seen in a
+    // daemon reads the link between the two (FR-DISC-3; seen in a
     // slower machine), not what a line's carrier loss does.
     ends(&t, &f, Code::Ipv6GatewayMissing, "b/ipv6", || {
         r.sysctl(&["net.ipv6.conf.wanb.accept_ra=2"])?;
@@ -1412,7 +1412,7 @@ fn as95_metrics_follow_the_status_and_a_reload() -> Result<()> {
     Ok(())
 }
 
-/// AS-93 (FR-EV-1 as amended; Codex PK17B-1, PK17B-7): `config_reloaded`
+/// AS-93 (FR-EV-1 as amended): `config_reloaded`
 /// follows each committed reload's application. With the Reconciler's
 /// kernel operation stalled, a first reload's route change is in flight
 /// (its generation set) and every later pass waits for it; a second reload

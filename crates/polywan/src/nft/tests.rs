@@ -613,7 +613,7 @@ fn ruleset_properties_hold_for_random_configurations() {
     }
 }
 
-/// FR-OFL-4's properties of the offload objects (design note 11 D2): the
+/// FR-OFL-4's properties of the offload objects: the
 /// only `flow add` is `ofl_add`'s; every rule that reaches it holds the
 /// evidence of both directions for its pair, of its family and protocol,
 /// and a test of the field; only the admission chain's established
@@ -799,7 +799,7 @@ fn an_ipv4_only_plan_has_no_ipv6_offload_object() {
     }
 }
 
-/// FR-OFL-5 (design note 11 D4): the retirement flushes and deletes every
+/// FR-OFL-5: the retirement flushes and deletes every
 /// offload chain, deletes every evidence set and the flowtable, then
 /// creates exactly the table's offload objects again; never the failure
 /// counters, never another object.
@@ -934,7 +934,7 @@ fn retirement_recreates_only_the_offload_objects() {
     assert!(!Change::RemoveOffload.carries_offload());
 }
 
-/// The removal by fixed names (FR-OFL-9, design note 11 D10): the
+/// The removal by fixed names (FR-OFL-9): the
 /// admission and evidence base chains and `ofl_add` flushed, the flowtable
 /// deleted, whatever the configuration; the table record keeps the rest of
 /// the table after it.
@@ -1207,7 +1207,7 @@ fn transport_masks_are_fixed_per_overlay_type() {
     assert_eq!(m(0xff), [0xffff_ff00, 0x00ff_0000]);
 }
 
-/// FR-OFL-7 (design note 11 D7): a table that differs only in its offload
+/// FR-OFL-7: a table that differs only in its offload
 /// objects (suspended, resumed, another device list) is told apart from
 /// any other difference.
 #[test]
@@ -1249,9 +1249,9 @@ fn forwarded_sets_are_derived_from_the_rules() {
     );
 }
 
-/// A difference of the offload objects alone (FR-OFL-7; Codex
-/// PK11B-T81..T85): the table without its objects is the table generated
-/// without offload, so that their removal by name leaves the record the
+/// A difference of the offload objects alone (FR-OFL-7): the table
+/// without its objects is the table generated without offload, so that
+/// their removal by name leaves the record the
 /// planner wants; their change deletes every offload chain and evidence
 /// set of the inventory and of the new objects (added or declared first,
 /// so that a missing one changes nothing), never the flowtable (the
@@ -1402,9 +1402,9 @@ fn a_downlink_without_its_device_matches_nothing() {
 
 /// FR-DISC-1, AS-82: another device under a listed name changes the
 /// objects' incarnations only: the structure differs (the objects alone are
-/// re-created, never by an elements transaction, Codex PK12T-C5) while
+/// re-created, never by an elements transaction) while
 /// what the kernel lists does not (the kill switch's repair priority and
-/// the retirement see none, Fable PK12T-F1).
+/// the retirement see none).
 #[test]
 fn an_incarnation_changes_the_objects_not_the_structure() {
     let (cfg, mut snap) = offload_golden();
@@ -1427,7 +1427,7 @@ fn an_incarnation_changes_the_objects_not_the_structure() {
         Some(Change::Retire(_))
     ));
     // Never an elements transaction, which would record the new device as
-    // hooked without re-creating the flowtable (Codex PK12T-C5).
+    // hooked without re-creating the flowtable.
     assert!(matches!(
         Change::between(Some(&before), &after, false),
         Change::Replace(_)

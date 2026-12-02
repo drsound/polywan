@@ -1,5 +1,5 @@
-//! FR-ROUTE-10's detections over the observed rules and routes (design
-//! note 9 D8): other software's lookup rules after PolyWAN's final guard,
+//! FR-ROUTE-10's detections over the observed rules and routes: other
+//! software's lookup rules after PolyWAN's final guard,
 //! main-table default and short routes PolyWAN's rules never use, an
 //! undeclared WireGuard device marking inside the PolyWAN field. Pure:
 //! startup, online `check-config` and every pass evaluate them; they never
@@ -83,9 +83,8 @@ fn tailscale_bypass(r: &ObservedRule) -> Option<u32> {
 /// Lookup rules of other software after PolyWAN's final guard
 /// (`foreign_rule_after_guard`), in the managed families, and, with the
 /// kill switch on, after the unmanaged-family tail's guard in the others
-/// (FR-KS-6). Not reported
-/// (PK9-R10), each rule identified by its whole shape and family: the
-/// kernel's rules at their priorities; the rules of a declared overlay's
+/// (FR-KS-6). Not reported, each rule identified by its whole shape and family:
+/// the kernel's rules at their priorities; the rules of a declared overlay's
 /// tool: tailscaled's (its bypass mark's lookups of `main` and `default`,
 /// the unconditional lookup of its table) while its overlay is derived, and
 /// a declared WireGuard overlay's automatic mode, which

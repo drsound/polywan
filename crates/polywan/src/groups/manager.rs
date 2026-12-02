@@ -1,4 +1,4 @@
-//! The system manager connection (FR-GRP-1, design note 14 D7 as settled
+//! The system manager connection (FR-GRP-1 as settled
 //! on 2026-11-12, SPEC 8d60caa): one connection to systemd through the
 //! system message bus, of its own (package 12's read-only reader keeps
 //! its own), subscribed to the manager's signals. It resolves the units
@@ -497,7 +497,7 @@ async fn streams(c: &zbus::Connection) -> zbus::Result<(Streams, zbus::MessageSt
         .build()?;
     let owner = zbus::MessageStream::for_match_rule(rule, c, std::num::NonZeroUsize::new(16)).await?;
     // The manager's unique name, asked once its owner changes are watched:
-    // the manager's signals are taken only from it (Mythos L1).
+    // the manager's signals are taken only from it.
     let current = c
         .call_method(
             Some(BUS),
@@ -518,7 +518,7 @@ const BUS: &str = "org.freedesktop.DBus";
 /// Whether a message was sent by the bus itself. A match rule's sender
 /// that is a well-known name is not checked by zbus, and any peer may send
 /// a unicast signal with the bus's interface and member: the header's
-/// sender, which the bus stamps, is the only proof (Mythos L1).
+/// sender, which the bus stamps, is the only proof.
 pub(crate) fn from_bus(m: &zbus::Message) -> bool {
     m.header().sender().is_some_and(|s| s.as_str() == BUS)
 }
@@ -566,7 +566,7 @@ struct Shared {
 /// The manager's signals count only from the unique name that owns its
 /// well-known one (`current`, learnt when the owner changes; unknown, every
 /// sender counts: a forged one only causes reads). Owner changes count only
-/// from the bus itself (Mythos L1).
+/// from the bus itself.
 async fn forward(
     mut signals: Streams,
     mut owner: zbus::MessageStream,
@@ -1083,7 +1083,7 @@ impl Manager {
 mod tests {
     use super::*;
 
-    /// Mythos L1: the manager's owner change counts only from the bus
+    /// The manager's owner change counts only from the bus
     /// itself; a copy another peer sends (its unique name stamped by the
     /// bus) or a message without a sender does not.
     #[test]

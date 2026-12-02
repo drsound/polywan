@@ -1,7 +1,7 @@
-//! The groups task's watcher (design note 16 D1, D2, N1, N5, N8, R2-5):
+//! The groups task's watcher (N1, N5, N8):
 //! one inotify instance, two uses.
 //!
-//! - **Dynamic attachments' parents** (design note 15 D6): the parent of
+//! - **Dynamic attachments' parents**: the parent of
 //!   each launch or application attachment is watched, so that the
 //!   attachment's removal is found by its parent's `IN_DELETE`.
 //! - **The tree** (FR-GRP-4): active while the configuration has a usable

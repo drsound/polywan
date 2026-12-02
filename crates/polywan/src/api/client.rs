@@ -15,7 +15,7 @@ use hyper_util::rt::TokioIo;
 const MAX_RESPONSE: usize = 8 << 20;
 
 /// A reset's dry run lists up to [`crate::flows::LISTED`] candidates for
-/// each of the 63 uplink ids (PK10-R3).
+/// each of the 63 uplink ids.
 const RESET_RESPONSE: usize =
     crate::model::UplinkId::MAX as usize * crate::flows::LISTED * CANDIDATE_BYTES + MAX_RESPONSE;
 

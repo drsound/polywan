@@ -1,4 +1,4 @@
-//! Typed guest operations (PK8-D5): `polywan-testbed vm op NAME` runs in
+//! Typed guest operations: `polywan-testbed vm op NAME` runs in
 //! the guest with a [`Request`] (the run and the input, JSON) on standard
 //! input and prints one [`Reply`] line (the operation, the run, the boot it
 //! ran in, and the output or the error). The driver calls them with
@@ -45,7 +45,7 @@ pub fn main(name: &str) -> Result<()> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
     let request: Request = serde_json::from_str(&text).context("the operation's request")?;
-    // A degraded fixture fails the case at its next step (PK8-D13).
+    // A degraded fixture fails the case at its next step.
     let result = match super::fixture::gate(name).and_then(|()| dispatch(name, request.input)) {
         Ok(v) => Outcome::Ok(v),
         Err(e) => Outcome::Err(format!("{e:#}")),
@@ -280,7 +280,7 @@ fn permanent_address(m: Mac) -> Result<PermanentAddress> {
         .with_context(|| format!("no interface with {}", m.mac))?;
     let after = permaddr_after_change(&nic.name)?;
     // A veth for contrast: random address, no permanent one. Named with the
-    // prefix the targets' network managers leave alone (PK8-D18).
+    // prefix the targets' network managers leave alone.
     let _ = output("ip", &["link", "del", "tbxperm0"]);
     output(
         "ip",

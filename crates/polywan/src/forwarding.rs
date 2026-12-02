@@ -318,7 +318,7 @@ mod tests {
             down.read(i * 10_000, &BTreeMap::from([((0, Family::V4), c)]), |_| false);
         }
         assert_eq!(down.raised().count(), 0, "no path of the family up");
-        // Once raised, losing the paths does not clear it (PK6-R6).
+        // Once raised, losing the paths does not clear it.
         let mut w = Watch::default();
         w.read(0, &reading(0, 0), |_| true);
         let (t, c) = run(&mut w, 0, 7, Counts::default(), 3, false);

@@ -1,5 +1,5 @@
-//! TCX programs on the way out of a flowtable device (limit FW11, design
-//! note 14 D12, C8): BPF programs attached with `BPF_TCX_EGRESS` (Linux
+//! TCX programs on the way out of a flowtable device (limit FW11): BPF programs
+//! attached with `BPF_TCX_EGRESS` (Linux
 //! 6.6+) are not traffic-control objects, so the traffic-control reading
 //! cannot see them, and one may classify by the packet mark that
 //! accelerated packets do not receive. Each reading asks the kernel

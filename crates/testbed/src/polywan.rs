@@ -425,7 +425,7 @@ impl Polywan {
 
     /// Runs the next daemon starts (not the CLI) in a transient scope of
     /// `slice`, through `systemd-run --scope`, which replaces itself with
-    /// the daemon: a daemon inside a group's slice (night decision 40 (c)).
+    /// the daemon: a daemon inside a group's slice.
     /// After [`Polywan::use_groups`].
     pub fn run_in_slice(&mut self, t: &Topology, slice: &str) -> Result<()> {
         let wrapper = t.exec_dir()?.join("polywan-in-slice.sh");
@@ -948,7 +948,7 @@ impl Polywan {
     /// they are due: offload `active` with a pair of ends (an eligible
     /// downlink, not suspended, and another eligible interface), and the
     /// application not failing; a later report that suspends (a failed
-    /// installation, Codex PK11B-T88) ends the wait as well. Interfaces
+    /// installation) ends the wait as well. Interfaces
     /// whose rows have no eligibility yet (offload's plan not computed)
     /// keep it waiting. Then the desired state applied, or failing
     /// (`apply_failed`, a case's injected failure).

@@ -1477,8 +1477,7 @@ pub fn generate(config: &Resolved, snapshot: &Snapshot) -> Table {
     let mut flowtable = None;
     match &snapshot.offload {
         // The plan builder keeps every plan installable; a producer that
-        // did not would lose every offload object silently (Fable
-        // PK11A-F19).
+        // did not would lose every offload object silently.
         Some(plan) if !plan.installable() => tracing::warn!(
             devices = plan.devices.len(),
             "offload plan not installable (too many devices or an unlistable name): no offload object installed"
@@ -1584,7 +1583,7 @@ pub fn evidence_counter(n: usize, f: Family, p: L4, d: Direction) -> String {
     format!("ofl_f_{}_{n}_{}{}", direction_letter(d), family_digit(f), p.word())
 }
 
-/// The offload objects of a plan (FR-OFL-2, FR-OFL-4, design note 11 D2;
+/// The offload objects of a plan (FR-OFL-2, FR-OFL-4;
 /// the shape S8 and S11a validated): the flowtable, the admission chains
 /// in the forward hook and the evidence chains in postrouting, both last,
 /// the evidence sets per input slot, family, protocol and direction, and
@@ -1679,7 +1678,7 @@ impl Offload<'_> {
                         Match::CtZone(0),
                         // A tunnel that came up since the evidence was recorded,
                         // with a policy that matches before NAT, stops the
-                        // admission at once (Fable PK11C-F-IPSEC-1); one that
+                        // admission at once; one that
                         // matches after NAT the retirement of FR-OFL-5 stops.
                         Match::NoIpsecRoute,
                     ])

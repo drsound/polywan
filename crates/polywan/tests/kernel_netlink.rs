@@ -376,7 +376,7 @@ async fn planned_layout_is_installed_dumped_and_removed() {
     }
 }
 
-/// FR-ROUTE-5 (PK5-D4): the kernel keeps the members of a multipath route
+/// FR-ROUTE-5: the kernel keeps the members of a multipath route
 /// in the order written, for both families, through replacements to fewer
 /// members and back, in two tables with the same members.
 #[tokio::test]
@@ -498,7 +498,7 @@ async fn links_and_addresses_are_parsed() {
     assert_eq!(seen, ["192.0.2.2", "2001:db8:1::2"].map(String::from).into());
 }
 
-/// FR-OFL-3 (design note 11 D3) on the kernel's own link dump: the
+/// FR-OFL-3 on the kernel's own link dump: the
 /// attributes the offload's eligibility reads, and its verdicts for the
 /// device kinds a namespace can hold (a physical card is a veth here).
 #[tokio::test]
@@ -523,7 +523,7 @@ async fn offload_eligibility_reads_the_kernels_links() {
         && bridge vlan add vid 2-4094 dev ofs0 \
         && for d in ofa0 ofa1 ofb0 ofb1 ofbr oftap ofv7; do ip link set $d up; done",
     );
-    // A VLAN whose lower device stays in another namespace (PK11A-R1, F15).
+    // A VLAN whose lower device stays in another namespace.
     let mut far = unshared_sleeper();
     sh(&format!(
         "ip link add ofc0 type veth peer name ofc1 netns {pid} \
@@ -719,11 +719,11 @@ async fn nexthop_objects_are_dumped_and_notified() {
     ip("nexthop flush");
 }
 
-/// Design note 7 D2's observation fence: once a mutation is acknowledged,
+/// The observation fence: once a mutation is acknowledged,
 /// its notification is already queued on the subscribed socket, and so is
 /// that of a deletion made after the acknowledgement: draining the socket
 /// before handing the completion on shows both, in order. The drain stops
-/// at its marker: a change made after it waits for the next one (PK7-D14).
+/// at its marker: a change made after it waits for the next one.
 #[tokio::test]
 #[ignore = "needs root in a private network namespace"]
 async fn the_fence_sees_a_mutation_and_a_later_deletion() {
@@ -823,7 +823,7 @@ async fn the_fence_sees_a_mutation_and_a_later_deletion() {
     }
 }
 
-/// PK7-D28: with routing notifications queued, a token sent after a
+/// With routing notifications queued, a token sent after a
 /// pending retirement is acknowledged only once the retirement is
 /// forwarded: a pending retirement holds back the State's applications, so
 /// the heartbeat must not report progress past it (IMPL-12).
@@ -891,7 +891,7 @@ async fn a_token_waits_for_a_pending_retirement() {
     ip("route flush table 5000");
 }
 
-/// PK7-R2: a stream of routing notifications does not hold back an nftables
+/// A stream of routing notifications does not hold back an nftables
 /// transaction queued behind it (FR-KS-8's repair must not wait for the
 /// routing churn to end): it is forwarded after the next routing item, not
 /// after all of them.
@@ -964,7 +964,7 @@ async fn nftables_events_are_not_starved_by_routing_notifications() {
     ip("route flush table 5001");
 }
 
-/// Design note 9 D3: a WireGuard device read through PolyWAN's own generic
+/// A WireGuard device read through PolyWAN's own generic
 /// netlink messages, its mark and port from the first part and its peers
 /// merged across the parts of a dump too large for one message (each peer
 /// with many allowed addresses); another device's index is no WireGuard
@@ -1039,7 +1039,7 @@ async fn wireguard_devices_are_read_in_parts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The kernel's socket tables (design note 9 D9): the mark filter keeps
+/// The kernel's socket tables: the mark filter keeps
 /// the sockets with a bit outside the field, in both families and both
 /// protocols, and reports each one's mark and inode.
 #[tokio::test]
@@ -1127,8 +1127,7 @@ async fn traffic_control_classifiers_by_mark_are_read() {
         "{got:?}"
     );
     assert!(got.iter().all(|c| c.verdict == Verdict::Mark));
-    // A shared egress block: its filters come with the block's index
-    // (Codex PK11B-T56).
+    // A shared egress block: its filters come with the block's index.
     ip("link add tcd1 type dummy");
     t("qdisc add dev tcd1 egress_block 7 clsact");
     t("filter add block 7 protocol ip prio 9 handle 3 fw action pass");
@@ -1154,7 +1153,7 @@ async fn traffic_control_classifiers_by_mark_are_read() {
             .any(|c| c.object == "qdisc cake 2:" && c.what == "fwmark 0xf0"),
         "{got:?}"
     );
-    // CAKE's nat with per-host isolation (owner 2026-11-02), cleared by
+    // CAKE's nat with per-host isolation, cleared by
     // `nonat`; with per-flow isolation nothing.
     t("qdisc del dev tcd0 root");
     t("qdisc add dev tcd0 root handle 3: cake bandwidth 10mbit dual-srchost nat");

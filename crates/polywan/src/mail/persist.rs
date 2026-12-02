@@ -1,5 +1,5 @@
-//! The persisted email state (SPEC.md FR-MAIL-5, IMPL-5; Codex PK13-D11,
-//! D12): `state_dir/email`, read and validated at startup while the
+//! The persisted email state (SPEC.md FR-MAIL-5, IMPL-5):
+//! `state_dir/email`, read and validated at startup while the
 //! instance lock is held, and replaced after each change by one writer
 //! thread outside the routing executor, which coalesces the changes made
 //! while a write runs into the next one (one pending write at most) and
@@ -81,7 +81,7 @@ pub struct Writer {
 
 impl Writer {
     /// `lock`: the instance lock, held by the thread until it ends, so that
-    /// a write never outlives it (Codex PK13B-C12).
+    /// a write never outlives it.
     pub fn start(dir: &Path, lock: Option<Arc<crate::state::InstanceLock>>) -> std::io::Result<Writer> {
         let slot = Arc::new((
             Mutex::new(Slot {
@@ -123,7 +123,7 @@ impl Writer {
 
     /// Lets the thread end once the pending state is written (or its write
     /// failed), waiting for that at most `within`, never for the thread
-    /// itself (Codex PK13B-C11): a write still running past the bound
+    /// itself: a write still running past the bound
     /// completes under the instance lock, which the process holds until it
     /// exits, and the rename keeps the file whole if the exit cuts it.
     pub async fn finish(self, version: u64, within: Duration) {
@@ -193,7 +193,7 @@ fn run(path: &Path, slot: &(Mutex<Slot>, Condvar), tx: &watch::Sender<Written>) 
             Err(e) => {
                 // The file may hold anything now (a rename can succeed
                 // before the directory's fsync fails): compare with nothing
-                // until a write succeeds (Codex PK13B-C18).
+                // until a write succeeds.
                 written = None;
                 warn!("email state not persisted: {e}");
                 tx.send_replace(Written { version, ok: false });

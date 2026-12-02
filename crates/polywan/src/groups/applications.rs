@@ -1,5 +1,5 @@
-//! `polywan applications [--json]` (§9, FR-GRP-4, FR-CFG-15, design note
-//! 16 D9, C10): the applications running in the users' sessions, read
+//! `polywan applications [--json]` (§9, FR-GRP-4, FR-CFG-15): the applications
+//! running in the users' sessions, read
 //! from the control group hierarchy without the daemon, by any user.
 //!
 //! The walk visits what the daemon's tree watches ([`Place`]): each user

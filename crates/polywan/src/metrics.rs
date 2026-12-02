@@ -51,9 +51,9 @@ pub struct Totals {
     pub group_failures: BTreeMap<String, u64>,
 }
 
-/// Named nftables counters accumulated from the daemon's start (FR-MET-2,
-/// design note 17 M2): the kernel's counters restart with each replacement
-/// of the table. A reading carries its epoch (the replacements dispatched
+/// Named nftables counters accumulated from the daemon's start (FR-MET-2
+/// M2): the kernel's counters restart with each replacement of the table.
+/// A reading carries its epoch (the replacements dispatched
 /// since the start): the first reading of the start's epoch is a baseline
 /// (the counters of a table that survived the start count from there), a
 /// reading of a new epoch adds its values whole, and within an epoch each

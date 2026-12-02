@@ -167,7 +167,7 @@ pub fn write(key: &str, value: &str) -> io::Result<()> {
 /// [`read`] for the device `ifindex` that has interface name `name` now,
 /// as [`write_device`] writes: opened, the device checked, then read
 /// through the open file, so that a value read for a baseline is never
-/// another device's (Codex PK12A-C12).
+/// another device's.
 pub fn read_device(key: &str, name: &str, ifindex: u32) -> io::Result<String> {
     use std::io::Read;
     let mut f = fs::File::open(path(key)?)?;
@@ -185,9 +185,9 @@ pub fn read_device(key: &str, name: &str, ifindex: u32) -> io::Result<String> {
 /// the file is opened first and the device checked after, so that the
 /// write goes to the device checked: a rename re-registers the
 /// interface's settings (`NETDEV_CHANGENAME` in devinet and addrconf), so
-/// the open file no longer reaches another device that took the name
-/// (Codex PK12A-C9). Measured on Linux 7.1 and 6.1 for every per-device
-/// key PolyWAN sets: after a rename, a file opened before it fails reads
+/// the open file no longer reaches another device that took the name. Measured
+/// on Linux 7.1 and 6.1 for every per-device key PolyWAN sets: after a rename,
+/// a file opened before it fails reads
 /// and writes with `ENOENT` and changes neither the renamed device nor a
 /// new device with the old name.
 pub fn write_device(key: &str, value: &str, name: &str, ifindex: u32) -> io::Result<()> {
@@ -423,7 +423,7 @@ pub fn relinquish(
 /// recorded under the name it last had: its configured interface name, or
 /// for a device identified by `permanent_mac` the last matched name that
 /// `last_name` gives by permanent address, also one not yet in the
-/// manifest (FR-DISC-1, Codex PK12A-C23); they go back only when the
+/// manifest (FR-DISC-1); they go back only when the
 /// uplink leaves the configuration.
 pub fn relinquished(
     manifest: &Manifest,
@@ -431,8 +431,8 @@ pub fn relinquished(
     identification: &crate::identify::Identification,
     last_name: impl Fn(&str) -> Option<String>,
 ) -> Vec<String> {
-    // Only what the configuration still wants of such an uplink stays
-    // (Codex PK12A-C7): its family and ARP settings follow a reload.
+    // Only what the configuration still wants of such an uplink stays: its
+    // family and ARP settings follow a reload.
     let wanted: Vec<String> = if config.routing.manage_sysctls {
         desired_named(config, |id| {
             let u = config.uplink(id)?;
@@ -480,12 +480,11 @@ fn renamed_key(key: &str, old: &str, new: &str) -> Option<String> {
 }
 
 /// Moves the settings recorded under each renamed interface to its new
-/// name, for devices renamed under the same incarnation (FR-DISC-1,
-/// PK12-D20): their baselines are their own, so cleanup restores them
-/// under the names the devices have. One identification change's renames
+/// name, for devices renamed under the same incarnation (FR-DISC-1):
+/// their baselines are their own, so cleanup restores them under the
+/// names the devices have. One identification change's renames
 /// move together (a swap keeps both), and a moved record replaces one
-/// already under the new name: that name's earlier owner no longer has it
-/// (Codex PK12A-C4).
+/// already under the new name: that name's earlier owner no longer has it.
 pub fn rename(manifest: &mut Manifest, renames: &[(String, String)]) {
     for map in [&mut manifest.sysctl_set, &mut manifest.sysctl_baseline] {
         let moved: Vec<(String, String, String)> = map
@@ -497,7 +496,7 @@ pub fn rename(manifest: &mut Manifest, renames: &[(String, String)]) {
             .collect();
         // Every record of a source or destination name goes: the
         // destination's earlier owner no longer has the name, also for keys
-        // the renamed device has none of (Codex PK12A-C11).
+        // the renamed device has none of.
         let names: Vec<&str> = renames.iter().flat_map(|(o, n)| [o.as_str(), n.as_str()]).collect();
         map.retain(|k, _| !names.iter().any(|n| renamed_key(k, n, n).is_some()));
         for (_, to, v) in moved {
@@ -907,7 +906,7 @@ interface = "wan0.100"
 
     /// FR-DISC-1: a device identified by permanent address keeps its
     /// recorded settings while absent, under the name it last had, and a
-    /// rename under the same incarnation moves them (PK12-D20).
+    /// rename under the same incarnation moves them.
     #[test]
     fn identified_devices_keep_and_move_their_settings() {
         let text = CONFIG.replace("interface = \"wan0.100\"", "permanent_mac = \"02:00:00:00:00:0a\"");
@@ -932,7 +931,7 @@ interface = "wan0.100"
             "the absent device's wanted settings stay recorded under its last name"
         );
         // A last name owed to the manifest, not written yet, keeps them as
-        // well (Codex PK12A-C23).
+        // well.
         let mut pending = m.clone();
         pending.last_names.clear();
         assert_eq!(

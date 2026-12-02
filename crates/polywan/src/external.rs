@@ -941,7 +941,7 @@ pub type Assigned = (u8, Option<Family>);
 
 /// The paths the loaded table assigns, from its listing's structure: each
 /// uplink id with the family its rule is restricted to (`None`: both)
-/// (UDP recovery's removal artifacts, PK10-R14).
+/// (UDP recovery's removal artifacts).
 pub fn assigned(structure: &Value, mask: FwMask) -> Vec<Assigned> {
     let have = Chains::of_listing(structure, mask);
     have.evaluation()

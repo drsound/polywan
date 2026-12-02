@@ -527,7 +527,7 @@ pub fn lost_destinations(cfg: &Resolved, identification: &Identification, system
                 continue;
             }
             // What the policy loses: the route, or its own destination when
-            // the route is wider (PK6-R21).
+            // the route is wider.
             let net = match p.destination {
                 Some(d) if route.contains(&d) => d,
                 _ => *route,
@@ -970,7 +970,7 @@ mod tests {
             .is_empty()
         );
         // A terminal policy for one modem address, an earlier policy for
-        // that address: the wider route is not lost either (PK6-R21).
+        // that address: the wider route is not lost either.
         let narrow = config::resolved(
             &text.replace(
                 "[[policy]]\nname = \"backups\"\nscope = \"local\"\nfamily = \"ipv4\"\nuser = 34\n",
@@ -998,7 +998,7 @@ mod tests {
         assert!(sh.items[0].summary().contains("connections to 192.168.100.0/24 follow"));
     }
 
-    /// Design note 12 D9: discovery's detections over the view (FR-DISC-8,
+    /// Discovery's detections over the view (FR-DISC-8,
     /// FR-PROBE-2, FR-DISC-10, FR-ROUTE-11), their objects and remedies.
     #[test]
     fn discovery_detections() {

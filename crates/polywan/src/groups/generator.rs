@@ -1,4 +1,4 @@
-//! The systemd generator (FR-GRP-2, DIST-1, design note 14 D11): PolyWAN's
+//! The systemd generator (FR-GRP-2, DIST-1): PolyWAN's
 //! binary run as `polywan-generator`. It reads the configuration at the
 //! default path (FR-CFG-7), with the file's own trust (FR-CFG-5; no
 //! netlink, state directory, configured program or IPC), and writes into the normal output
@@ -196,7 +196,7 @@ fn few(names: &[String]) -> String {
 }
 
 /// A line in the kernel log at warning level (`/dev/kmsg`), cut to fit
-/// one record: the kernel refuses a longer write whole (Mythos I5).
+/// one record: the kernel refuses a longer write whole.
 fn kmsg(message: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
         let _ = f.write_all(kmsg_line(message).as_bytes());
@@ -307,7 +307,7 @@ fn generate(args: &[String], path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    /// Mythos I5: a long diagnostic still fits one kernel log record.
+    /// A long diagnostic still fits one kernel log record.
     #[test]
     fn kernel_log_lines_fit_one_record() {
         let line = super::kmsg_line(&"é".repeat(2000));

@@ -1,4 +1,4 @@
-//! FR-OFL-1, FR-OFL-7 and FR-OFL-9's offload state (design note 11 D7):
+//! FR-OFL-1, FR-OFL-7 and FR-OFL-9's offload state:
 //! the reasons offload is suspended or warned about, which of them suspend
 //! in each mode, their scope (one bridge for `offload_bridge_filter`,
 //! offload as a whole otherwise), and the state the status shows and

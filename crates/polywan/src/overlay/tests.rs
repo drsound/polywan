@@ -1,4 +1,4 @@
-//! Derivation cases (design note 9 D4, D18): each refusal, coverage,
+//! Derivation cases: each refusal, coverage,
 //! Tailscale, the remedies' free marks and tables.
 
 use netlink_packet_route::route::RouteType;
@@ -438,7 +438,7 @@ fn tailscale_is_derived_from_tailscaleds_rules() {
         "a logged-out tailscale0 with the kernel's link-local state"
     );
     // Before its login, a `tun` device that carries routes is another
-    // VPN's, beside a logged-out tailscaled (PK9-F45).
+    // VPN's, beside a logged-out tailscaled.
     let busy = vec![route(254, Some("10.60.0.0/16"), RouteType::Unicast, Some(TUN))];
     let s = system(busy, tailscale_rules(0x80000, TAILSCALE_MASK, 52));
     assert!(

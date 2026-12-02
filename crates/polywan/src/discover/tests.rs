@@ -937,7 +937,7 @@ gateway = "192.0.2.1"
         let (d, e) = eval(&mut m, &cfg, &other, t0, 20, Some("tun0"));
         assert_eq!(d.ready, Err(Reason::GatewayLost));
         assert_eq!(e, Some(Edge::Ended { old: one, new: None }));
-        // The old source back does not revive it (PK12-D5).
+        // The old source back does not revive it.
         assert_eq!(
             eval(&mut m, &cfg, &without, t0, 30, Some("tun0")).0.ready,
             Err(Reason::GatewayLost)
@@ -1205,7 +1205,7 @@ gateway = "192.0.2.1"
         );
     }
 
-    /// Fable PK12A-F21, F23, F24 and Codex PK12A-C21: a lifetime heard
+    /// A lifetime heard
     /// before the route exists gives its validity; an unknown validity
     /// ends RFC 8319's largest Router Lifetime after the route was last
     /// seen, also across a checkpoint.

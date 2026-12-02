@@ -6,7 +6,7 @@
 //! The namespace testbed runs no message bus: the managers' view comes
 //! from the test hook `POLYWAN_TEST_MANAGERS`, a control file holding the
 //! JSON view that the reader would build from NetworkManager and
-//! systemd-resolved (design note 12 D11); the real bus runs at the `vm`
+//! systemd-resolved; the real bus runs at the `vm`
 //! level (`tests/vm.rs`). A suspend is injected with
 //! `POLYWAN_TEST_SUSPEND_FILE`, the real one runs at the `vm` level too.
 //!
@@ -704,7 +704,7 @@ fn as71_the_window_under_the_kill_switch() -> Result<()> {
     Ok(())
 }
 
-/// The managers' view of the test hook (design note 12 D11).
+/// The managers' view of the test hook.
 fn managers(t: &Topology, f: &mut Polywan) -> Result<std::path::PathBuf> {
     let path = t.dir().join("managers.json");
     std::fs::write(&path, "{}")?;

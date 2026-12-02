@@ -1,4 +1,4 @@
-//! `polywan interfaces [--json]` (§9, FR-CFG-12, design note 16 D10,
+//! `polywan interfaces [--json]` (§9, FR-CFG-12,
 //! C10, R2-6): the machine's network interfaces, read-only, without the
 //! daemon: one netlink dump of the links, the addresses and the main
 //! table's routes, as the Observer reads them.

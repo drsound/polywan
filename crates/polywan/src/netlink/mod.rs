@@ -278,9 +278,9 @@ pub mod groups {
     pub const IPV6_RULE: u32 = 19;
     pub const NEXTHOP: u32 = 32;
     /// `RTNLGRP_BRVLAN`: the bridge's VLAN notifications, the only ones of
-    /// a default PVID's or a VLAN option's change (Codex PK11B-T86, T87).
+    /// a default PVID's or a VLAN option's change.
     pub const BRVLAN: u32 = 33;
-    /// `RTNLGRP_NEIGH`: offload's own subscription (design note 11 D6),
+    /// `RTNLGRP_NEIGH`: offload's own subscription,
     /// not the Observer's.
     pub const NEIGH: u32 = 3;
     /// `RTNLGRP_TC`: offload's traffic-control subscription (FR-OFL-8).
@@ -337,7 +337,7 @@ pub(crate) fn set_receive_buffer(s: &netlink_sys::Socket, size: usize) -> io::Re
 /// task, so that [`Subscription::drain`] sees every notification the
 /// kernel has queued: a mutation's notification is queued before the
 /// requester's acknowledgement, which the observation fence of the
-/// Reconciler's completions relies on (design note 7, D2). Its only
+/// Reconciler's completions relies on. Its only
 /// request is the fence's marker ([`Subscription::mark`]).
 pub struct Subscription {
     socket: netlink_sys::TokioSocket,
@@ -354,7 +354,7 @@ pub struct Subscription {
     buf: Box<[u8]>,
     /// Whether a message of another sender that cannot be decoded, which
     /// may be a lost notification, ends the subscription with an error at
-    /// once (security review 11a 3b2 I4, Codex PK11A-R27); otherwise it is
+    /// once (security review 11a 3b2 I4); otherwise it is
     /// skipped.
     strict: bool,
 }
@@ -400,8 +400,8 @@ impl Subscription {
     /// Sends the fence's marker: a request for the loopback link, whose
     /// answer the kernel queues on this socket behind every notification
     /// already queued, so that [`Subscription::drain`] stops there rather
-    /// than at an empty socket that sustained notifications never leave
-    /// (PK7-D14). An answer the full socket drops shows as an overrun.
+    /// than at an empty socket that sustained notifications never leave. An
+    /// answer the full socket drops shows as an overrun.
     pub fn mark(&mut self) -> io::Result<()> {
         self.seq = self.seq.wrapping_add(1);
         let mut link = netlink_packet_route::link::LinkMessage::default();
@@ -618,7 +618,7 @@ pub async fn dump_each(
 mod tests {
     use super::*;
 
-    /// Codex PK11A-R27: a message of another sender that cannot be decoded
+    /// A message of another sender that cannot be decoded
     /// is counted, and a strict subscription fails on it at once.
     #[tokio::test]
     async fn undecodable_messages_fail_a_strict_subscription() {
@@ -640,8 +640,8 @@ mod tests {
 
     /// A wireless event as the kernel sends it (`rtnetlink_ifinfo_prep`, then
     /// `IFLA_WIRELESS` with a 64-bit SIOCGIWSCAN `iw_event`): decoded, not
-    /// counted undecodable, and recognised as a wireless event (Fable
-    /// PK19-F2: the attribute's number pinned, not only the variant).
+    /// counted undecodable, and recognised as a wireless event (the
+    /// attribute's number pinned, not only the variant).
     #[test]
     fn a_wext_scan_event_decodes_as_a_wireless_event() {
         let mut d = Vec::new();

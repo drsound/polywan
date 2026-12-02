@@ -1,6 +1,6 @@
 //! Reconciler (SPEC.md §12.2): diffs the desired artifacts against the
 //! observed ones and orders the operations so that every intermediate state
-//! keeps the invariants (FR-REC-1 to FR-REC-5, FR-REC-9; design note 7 D3):
+//! keeps the invariants (FR-REC-1 to FR-REC-5, FR-REC-9):
 //!
 //! 1. route withdrawals, then route replacements (path tables; balancing and
 //!    policy tables without uplinks whose mark assignments are not
@@ -53,7 +53,7 @@ pub enum Op {
 impl Op {
     /// A route operation: routes of different tables are independent, so a
     /// route's failure or backoff holds back only the operations after its
-    /// stage, not the next routes (PK7-D13).
+    /// stage, not the next routes.
     pub fn is_route(&self) -> bool {
         matches!(self, Op::ReplaceRoute(_) | Op::DeleteRoute { .. })
     }
@@ -202,7 +202,7 @@ fn delete(key: RouteKey, protocol: u8) -> Op {
     Op::DeleteRoute { key, protocol }
 }
 
-/// The phase of the installation (FR-REC-1, FR-REC-8, design note 7 D12),
+/// The phase of the installation (FR-REC-1, FR-REC-8),
 /// which selects the orders the diff follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -245,7 +245,7 @@ pub struct DiffInput<'a> {
 /// The withdrawal part of installing `r` (FR-DISC-7, FR-HEALTH-5): the
 /// installed balancing or selection route without the members `r` no
 /// longer has, or its deletion when none is left; `None` when nothing is
-/// withdrawn. Members `r` adds wait (PK7-R11).
+/// withdrawn. Members `r` adds wait.
 fn withdrawal(system: &System, layout: Layout, protocol: u8, r: &Route) -> Option<Op> {
     if !(r.table == layout.balancing_table() || layout.is_selection_table(r.table)) {
         return None;
@@ -348,7 +348,7 @@ fn is_overlay_rule(layout: Layout, o: &ObservedRule) -> bool {
     }
 }
 
-/// FR-REC-3, design note 7 D4: the families whose local policy rules change
+/// FR-REC-3: the families whose local policy rules change
 /// in a way that needs the transition guard (B + 468). `desired` is the
 /// desired state without the guard. The guard is wanted while the observed
 /// local policy rules differ from the desired ones and either the guard is
@@ -357,10 +357,10 @@ fn is_overlay_rule(layout: Layout, o: &ObservedRule) -> bool {
 /// policies after the last complete observed slot nor a pure removal of the
 /// trailing ones. `intent`: the families guarded by the previous pass, so
 /// that a guard a third party deleted in the middle of a rewrite is
-/// restored rather than the rest read as an append (PK7-D16). With
+/// restored rather than the rest read as an append. With
 /// nothing to remove, rules missing that the last applied generation
 /// already had (`applied`: its rules) are a repair of a third party's
-/// deletion (FR-COEX-3), not a rewrite: no guard (PK7-F11, PK7-R7); without
+/// deletion (FR-COEX-3), not a rewrite: no guard; without
 /// that generation (a start) a change is guarded. A cold installation
 /// installs none.
 pub fn guarded_families(
@@ -411,7 +411,7 @@ pub fn guarded_families(
         // generation did not have and whose rules are not all in place: an
         // append interrupted after the new policy's second rule (a failed
         // or retried step) is still an append; a slot that existed before
-        // is a change of its policy (PK7-R16), and without that generation
+        // is a change of its policy, and without that generation
         // (a start) nothing is left out.
         let slot_applied = |s: u8| {
             applied.is_none_or(|a| {
@@ -437,7 +437,7 @@ pub fn guarded_families(
     out
 }
 
-/// Computes the ordered operations (design note 7 D3): route withdrawals
+/// Computes the ordered operations: route withdrawals
 /// and replacements; the deletions that precede the nftables step
 /// (FR-REC-2's lost overlays, FR-REC-3's trailing local policies, FR-REC-9's
 /// step 2); rule additions; the nftables step; the additions that follow it
@@ -619,7 +619,7 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
         // order: routes, guards and landings, lookup rules by decreasing
         // precedence, the final guard (the table follows); then the
         // configuration's change keeps the runtime and add/remove orders,
-        // its prerequisite deletions included (PK7-D18, PK7-D23).
+        // its prerequisite deletions included.
         ops.extend(replacements);
         ops.extend(adds);
         ops.extend(withdrawals);
@@ -646,13 +646,13 @@ pub fn diff(system: &System, d: &DiffInput) -> Vec<Op> {
     ops
 }
 
-/// The kinds of the kill switch's routing artifacts (FR-KS-8, design note 7
+/// The kinds of the kill switch's routing artifacts (FR-KS-8
 /// D11): the way out of the transports, which is the only way out under the
 /// kill switch: the escapes, the foreign-mark pairs, and every landing their
 /// `goto` rules target; the final guard (B + 699), without which a lookup
 /// that no PolyWAN table answers continues to the main table and can follow
 /// a default route of an interface that is not an uplink, which no stage
-/// covers (FR-KS-1, Mythos L6); and the unmanaged-family tail (FR-KS-6),
+/// covers (FR-KS-1); and the unmanaged-family tail (FR-KS-6),
 /// whose guard leaks the same way in the other family and whose anchor and
 /// main-table rule keep foreign rules out of it and the family's specific
 /// routes working. The others of layout H fail closed when missing (path
@@ -687,8 +687,8 @@ pub fn kill_switch_kinds(layout: Layout) -> BTreeSet<RuleKind> {
 }
 
 /// The transport selectors that still have an observed escape: their set
-/// elements stay in the table until the escapes are gone (FR-REC-2, design
-/// note 7 D5). Only rules with an escape's whole shape count, and only a
+/// elements stay in the table until the escapes are gone (FR-REC-2). Only rules
+/// with an escape's whole shape count, and only a
 /// non-zero selector: a stray rule at an escape's priority never puts an
 /// element into the kill switch's transport sets (PKC-15).
 pub fn escaped_transports(system: &System, layout: Layout, protocol: u8) -> BTreeSet<(u32, u32)> {
@@ -973,8 +973,8 @@ async fn execute_op(
     }
 }
 
-/// How long the Reconciler waits for one netlink mutation (design note 7
-/// D8): reaching it means a stuck kernel.
+/// How long the Reconciler waits for one netlink mutation: reaching it
+/// means a stuck kernel.
 pub const MUTATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The operations a batch carries at most: the State plans again between
@@ -993,11 +993,11 @@ pub struct Batch {
 /// route operations that follow it, since routes of different tables are
 /// independent, but it stops the batch at the next other operation, which
 /// may depend on it (an nftables replacement without a path's assignments
-/// follows its withdrawal, PK7-D13); a failed rule operation, or an
+/// follows its withdrawal); a failed rule operation, or an
 /// uncertain outcome, stops it at once. The operations after the stop are
 /// not attempted (`skipped`). `satisfied`: operations the kernel answered
 /// as already done (`EEXIST`, `ENOENT`, `ESRCH`), which change nothing and
-/// so are not notified: the view is read again for them (PK7-D17).
+/// so are not notified: the view is read again for them.
 #[derive(Debug)]
 pub struct Executed {
     pub seq: u64,
@@ -1013,14 +1013,14 @@ pub enum Request {
     Token(crate::heartbeat::Token),
 }
 
-/// The Reconciler task (§12.2, design note 7 D2): executes batches in
+/// The Reconciler task (§12.2): executes batches in
 /// order with the mutation socket, whose port id attributes PolyWAN's own
 /// changes (FR-COEX-3), and hands each completion to the Observer, which
 /// forwards it to the State behind the notifications of its mutations.
 /// Tokens queued behind a batch are acknowledged between its operations and
 /// while an operation waits for the kernel within [`MUTATION_DEADLINE`];
 /// one taken while that wait is overdue is acknowledged only once the
-/// operation ends (IMPL-12, Codex PK13-D4). Batches taken meanwhile wait
+/// operation ends (IMPL-12). Batches taken meanwhile wait
 /// their turn.
 pub async fn run(
     client: Client,

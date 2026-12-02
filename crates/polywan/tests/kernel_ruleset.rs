@@ -484,7 +484,7 @@ fn record(set: &str) -> BTreeMap<String, u64> {
         .collect()
 }
 
-/// FR-KS-9, design note 9 D10: the output stage records each rejected
+/// FR-KS-9: the output stage records each rejected
 /// packet's destination with the mark's bits outside the field, counting
 /// the packets; a full record set keeps rejecting, the reject's counter
 /// counting what the set could not record.
@@ -745,7 +745,7 @@ impl Drop for Client {
     }
 }
 
-/// FR-KS-1 (Mythos L3): with the kill switch on, a device in an identity
+/// FR-KS-1: with the kill switch on, a device in an identity
 /// conflict with a declared uplink is guarded: forwarded traffic that a
 /// main-table route sends through it is recorded, counted and rejected.
 /// Control: the same device not in the conflicted set lets it out.
@@ -784,7 +784,7 @@ fn kill_switch_guards_a_device_in_an_identity_conflict() {
     sh("ip route del 203.0.113.0/24");
 }
 
-/// PK6-F1, FR-KS-4, FR-UDP-2: during a portal-login window an unclaimed
+/// FR-KS-4, FR-UDP-2: during a portal-login window an unclaimed
 /// forwarded UDP connection carries W, F and R, and passes the forward
 /// stage; once the window's element is gone, a new one is rejected.
 #[test]
@@ -873,8 +873,7 @@ fn forwarded_counts_leave_out_redirected_connections() {
 }
 
 /// The readiness barrier (`nftctl::assigns`) finds the generator's own
-/// assignments in the kernel's listing, with both families managed and one
-/// (PK6-F7).
+/// assignments in the kernel's listing, with both families managed and one.
 #[tokio::test]
 #[ignore = "needs root in a private network namespace"]
 async fn readiness_barrier_reads_the_generated_assignments() {
@@ -1068,7 +1067,7 @@ fn object_name(o: &serde_json::Value) -> Option<String> {
         .find_map(|k| o.get(k).and_then(|x| x["name"].as_str()).map(|n| format!("{k} {n}")))
 }
 
-/// FR-OFL-2, FR-OFL-5 (design note 11 D2, D4), on this kernel and
+/// FR-OFL-2, FR-OFL-5, on this kernel and
 /// nftables: the offload objects load; the retirement empties every
 /// evidence set by replacing it, re-creates the offload objects with the
 /// same structure, and leaves every other object as it was (the same
@@ -1134,8 +1133,7 @@ async fn retirement_replaces_the_offload_objects_only() {
         v["nftables"][1]["set"]["elem"].as_array().map_or(0, Vec::len)
     };
     assert!(evidence.iter().all(|s| count(s) == 1));
-    // The status's occupancy counts them by PolyWAN's own dump (design
-    // note 11 D12).
+    // The status's occupancy counts them by PolyWAN's own dump.
     let elements = async |set: &str| {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         polywan::netlink::nftables::count_elements(nft::TABLE, set, deadline)
@@ -1195,7 +1193,7 @@ async fn retirement_replaces_the_offload_objects_only() {
         .errors()
         .is_empty()
     );
-    // The removal by fixed names (FR-OFL-9, design note 11 D10): the
+    // The removal by fixed names (FR-OFL-9): the
     // flowtable goes, the base chains are empty, the per-slot chains and
     // the evidence sets stay; the read-back tells it.
     assert!(again.holds_flowtable());
@@ -1224,15 +1222,14 @@ async fn retirement_replaces_the_offload_objects_only() {
     assert_eq!(handles(&listed()), handles(&without));
     assert!(nft(&nft::offload_removal()).is_err(), "no offload objects");
     assert_eq!(handles(&listed()), handles(&without));
-    // Leftovers missing a chain (another release's, Codex PK11A-R44): the
+    // Leftovers missing a chain (another release's): the
     // flowtable still goes.
     nft("delete table inet polywan\ntable inet polywan {\n  flowtable ofl_ft { hook ingress priority 0; }\n  chain ofl_add { }\n}\n").unwrap();
     nft(&nft::offload_removal()).unwrap();
     assert!(!handles(&listed()).contains_key("flowtable ofl_ft"));
 }
 
-/// A difference of the offload objects alone (FR-OFL-7; Codex
-/// PK11B-T81..T85, as97), on this kernel and nftables: in two phases (the
+/// A difference of the offload objects alone (FR-OFL-7, as97), on this kernel and nftables: in two phases (the
 /// removal by fixed names, then the installation over the inventory), the
 /// objects become the new plan's (another slot layout, a failure counter
 /// of each changed slot declared again, the others kept), and every other
@@ -1590,6 +1587,6 @@ async fn xt_options_from_the_kernel_mean_what_the_saved_lines_say() {
         "{:?}",
         sources.nft_kernel
     );
-    // Unseen: its earlier findings stand (Codex PK11B-T75).
+    // Unseen: its earlier findings stand.
     assert!(sources.failed.iter().any(|p| p == "ip filter"), "{:?}", sources.failed);
 }

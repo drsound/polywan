@@ -1697,7 +1697,7 @@ fn as59_arp_interfaces_all_without_sysctl_management() {
     assert!(!c.routing.manage_sysctls);
 }
 
-/// Codex PK2-R4: a timeout whose product with `attempts` overflows is
+/// A timeout whose product with `attempts` overflows is
 /// refused, not a panic.
 #[test]
 fn an_overflowing_timeout_is_refused() {
@@ -1705,7 +1705,7 @@ fn an_overflowing_timeout_is_refused() {
     assert!(d.iter().any(|x| x.key == "health.timeout"), "{d:?}");
 }
 
-/// FR-PROBE-5 (amended for the owner's night decision 6): without a loss
+/// FR-PROBE-5 as amended: without a loss
 /// gate `quality_min_samples` is never used, so one target with the
 /// defaults is valid.
 #[test]

@@ -826,7 +826,7 @@ fn api_status_and_events_through_the_sockets() -> Result<()> {
         "{s}"
     );
     // FR-EV-1: `daemon_started` comes with readiness, after the events of
-    // the initial reconciliation (package 13, Codex PK13-D7), and once.
+    // the initial reconciliation (package 13), and once.
     let events = f.events()?;
     assert_eq!(
         events.iter().filter(|e| e.1 == "daemon_started").count(),
@@ -2810,7 +2810,7 @@ fn as78_local_policy_rewrites_route_as_before_or_after(fam: Family) -> Result<()
 
     // A crash in the middle of a rewrite, after the guard and before the
     // last policy's rules: the restart keeps the guard and resumes the
-    // rewrite (FR-REC-8, design note 7 D4).
+    // rewrite (FR-REC-8).
     faults.arm_crash("(LocalPolicyLookup(1))")?;
     f.write_config(&after)?;
     f.reload()?;
@@ -3534,7 +3534,7 @@ fn as62b_a_terminal_root_policy_keeps_the_routers_plumbing() -> Result<()> {
 
 // ------------------------------------------------- the core's kill switch
 
-/// The core gate's kill-switch configuration (design note 7 D16): the kill
+/// The core gate's kill-switch configuration: the kill
 /// switch on, overlay wg0 declared and absent (FR-CFG-16, so FR-KS-1's
 /// withdrawn state: nothing leaves directly but the exceptions), the local
 /// network allowed, a forwarded TCP and UDP policy to A and a local policy
@@ -3604,7 +3604,7 @@ fn all_blocked(r: &[testbed::traffic::ConnResult]) -> bool {
         .all(|c| c.outcome != Outcome::Ok && c.outcome != Outcome::Timeout && c.millis < 1000)
 }
 
-/// The core gate's kill-switch subset (design note 7 D16) of AS-68, AS-97
+/// The core gate's kill-switch subset of AS-68, AS-97
 /// and AS-45(a), in the withdrawn state (wg0 declared and absent), both
 /// families: unpoliced forwarded and router flows, unbound, bound to an
 /// uplink's address or interface, and ICMP echo are rejected at once and
@@ -3816,7 +3816,7 @@ fn ks_core_withdrawn_state_passes_only_the_exceptions() -> Result<()> {
     Ok(())
 }
 
-/// FR-OFL-5, night decision 12: a `firewall.nft_path` script that runs
+/// FR-OFL-5: a `firewall.nft_path` script that runs
 /// `nft` as its child (no `exec`) commits under another process: with the
 /// kill switch on, PolyWAN still recognises its own changes (no endless
 /// replacement, no `kill_switch_compromised`), warns with
@@ -3865,9 +3865,9 @@ fn ks_core_nft_path_script_running_nft_as_a_child() -> Result<()> {
     let since = f.log().len();
     r.sh("nft delete table inet polywan")?;
     // A deletion that lands while PolyWAN's own transaction runs is counted
-    // as that transaction's (a forking script hides the committing process,
-    // night decision 12); the transaction then fails on the missing table
-    // and its immediate retry puts the table back (the load reproduction
+    // as that transaction's (a forking script hides the committing
+    // process); the transaction then fails on the missing table and its
+    // immediate retry puts the table back (the load reproduction
     // on min, 2026-11-23: 1.2 s after its nft returned). Either way the
     // deletion is repaired.
     // An own nft transaction (not a read) failing on the missing table:
@@ -4005,7 +4005,7 @@ fn ks_core_unmanaged_family_is_blocked() -> Result<()> {
     Ok(())
 }
 
-/// AS-100 (FR-KS-6, night decision 38), the dedicated case: with an
+/// AS-100 (FR-KS-6), the dedicated case: with an
 /// IPv4-only configuration and the kill switch on, the undeclared PPPoE
 /// line C gets an IPv6 default route of its own from its provider's
 /// advertisements; the unmanaged-family tail keeps every forwarded and
@@ -4406,7 +4406,7 @@ EOF"#
         diagnostics()
     );
     // Left in place with the kill switch off: deleting it would delete
-    // legitimate path MTUs too (owner, 2026-11-25). One full
+    // legitimate path MTUs too. One full
     // reconciliation later it still steers.
     std::thread::sleep(Duration::from_secs(12));
     assert_eq!(in_main()?, lines.len(), "with the kill switch off nothing is deleted");
@@ -4883,14 +4883,14 @@ fn as100_an_overlay_with_an_ipv6_endpoint_connects_through_an_uplink() -> Result
     Ok(())
 }
 
-/// AS-17 with the kill switch (FR-KS-8, FR-COEX-4; design note 7 D11), in
+/// AS-17 with the kill switch (FR-KS-8, FR-COEX-4), in
 /// the core's withdrawn state: during an ownership conflict over rules, the
 /// kill switch's artifacts (a foreign-mark pair's rule, a `nop` landing,
 /// the final guard, the table) are repaired within 1 s with
 /// `kill_switch_compromised`, while a local policy's rule stays held until
-/// the trial; the held local policy rule installs no transition guard
-/// (PK7-F11). The final guard is among the kill switch's artifacts since
-/// the Mythos triage (FR-KS-8): its removals still start the conflict.
+/// the trial; the held local policy rule installs no transition guard. The
+/// final guard is among the kill switch's artifacts since the Mythos triage
+/// (FR-KS-8): its removals still start the conflict.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn ks_core_artifacts_are_repaired_during_a_conflict() -> Result<()> {

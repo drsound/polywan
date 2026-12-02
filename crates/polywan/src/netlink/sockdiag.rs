@@ -1,5 +1,5 @@
 //! The kernel's socket tables through `NETLINK_SOCK_DIAG` (FR-ROUTE-10,
-//! FR-KS-9; design note 9 D9 as amended in round 1, PK9-D10): PolyWAN's
+//! FR-KS-9): PolyWAN's
 //! own `inet_diag` messages. A read dumps the TCP and UDP sockets of both
 //! families whose mark has a bit outside PolyWAN's field, filtered in the
 //! kernel (`INET_DIAG_BC_MARK_COND`, which needs `CAP_NET_ADMIN`, as does

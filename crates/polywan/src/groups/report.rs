@@ -494,8 +494,8 @@ pub fn findings(s: &Snapshot, since: &str) -> Vec<Finding> {
         let launch = unit_of(launch_path);
         let scopes = ns.iter().map(|n| unit_of(&n.scope)).collect::<Vec<_>>().join(", ");
         let pids = ns.iter().map(|n| n.pid.to_string()).collect::<Vec<_>>().join(", ");
-        // One sentence per scope, its remedy fitting its cause (F12, Fable
-        // N4): a conflict is ended by removing one of the two policies;
+        // One sentence per scope, its remedy fitting its cause:
+        // a conflict is ended by removing one of the two policies;
         // `attach` would be refused the same way.
         let what = ns
             .iter()

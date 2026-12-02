@@ -23,7 +23,7 @@ const REAP: Duration = Duration::from_secs(5);
 
 /// How long the pid of an `nft` child stays recognised as PolyWAN's after
 /// its start: longer than [`DEADLINE`], so that every transaction it
-/// committed is attributed to it (FR-OFL-5, design note 7 D10).
+/// committed is attributed to it (FR-OFL-5).
 const OWN_FOR: Duration = Duration::from_secs(60);
 
 /// One of PolyWAN's recent `nft` children: its pid (in PolyWAN's pid
@@ -45,12 +45,12 @@ struct Child {
 /// In another pid namespace, the consecutive writing runs that succeeded
 /// with no transaction on their port and one under another while they ran:
 /// [`FORKED_AFTER`] of them recognise a forking script, since a displaced
-/// port on every run is implausible (owner, 2026-10-24).
+/// port on every run is implausible.
 static STREAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 const FORKED_AFTER: u32 = 3;
 
 /// Whether `firewall.nft_path` was found to run `nft` as its child: its
-/// next transactions are counted for it (night decision 12). Set by a
+/// next transactions are counted for it. Set by a
 /// [`Retirement::Forked`], cleared by a [`Retirement::Exact`] and when the
 /// path changes ([`forget_forking`]).
 static FORKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -81,7 +81,7 @@ fn own(pid: u32, writes: bool) {
     }
 }
 
-/// Where PolyWAN's ended `nft` children go (the Observer, PK7-D15), with
+/// Where PolyWAN's ended `nft` children go (the Observer), with
 /// whether each succeeded.
 static RETIRE: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<(u32, bool)>> = std::sync::OnceLock::new();
 
@@ -91,7 +91,7 @@ static IN_TRANSIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 /// Whether an ended child's retirement is on its way: until the State has
 /// judged the transactions counted for it, no application starts, so that
 /// a change counted for the child always precedes the replacement that
-/// repairs it (PK7-D27).
+/// repairs it.
 pub fn retiring() -> bool {
     IN_TRANSIT.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
@@ -109,12 +109,12 @@ const FENCE: Duration = Duration::from_secs(10);
 /// Waits until the State has judged every ended `nft` child's
 /// transactions ([`retiring`] false): between the runs of one change applied
 /// in phases, so that a transaction of the next child is never attributed
-/// while the previous child's record is still there (Codex PK11B-T3: a
+/// while the previous child's record is still there (a
 /// forking `nft_path` script, or a pid namespace of its own, would see two
 /// writing children and count the change as another process's). Bounded:
 /// past [`FENCE`] it fails and the change stops there: a retirement still
 /// in transit may be a process group not yet reaped, which could still
-/// commit (CG-R14), so no other run may start (Codex PK11B-T18).
+/// commit (CG-R14), so no other run may start.
 pub async fn fence() -> Result<(), String> {
     let wait = async {
         loop {
@@ -153,11 +153,11 @@ pub enum Attribution {
 }
 
 /// Who committed a transaction through the netlink port `port`, by the
-/// process `pid` of the initial pid namespace (FR-OFL-5, FR-KS-8, PK7-D15).
+/// process `pid` of the initial pid namespace (FR-OFL-5, FR-KS-8).
 /// In the initial pid namespace the pid identifies a child exactly: pids of
-/// live processes are unique and a child is retired only once reaped
-/// (PK7-D22). In another pid namespace (a container) PolyWAN knows its
-/// children's pids there only, and netlink assigns the port from that pid
+/// live processes are unique and a child is retired only once reaped. In
+/// another pid namespace (a container) PolyWAN knows its children's pids there
+/// only, and netlink assigns the port from that pid
 /// unless the port is taken, possibly by a process of yet another pid
 /// namespace sharing the network namespace: a transaction carrying a live
 /// child's pid as its port is counted for the child and decided when it
@@ -172,7 +172,7 @@ pub enum Attribution {
 /// after [`FORKED_AFTER`] such runs in a row elsewhere). Once one is found,
 /// such a transaction is counted for the child and decided at its
 /// retirement instead, so that the script's changes are PolyWAN's
-/// (FR-OFL-5, night decision 12); with an `nft` that replaces itself
+/// (FR-OFL-5); with an `nft` that replaces itself
 /// nothing changes. After the child's own transaction, or with no or
 /// several writing children, it is another process's at once.
 pub fn attribute(port: u32, pid: u32) -> Attribution {
@@ -213,7 +213,7 @@ fn attribute_in(initial: bool, forking: bool, port: u32, pid: u32) -> Attributio
     }
 }
 
-/// What the transactions counted for an ended child were (PK7-D15).
+/// What the transactions counted for an ended child were.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retirement {
     /// None, or only its own.
@@ -223,7 +223,7 @@ pub enum Retirement {
     Exact,
     /// One, from a writing child that succeeded without committing under
     /// its pid in the initial pid namespace: `nft_path` is a script that
-    /// ran `nft` as its child (night decision 12). Its own (those before
+    /// ran `nft` as its child. Its own (those before
     /// the script was recognised, already reported as another's, are undone
     /// by the replacement that follows). In another pid namespace, where one
     /// displaced port looks alike, only after [`FORKED_AFTER`] in a row.
@@ -238,7 +238,7 @@ pub enum Retirement {
 /// Forgets an ended `nft` child, after its transactions were forwarded,
 /// and judges those counted for it: a child commits one transaction when
 /// it writes and succeeds, none when it lists, at most one when it writes
-/// and fails (PK7-D15, PK7-D26). A child whose port was taken commits under
+/// and fails. A child whose port was taken commits under
 /// another one: its own transaction is then another process's to
 /// [`attribute`], whose replacement of the table also undoes the change
 /// counted for the child. A writing child that failed after a third
@@ -322,7 +322,7 @@ fn initial_pid_namespace() -> bool {
 }
 
 /// The `nft` process groups PolyWAN started that have not ended yet, with
-/// their deadlines (IMPL-12, Codex PK13-D3, PK13-D15): the State withholds
+/// their deadlines (IMPL-12): the State withholds
 /// its heartbeat acknowledgement while one is past its deadline, a stuck
 /// lane or an unkillable group holding every nftables change back.
 static RUNNING: std::sync::Mutex<BTreeMap<u32, std::time::Instant>> = std::sync::Mutex::new(BTreeMap::new());
@@ -362,8 +362,8 @@ pub async fn run(nft: &Path, args: &[&str], input: Option<&str>) -> Result<Strin
     run_within(nft, args, input, DEADLINE).await
 }
 
-/// [`run`] with a shorter deadline (the scanner's budget, Codex
-/// PK11B-T53): the same supervised ending of the process group.
+/// [`run`] with a shorter deadline (the scanner's budget): the same
+/// supervised ending of the process group.
 pub async fn run_within(nft: &Path, args: &[&str], input: Option<&str>, deadline: Duration) -> Result<String, String> {
     let trust = crate::checks::executable(nft, "firewall.nft_path");
     if trust.has_errors() {
@@ -417,7 +417,7 @@ async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: D
         // Nothing of its process group may still commit once it is retired
         // (CG-R13): the group is killed once the child has exited and
         // before it is reaped, while its PID, so the group's number, cannot
-        // be taken by another process (Mythos L16, as 19h C2 for hooks).
+        // be taken by another process (as 19h C2 for hooks).
         let killed = match child_pid {
             Some(pid) if crate::subprocess::exited_unreaped(pid).await => {
                 kill_group(pid);
@@ -437,7 +437,7 @@ async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: D
         // A script's `nft` left running was ended with the group (CG-R13);
         // without the unreaped wait (waitid failed), the reaped group is only
         // probed, never signalled by its number, which another group may
-        // have taken (Mythos L16): what is left is tracked until it goes.
+        // have taken: what is left is tracked until it goes.
         let ended = match child_pid {
             Some(pid) => group_ended(pid).await,
             None => false,
@@ -449,7 +449,7 @@ async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: D
             }
             if !ended {
                 // Tracked until its group is gone, also before the daemon's
-                // retirer exists (Codex PK13A-C4).
+                // retirer exists.
                 hold_retirement(tx, pid, succeeded, held(child, pid, true), tracked);
             } else if let Some(tx) = tx {
                 send_retirement(&tx, pid, succeeded);
@@ -458,10 +458,10 @@ async fn run_trusted(nft: &Path, args: &[&str], input: Option<&str>, deadline: D
     } else {
         // A child that did not finish is ended and reaped before it is
         // retired: its transaction, committed or not, is then queued before
-        // the retirement (PK7-D22). The ending runs apart, its retirement
+        // the retirement. The ending runs apart, its retirement
         // counted in transit at once so that no application starts
-        // meanwhile, and the caller has its error at the deadline (Codex
-        // PK11B-T55: the scanner's budget). One that cannot be reaped
+        // meanwhile, and the caller has its error at the deadline (the
+        // scanner's budget). One that cannot be reaped
         // within [`REAP`] stays recognised until [`OWN_FOR`] passes.
         if let Some(pid) = child_pid {
             kill_group(pid);
@@ -517,7 +517,7 @@ fn group_alive(pgid: u32) -> bool {
 /// Whether no process of the group `pgid` is left within [`REAP`], probed
 /// only: the group was killed while its leader was not reaped. Once the
 /// leader is reaped and the group empty, its number can be taken by another
-/// process group, which a kill by number would reach (Mythos L16); while a
+/// process group, which a kill by number would reach; while a
 /// member is left, the number stays reserved.
 async fn group_ended(pgid: u32) -> bool {
     let until = std::time::Instant::now() + REAP;
@@ -544,7 +544,7 @@ fn send_retirement(tx: &tokio::sync::mpsc::UnboundedSender<(u32, bool)>, pid: u3
 /// [`hold_retirement`]'s test for a child or group that outlived the reap
 /// bound (CG-R14): it keeps killing both until the child is reaped, then
 /// only probes the group (a kill by number after the reap could reach
-/// another group, Mythos L16; the members were killed before it).
+/// another group; the members were killed before it).
 fn held(mut child: tokio::process::Child, pid: u32, mut reaped: bool) -> impl FnMut() -> bool + Send + 'static {
     move || {
         if !reaped {
@@ -720,12 +720,12 @@ fn devices_of(dev: Option<&Value>) -> Vec<String> {
 }
 
 /// The kernel's interfaces by index, read twice around `read`: `None`
-/// unless both reads agree (FR-DISC-1's takeover, design note 12 "The
+/// unless both reads agree (FR-DISC-1's takeover "The
 /// takeover barrier"). Agreeing reads do not prove that `read` saw the
 /// same names (a rename away and back inside it), which [`devices_followed`]
-/// then attributes conservatively (Codex PK12T-C4).
+/// then attributes conservatively.
 pub async fn bracketed_names<T>(read: impl std::future::Future<Output = T>) -> (T, Option<BTreeMap<u32, String>>) {
-    // A blocking netlink dump, off the lanes' runtime (Codex PK12T-C6).
+    // A blocking netlink dump, off the lanes' runtime.
     async fn names() -> Option<BTreeMap<u32, String>> {
         tokio::task::spawn_blocking(|| {
             let list = nix::net::if_::if_nameindex().ok()?;
@@ -755,8 +755,7 @@ pub async fn bracketed_names<T>(read: impl std::future::Future<Output = T>) -> (
 /// 6.1 and 6.12 keep a flowtable on the devices it hooked, renamed or
 /// deleted (measured), so the list shows exactly the current `names` of the
 /// devices it was created with (`incarnations`, by index) that still exist.
-/// Anything else (a device more or less, another name) is not (Codex
-/// PK12T-C3, Fable PK12T-F6).
+/// Anything else (a device more or less, another name) is not.
 pub fn devices_followed(
     listed: &Value,
     recorded: &Value,
@@ -835,7 +834,7 @@ pub async fn iptables_raw(
         if !o.end.success() {
             return Err(format!("{program}: {} {}", o.end, o.stderr.escaped()));
         }
-        // A partial listing may miss the rules sought (PK10-R10).
+        // A partial listing may miss the rules sought.
         if o.stdout.truncated {
             return Err(format!("{program}: the listing exceeds what is read"));
         }
@@ -844,8 +843,8 @@ pub async fn iptables_raw(
     Ok(out)
 }
 
-/// What the offload scanner reads besides the ruleset (design note 11,
-/// "11b session 7"): the named sets and verdict maps the rules reference,
+/// What the offload scanner reads besides the ruleset ("11b session 7"):
+/// the named sets and verdict maps the rules reference,
 /// iptables-nft's saved tables whose `xt` options matter, iptables-legacy's
 /// tables and the loaded ebtables-legacy tables (owner O8, O9).
 #[derive(Clone, Debug, Default)]
@@ -853,23 +852,22 @@ pub struct ScanSources {
     pub sets: Vec<Value>,
     pub nft_saved: Vec<(String, String, Result<String, String>)>,
     /// For each of `nft_saved`'s tables that could not be listed, the
-    /// kernel's `xt` expressions of its rules (owner, 2026-11-03).
+    /// kernel's `xt` expressions of its rules.
     pub nft_kernel: Vec<(String, String, Result<crate::netlink::nftables::TableXt, String>)>,
     pub legacy: Vec<(String, String, Result<String, String>)>,
     pub ebtables: Vec<(String, Result<String, String>)>,
     /// The places (`FAMILY TABLE`, `iptables-legacy TABLE`, …) whose rules
-    /// this reading could not see whole: their earlier findings stand
-    /// (Codex PK11B-T45).
+    /// this reading could not see whole: their earlier findings stand.
     pub failed: Vec<String>,
 }
 
 /// The time all of a scan's other listings may take together (FR-OFL-8's
-/// 1 s verdict, Codex PK11B-T47): what is left after it is unread.
+/// 1 s verdict): what is left after it is unread.
 const SCAN_BUDGET: Duration = Duration::from_millis(800);
 
 /// A listing program found in the fixed search path, run as root only
 /// once its file and every directory it resolves through pass the trust
-/// check that `nft` gets (Mythos I7).
+/// check that `nft` gets.
 fn trusted_program(name: &str) -> Result<std::path::PathBuf, String> {
     let path = crate::subprocess::PATH
         .split(':')
@@ -885,8 +883,8 @@ fn trusted_program(name: &str) -> Result<std::path::PathBuf, String> {
 
 /// A bounded run of a listing program: its output, or an error for a
 /// failure, a truncated output or a diagnostic of rules it could not
-/// decode (Codex PK11B-T30: `iptables-nft-save` prints a rule it failed to
-/// convert, then reports the failure).
+/// decode (`iptables-nft-save` prints a rule it failed to convert, then
+/// reports the failure).
 async fn listing(program: &str, args: &[&str], until: std::time::Instant) -> Result<String, String> {
     let left = until.saturating_duration_since(std::time::Instant::now());
     if left.is_zero() {
@@ -919,7 +917,7 @@ async fn listing(program: &str, args: &[&str], until: std::time::Instant) -> Res
 }
 
 /// A save's text, unreadable when it ends inside a quoted argument: the
-/// rules after the quote could not be told apart (Mythos L12), so the
+/// rules after the quote could not be told apart, so the
 /// earlier findings stand.
 fn saved_text(program: &str, data: &[u8]) -> Result<String, String> {
     let text = String::from_utf8_lossy(data).into_owned();
@@ -933,7 +931,7 @@ fn saved_text(program: &str, data: &[u8]) -> Result<String, String> {
 /// read just before its listing so that a later read of its rules can tell
 /// it shows the same ruleset; `None` when it cannot be read. The kernel
 /// queues its answer while handling the request, so a short wait is enough
-/// and keeps FR-OFL-8's 1 s verdict (Codex PK11B-T76).
+/// and keeps FR-OFL-8's 1 s verdict.
 pub async fn generation() -> Option<u32> {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
     crate::netlink::nftables::generation(deadline).await.ok()
@@ -948,18 +946,17 @@ pub async fn generation() -> Option<u32> {
 /// `ip{,6}tables-nft-save` cannot list (an error, or a table it calls
 /// incompatible, which it reports with success) has the options of its
 /// `xt` expressions read from the kernel instead, when its rules there are
-/// still those of `generation` (owner, 2026-11-03).
+/// still those of `generation`.
 pub async fn scan_sources(nft: &Path, ruleset: &Value, generation: Option<u32>) -> ScanSources {
     let until = std::time::Instant::now() + SCAN_BUDGET;
     let wanted = crate::offload::scan::json::wanted(ruleset);
     let mut out = ScanSources::default();
     for (family, table, name, map) in &wanted.sets {
         let kind = if *map { "map" } else { "set" };
-        // Within the budget's remainder, ended like any `nft` run (Codex
-        // PK11B-T50, T53).
+        // Within the budget's remainder, ended like any `nft` run.
         let left = until.saturating_duration_since(std::time::Instant::now());
         // nft joins its arguments into one script: another program's name
-        // is never passed unless it is a bare identifier (Mythos L8).
+        // is never passed unless it is a bare identifier.
         let read = if left.is_zero() || !bare_family(family) || !bare_name(table) || !bare_name(name) {
             None
         } else {
@@ -985,8 +982,8 @@ pub async fn scan_sources(nft: &Path, ruleset: &Value, generation: Option<u32>) 
             .is_ok_and(|text| crate::offload::scan::save::parse(text).contains_key(table));
         if !listed {
             let kernel = kernel_xt(family, table, generation, until).await;
-            // Unseen, whether the save failed or left the table out (Codex
-            // PK11B-T75): its earlier findings stand.
+            // Unseen, whether the save failed or left the table out: its
+            // earlier findings stand.
             if let Err(e) = &kernel {
                 tracing::debug!(family, table, error = e, "xt options not read from the kernel");
                 out.failed.push(format!("{family} {table}"));
@@ -1226,7 +1223,7 @@ pub fn element_drift(desired: &nft::Table, listed: &BTreeMap<String, Vec<Value>>
                 // A window element is its family and its timeout; only the
                 // remaining time (`expires`) changes as it runs. An element
                 // without the desired timeout (a permanent one, a longer
-                // window) is drift (PK6-F2).
+                // window) is drift.
                 let listed: Option<Vec<(String, Option<u64>)>> = listed
                     .get(&set.name)
                     .map_or(Some(Vec::new()), |l| l.iter().map(window_element).collect());
@@ -1334,7 +1331,7 @@ mod tests {
         SERIAL.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// PK7-D15: in the initial pid namespace the committing pid decides at
+    /// In the initial pid namespace the committing pid decides at
     /// once; elsewhere a transaction carrying a child's pid as its port is
     /// decided when the child ends, by the count it committed.
     #[test]
@@ -1375,7 +1372,7 @@ mod tests {
         forget_forking();
     }
 
-    /// Night decision 12 (owner, 2026-10-24): a `firewall.nft_path` script
+    /// A `firewall.nft_path` script
     /// that runs `nft` as its child commits under the grandchild's pid.
     /// Until one is found nothing changes (another process's at once);
     /// the first such run is recognised at its retirement; afterwards the
@@ -1466,7 +1463,7 @@ mod tests {
         forget_forking();
     }
 
-    /// Mythos L8: other software's names reach nft's command line only as
+    /// Other software's names reach nft's command line only as
     /// bare identifiers.
     #[test]
     fn only_bare_names_reach_the_command_line() {
@@ -1488,7 +1485,7 @@ mod tests {
         assert!(bare_family("inet") && !bare_family("ip; flush ruleset"));
     }
 
-    /// Mythos L16: a run whose script leaves a process in its group ends
+    /// A run whose script leaves a process in its group ends
     /// it, killed while the script was exited and not reaped yet (the
     /// group's number still reserved), then only probed.
     #[tokio::test]
@@ -1535,7 +1532,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Codex PK11B-T55: a run that outlives its deadline gives its error at
+    /// A run that outlives its deadline gives its error at
     /// the deadline; the ending of its process group runs apart.
     #[tokio::test]
     async fn a_run_past_its_deadline_answers_at_the_deadline() {
@@ -1749,7 +1746,7 @@ mod tests {
             r#""portal_2":[{"elem":{"val":"ipv4","timeout":60}}]"#,
         );
         assert_eq!(element_drift(&t, &listed(&opened), 1000), ["portal_2"]);
-        // A window replaced by a permanent element or a longer one (PK6-R1).
+        // A window replaced by a permanent element or a longer one.
         let permanent = ok.replace(r#"{"elem":{"val":"ipv4","timeout":120,"expires":3}}"#, r#""ipv4""#);
         assert_eq!(element_drift(&t, &listed(&permanent), 1000), ["portal_1"]);
         let longer = ok.replace(
@@ -1788,8 +1785,8 @@ mod tests {
 
     /// FR-DISC-1's takeover on Linux 6.1 and 6.12: the flowtable's list
     /// shows the current names of the devices it hooked that still exist;
-    /// that, and only that, is the kernel's own doing (Codex PK12T-C3, C4,
-    /// Fable PK12T-F6). Reads of the names that disagree (a rename during
+    /// that, and only that, is the kernel's own doing. Reads of the names
+    /// that disagree (a rename during
     /// the listing) never reach the criterion (`bracketed_names`), and an
     /// agreeing pair around a rename away and back gives a listing the
     /// criterion refuses: judged as a third party's change, conservatively.

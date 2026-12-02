@@ -1,5 +1,5 @@
-//! The email state (SPEC.md FR-MAIL-2, FR-MAIL-3, FR-MAIL-5; design note 13
-//! D8, Codex PK13-D8 to D12): what email retains, as data, never as
+//! The email state (SPEC.md FR-MAIL-2, FR-MAIL-3, FR-MAIL-5): what email
+//! retains, as data, never as
 //! rendered messages, so that it can be combined, bounded, persisted and
 //! rebuilt with the configuration of each attempt.
 //!
@@ -153,7 +153,7 @@ impl Contents {
     }
 
     /// Adds `other`'s contents, the changes kept in sequence order (a held
-    /// batch can be older than changes admitted since, Codex PK13B-C5).
+    /// batch can be older than changes admitted since).
     fn absorb(&mut self, other: Contents) {
         self.changes.extend(other.changes);
         self.changes.make_contiguous().sort_by_key(|c| c.seq);
@@ -178,8 +178,8 @@ impl Contents {
     /// Drops the oldest change, counting it, and the message it was the
     /// last change of. `keep`: while a snapshot of these contents is being
     /// submitted, its changes (up to this sequence number) stay, so that the
-    /// persisted state always holds the message in progress (Codex
-    /// PK13B-C2): the oldest change admitted after it goes instead.
+    /// persisted state always holds the message in progress: the
+    /// oldest change admitted after it goes instead.
     fn drop_oldest(&mut self, keep: Option<u64>) -> bool {
         let i = match keep {
             Some(max) => match self.changes.iter().position(|c| c.seq > max) {
@@ -246,7 +246,7 @@ pub struct Backlog {
     pub contents: Contents,
     pub first_failure: When,
     /// Failing time before this boot's zero, when the first failure is
-    /// older than the boot (Codex PK13B-C10): the schedule's phase.
+    /// older than the boot: the schedule's phase.
     #[serde(default)]
     pub age_base: u64,
     /// Failed attempts so far.
@@ -335,7 +335,7 @@ pub struct Recovery {
     /// The coalescing window after the end closes.
     pub closes: When,
     /// The window closed: the paths back and still down are recorded; the
-    /// summary waits only for a running submission (Codex PK13B-C6).
+    /// summary waits only for a running submission.
     #[serde(default)]
     pub closed: bool,
 }
@@ -366,7 +366,7 @@ pub struct State {
     /// Outage records dropped by the bounds or never received, to report.
     pub outages_omitted: u64,
     /// Notifications suppressed by `max_per_hour` since the last admitted
-    /// message, which reports them (FR-MAIL-2; persisted, Codex PK13B-C8).
+    /// message, which reports them (FR-MAIL-2; persisted).
     #[serde(default)]
     pub suppressed: u64,
     /// Message-IDs evicted by the bounds since the notifier last logged
@@ -389,8 +389,7 @@ pub fn retry_point(k: u32) -> u64 {
 pub enum Outcome {
     Accepted,
     /// Failed, or no conforming message could be built (FR-MAIL-2: a
-    /// notification failure, retried: a reload can repair it, Codex
-    /// PK13B-C7).
+    /// notification failure, retried: a reload can repair it).
     Failed,
 }
 
@@ -436,7 +435,7 @@ impl State {
     /// Takes the open batch at its deadline: the batch that carries
     /// `outage_ended` is held for the recovery when summaries are composed
     /// (`summaries`), also before the State's decision is read (the event
-    /// and the decision come by two channels, Codex PK13B-C21); any other
+    /// and the decision come by two channels); any other
     /// is returned for admission.
     pub fn take_batch(&mut self, summaries: bool) -> Option<Batch> {
         let b = self.batch.take()?;
@@ -447,8 +446,7 @@ impl State {
         Some(b)
     }
 
-    /// Keeps `b` for the recovery, within one batch's bounds (Codex
-    /// PK13B-C5).
+    /// Keeps `b` for the recovery, within one batch's bounds.
     fn hold(&mut self, b: Batch) {
         match &mut self.held {
             Some(h) => h.absorb(b),
@@ -822,7 +820,7 @@ impl State {
     }
 
     /// The recovery's window closed: the paths still down then are
-    /// recorded, and no later path back joins (Codex PK13B-C6); the
+    /// recorded, and no later path back joins; the
     /// composition may wait for a running submission.
     pub fn close_window(&mut self, down: Vec<String>) {
         let Some(r) = self.recovery.as_mut().filter(|r| !r.closed) else {
@@ -907,8 +905,7 @@ impl State {
     fn bound_outages(&mut self) {
         while self.outages.len() > OUTAGES {
             // The oldest record that is neither open, nor the pending
-            // recovery's, nor one the snapshot in progress reports (Codex
-            // PK13B-C13, C16); without one, the bound waits for their end.
+            // recovery's, nor one the snapshot in progress reports); without one, the bound waits for their end.
             let kept = |o: &Outage| {
                 o.end.is_none()
                     || self.recovery.as_ref().is_some_and(|r| r.outage == o.id)
@@ -919,7 +916,7 @@ impl State {
             };
             let o = self.outages.remove(i);
             // Counted where it would have been reported: by each message
-            // that refers to it, else by the next summary (Codex PK13B-C9).
+            // that refers to it, else by the next summary.
             let mut counted = false;
             let contents = self
                 .waiting
@@ -989,8 +986,7 @@ impl State {
         if self.recovery.is_none()
             && let Some(mut h) = self.held.take()
         {
-            // A newer open batch joins it, within one batch's bounds (Codex
-            // PK13B-C22).
+            // A newer open batch joins it, within one batch's bounds.
             if let Some(b) = self.batch.take() {
                 h.absorb(b);
             }

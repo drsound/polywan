@@ -658,8 +658,7 @@ fn fr_sys_3_router_advertisement_warnings() -> Result<()> {
     // hold the warning yet.
     // The finding's lifecycle event (FR-API-7): `detection_changed` about
     // B's IPv6 path naming the code, its own or as a related code of an
-    // incident already open on that path (`gateway_hidden_by_vpn`, design
-    // note 17 E4).
+    // incident already open on that path (`gateway_hidden_by_vpn`).
     let code = ::polywan::doc::Code::Ipv6GatewayMissing.as_str();
     let names = |e: &serde_json::Value| {
         e["type"] == "detection_changed"

@@ -1,6 +1,6 @@
-//! Gateway retention and the settling period (SPEC.md FR-DISC-3; design
-//! note 12 D4 with PK12-D4 to D6). Discovery stays a pure function of the
-//! view; each path's [`Memory`] is retention's state across evaluations,
+//! Gateway retention and the settling period (SPEC.md FR-DISC-3).
+//! Discovery stays a pure function of the view; each path's [`Memory`] is
+//! retention's state across evaluations,
 //! applied to discovery's result by [`Memory::apply`]:
 //!
 //! - a discovered gateway with a reachability basis is the path's **last
@@ -37,7 +37,7 @@ pub const SETTLING: Duration = Duration::from_millis(500);
 /// The longest validity an advertised gateway can have without PolyWAN
 /// having heard its lifetime: RFC 8319 §4's largest Router Lifetime
 /// (65535 s), counted from the last moment its route was in the view,
-/// which proves its validity then (Codex PK12A-C21, Fable PK12A-F23).
+/// which proves its validity then.
 pub const UNKNOWN_VALIDITY_MS: u64 = 65_535_000;
 
 /// A path's last gateway (FR-DISC-3): the gateway with its `onlink` flag,
@@ -55,9 +55,8 @@ pub struct Learnt {
     /// router's advertisements.
     pub advertised: bool,
     /// The end of its validity, `None` while unknown (an advertised route
-    /// installed without an expiry: ended only by a zero lifetime, Fable
-    /// PK12A-F14) but bounded by [`UNKNOWN_VALIDITY_MS`] after
-    /// `seen_ms`.
+    /// installed without an expiry: ended only by a zero lifetime) but
+    /// bounded by [`UNKNOWN_VALIDITY_MS`] after `seen_ms`.
     pub ra_expiry_ms: Option<u64>,
     /// When its route was last in the view (`CLOCK_BOOTTIME`), refreshed
     /// at every ready pass.
@@ -119,7 +118,7 @@ impl Learnt {
 
     /// A change of the incarnation, the source with its prefix or the basis
     /// since it was learnt: invalid for good, never revived when the old
-    /// values return (PK12-D5).
+    /// values return.
     fn invalidated(&self, d: &Discovered, system: &System) -> bool {
         Some(self.ifindex) != d.ifindex || d.source != Some(self.source) || !self.basis_holds(system)
     }
@@ -184,14 +183,14 @@ pub struct Memory {
     /// A zero lifetime from the last gateway's router (interface, router,
     /// receipt time), kept across ready passes until the router advertises
     /// a lifetime again: the kernel's deletion of the route may be seen
-    /// after it (Fable PK12A-F17).
+    /// after it.
     revoked: Option<(u32, IpAddr, u64)>,
     /// The latest non-zero lifetime heard from each router (interface,
     /// router: end), for a last gateway learnt after it: user-space clients
     /// such as NetworkManager install the route after the advertisement
-    /// that carries its lifetime, and without a kernel expiry (Fable
-    /// PK12A-F21). Per router, so that another router's advertisement does
-    /// not replace it; at most [`HEARD`] routers: when full, the passed
+    /// that carries its lifetime, and without a kernel expiry. Per router,
+    /// so that another router's advertisement does not replace it; at most
+    /// [`HEARD`] routers: when full, the passed
     /// ones are dropped, and a new router is not kept if none has passed
     /// (its gateway then has an unknown validity, bounded).
     heard: BTreeMap<(u32, IpAddr), u64>,
@@ -207,7 +206,7 @@ impl Memory {
     pub fn apply(&mut self, d: &mut Discovered, learnt: Option<Learnt>, cx: &Context) -> Option<Edge> {
         if !d.automatic {
             // The device gone, or the path no longer automatic: a retention
-            // ends with it (Codex PK12A-C17).
+            // ends with it.
             let was = self.retained.take();
             *self = Memory::default();
             return was.map(|(_, old)| Edge::Ended { old, new: None });
@@ -219,7 +218,7 @@ impl Memory {
                 let mut learnt = learnt;
                 if let Some(n) = learnt.as_mut() {
                     // The listener's validity of the same gateway, when the
-                    // route gives none (Fable PK12A-F14), and a revocation.
+                    // route gives none, and a revocation.
                     if n.ra_expiry_ms.is_none()
                         && let Some(o) = &self.last
                         && (o.ifindex, o.gateway) == (n.ifindex, n.gateway)
@@ -227,8 +226,7 @@ impl Memory {
                         n.ra_expiry_ms = o.ra_expiry_ms;
                     }
                     // A lifetime heard before the route existed, also one
-                    // already passed: a known expiry stays authoritative
-                    // (Codex PK12A-C22).
+                    // already passed: a known expiry stays authoritative.
                     if n.ra_expiry_ms.is_none()
                         && n.advertised
                         && let Some(end) = self.heard.get(&(n.ifindex, n.gateway))
@@ -249,12 +247,11 @@ impl Memory {
             Err(Reason::CarrierLost) => {
                 // A carrier loss alone withdraws readiness without ending
                 // retention; the other conditions are checked meanwhile, so
-                // that one ended during the loss is never revived (Codex
-                // PK12A-C14).
+                // that one ended during the loss is never revived.
                 self.settling = None;
                 self.drop_expired(cx.boottime_ms);
                 // The source as discovery chooses it, a static one on
-                // another interface included (Codex PK12A-C18).
+                // another interface included.
                 if self.last.as_ref().is_some_and(|l| l.invalidated(d, cx.system)) {
                     self.last = None;
                 }
@@ -263,7 +260,7 @@ impl Memory {
                 }
                 // A retained gateway whose conditions hold is the path's
                 // value without the carrier (FR-HEALTH-3), only while the
-                // carrier is all that is missing (Codex PK12B-C15).
+                // carrier is all that is missing.
                 if self.retained.is_some() && d.carrier_only.is_none() && d.carrier_alone {
                     d.carrier_only = self.last.as_ref().map(Learnt::hop);
                 }
@@ -312,7 +309,7 @@ impl Memory {
         }
         // The settling period keeps the current hop until its end, unless
         // the source or its prefix changed, the last gateway's basis no
-        // longer holds (Codex PK12A-C13) or its validity ended.
+        // longer holds or its validity ended.
         let keeps = |hop: &ReadyPath, source: Option<Prefix>| {
             !invalidated
                 && Some(hop.ifindex) == d.ifindex
@@ -378,7 +375,7 @@ impl Memory {
             received_ms + u64::from(lifetime_s) * 1000
         };
         // A lifetime advertised again lifts the router's revocation, also
-        // while no last gateway is kept (Codex PK12A-C20).
+        // while no last gateway is kept.
         if !zero && self.revoked.is_some_and(|(i, g, _)| (i, g) == (ifindex, gateway)) {
             self.revoked = None;
         }
@@ -399,8 +396,7 @@ impl Memory {
         if zero {
             self.revoked = Some((ifindex, l.gateway, received_ms));
         }
-        // Expired before this advertisement: never revived (Codex
-        // PK12A-C15).
+        // Expired before this advertisement: never revived.
         if l.expired(received_ms) {
             self.drop_expired(received_ms);
             return true;
@@ -419,14 +415,13 @@ impl Memory {
             .filter(|_| self.retained.is_some() || self.settling.is_some())
             .and_then(Learnt::end_ms)
             // Absolute, a passed expiry in the past, so that the event
-            // loop's filter by the last pass holds (Fable PK12A-F13).
+            // loop's filter by the last pass holds.
             .and_then(|e| {
                 if e >= boottime_ms {
                     Some(now + Duration::from_millis(e - boottime_ms))
                 } else {
                     // Before the monotonic clock's start (a suspend longer
-                    // than its age): no wake, the next pass ends it (Fable
-                    // PK12A-F19).
+                    // than its age): no wake, the next pass ends it.
                     now.checked_sub(Duration::from_millis(boottime_ms - e))
                 }
             });
@@ -436,14 +431,13 @@ impl Memory {
     /// Advertisements on `ifindex` were dropped by a full window, a zero
     /// lifetime among them (`ra::Advertisement::overflow`): a last gateway
     /// learnt from advertisements on that interface ends, as its revocation
-    /// may have been one of them (Codex PK12A-C16). Returns whether the
+    /// may have been one of them. Returns whether the
     /// memory changed.
     pub fn overflow(&mut self, ifindex: u32, received_ms: u64) -> bool {
         match self.last.as_mut() {
             Some(l) if l.ifindex == ifindex && l.advertised => {
                 l.ra_expiry_ms = Some(received_ms);
-                // Kept across ready passes, as an explicit zero lifetime
-                // (Codex PK12A-C19).
+                // Kept across ready passes, as an explicit zero lifetime.
                 self.revoked = Some((ifindex, l.gateway, received_ms));
                 self.drop_expired(received_ms);
                 true
@@ -454,7 +448,7 @@ impl Memory {
 
     /// A new incarnation of the path's device (FR-DISC-1): nothing of the
     /// old one is kept, but a retention still ends with its event at the
-    /// next evaluation (Codex PK12A-C17).
+    /// next evaluation.
     pub fn new_incarnation(&mut self) {
         *self = Memory {
             retained: self.retained.take(),

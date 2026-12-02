@@ -5,7 +5,7 @@
 //! compiler and no `unsafe` code. Also the inert program of the
 //! availability test (`r0 = 1; exit`).
 //!
-//! The encoding below is frozen within 2.x (design note 14, F11): the
+//! The encoding below is frozen within 2.x: the
 //! kernel's tag of a pinned link's program is compared with the tag of the
 //! program PolyWAN loads now, so a changed encoding would make every
 //! surviving pin look foreign to the next release. The unit test pins the
@@ -106,7 +106,7 @@ pub fn elf(name: &str, code: &[u8]) -> Vec<u8> {
 
 /// Why a program could not be loaded or attached, with the system call
 /// and its error where one failed (the availability test classifies by
-/// them, design note 14 F7).
+/// them).
 #[derive(Debug)]
 pub enum Error {
     /// A system call failed: its name as the loader reports it.

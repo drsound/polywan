@@ -1,6 +1,6 @@
 //! WireGuard devices through generic netlink (FR-ROUTE-7, FR-KS-5,
-//! FR-KS-10, FR-KS-13; design note 9 D3, IMPL-2): PolyWAN's own messages.
-//! A read resolves the `wireguard` family once (again after the module is
+//! FR-KS-10, FR-KS-13, IMPL-2): PolyWAN's own messages. A read resolves
+//! the `wireguard` family once (again after the module is
 //! reloaded) and dumps one device by its index (`WG_CMD_GET_DEVICE` works
 //! only as a dump). The parser reads the device's firewall mark and listen
 //! port and, per peer, its endpoint, latest handshake and byte counters;
@@ -51,8 +51,8 @@ const AF_UNSPEC: u16 = 0;
 const AF_INET: u16 = 2;
 const AF_INET6: u16 = 10;
 
-/// How long one read may take, and how many bytes its replies may hold
-/// (PK9-D15): a slower or larger read fails.
+/// How long one read may take, and how many bytes its replies may hold: a
+/// slower or larger read fails.
 pub const DEADLINE: Duration = Duration::from_secs(2);
 pub const MAX_BYTES: usize = 16 << 20;
 
@@ -96,7 +96,7 @@ pub struct Peer {
 
 /// A device as read: its header, and its peers when the read asked for
 /// them and the dump completed. A read that stopped after the first part
-/// says nothing about the peers (PK9-D15).
+/// says nothing about the peers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub header: Header,
@@ -355,7 +355,7 @@ fn read_datagram(dump: &mut Dump, datagram: &[u8], seq: u32, family: u16, peers:
         }
         match part.kind {
             // The dump's terminal status: an error after
-            // earlier parts fails the whole read (PK9-R5).
+            // earlier parts fails the whole read.
             NLMSG_DONE => {
                 return match error_code(part.payload)? {
                     0 => Ok(true),
@@ -443,7 +443,7 @@ impl Dump {
             let (kind, value) = a.map_err(|_| ReadError::Malformed("device attribute"))?;
             match kind {
                 // The device attributes of later parts, if any, are not read:
-                // the first part's are the device's (PK9-D15).
+                // the first part's are the device's.
                 WGDEVICE_A_FWMARK if first => fwmark = Some(u32_of(value).ok_or(ReadError::Malformed("fwmark"))?),
                 WGDEVICE_A_LISTEN_PORT if first => {
                     port = Some(u16_of(value).ok_or(ReadError::Malformed("listen port"))?)

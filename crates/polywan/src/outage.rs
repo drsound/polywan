@@ -1,4 +1,4 @@
-//! Outages (SPEC.md FR-MAIL-5, design note 13 D10, Codex PK13-D10): decided
+//! Outages (SPEC.md FR-MAIL-5): decided
 //! by the State, whose health they follow, and told to the email notifier
 //! outside the droppable event queue ([`crate::mail::Lines`]).
 //!
@@ -46,7 +46,7 @@ pub struct Tracker<K> {
     recovered: u64,
     ended: VecDeque<Ended>,
     /// A recovery handed over at startup: its outage and when its window
-    /// closes on this boot's clock (Codex PK13B-C15).
+    /// closes on this boot's clock.
     restored: Option<(u64, u64)>,
     /// The paths not `up` at the last decision.
     down: Vec<String>,
@@ -122,7 +122,7 @@ impl<K: Ord + Clone> Tracker<K> {
         if let Some(o) = &mut self.open {
             o.passed.insert(key.clone());
         }
-        // Published with the step's decision (Codex PK13B-C4).
+        // Published with the step's decision.
         if !self.first_pass {
             self.first_pass = true;
             self.unpublished = true;
@@ -242,7 +242,7 @@ impl<K: Ord + Clone> Tracker<K> {
             down().count() == self.down.len() && down().zip(&self.down).all(|(p, n)| is_name(n, p.uplink, p.family));
         // Published by the caller once the step's events are queued
         // (`publish`), so that the notifier never sees an outage's end
-        // before its `outage_ended` event can be read (Codex PK13B-C20).
+        // before its `outage_ended` event can be read.
         if !same || !events.is_empty() {
             self.down = down().map(|p| name(p.uplink, p.family)).collect();
             self.unpublished = true;
@@ -250,7 +250,7 @@ impl<K: Ord + Clone> Tracker<K> {
         events
     }
 
-    /// Publishes the whole decision at once (Codex PK13B-C4): the outage,
+    /// Publishes the whole decision at once: the outage,
     /// the paths back, the triggers.
     pub fn publish(&mut self) {
         if !std::mem::take(&mut self.unpublished) {

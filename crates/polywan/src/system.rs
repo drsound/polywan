@@ -24,7 +24,7 @@ use crate::netlink::{Message, NexthopMessage};
 /// their source prefix or TOS differ.
 pub type RouteKey = (Family, u32, Option<(IpAddr, u8)>, u32, Via, Shape);
 
-/// The selectors of a route besides its destination (PK9-D3): a source
+/// The selectors of a route besides its destination: a source
 /// prefix and a TOS. PolyWAN's own routes have neither.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Shape {
@@ -54,7 +54,7 @@ pub struct Scope {
     pub polywan_tables: Vec<std::ops::RangeInclusive<u32>>,
     /// The configured identities of the uplinks and downlinks, and the
     /// uplinks' devices in the view last resolved ([`Scope::resolve`]) by
-    /// the identification's matcher (FR-DISC-1, Fable PK12-F2): routes of
+    /// the identification's matcher (FR-DISC-1): routes of
     /// `main` with a gateway through an uplink are not kept, so that a
     /// router carrying a full routing table on its lines keeps its view
     /// small. An uplink in an identity conflict has no device here either.
@@ -66,7 +66,7 @@ pub struct Scope {
     pub overlays: Vec<String>,
     pub overlay_indexes: BTreeSet<u32>,
     /// Every route of `main` (online `check-config`'s one-shot view, whose
-    /// FR-POL-6 lists read the routes through uplinks, PK9-D4).
+    /// FR-POL-6 lists read the routes through uplinks).
     pub all_main: bool,
 }
 
@@ -91,7 +91,7 @@ impl Scope {
 
     /// Resolves the uplinks' identities and the overlays' names against
     /// `links`; whether the indexes changed, which calls for a re-read of
-    /// `main` (PK9-F21).
+    /// `main`.
     pub fn resolve(&mut self, links: &BTreeMap<u32, ObservedLink>) -> bool {
         use crate::identify::{Block, Match};
         let (matched, _) = crate::identify::matches(self.identities.iter().map(|(b, i)| (*b, i)), links);
@@ -113,7 +113,7 @@ impl Scope {
         changed
     }
 
-    /// The routes the view keeps (design note 9 D2): those of PolyWAN's
+    /// The routes the view keeps: those of PolyWAN's
     /// tables and of every table but `local` and `main` (overlays' own
     /// tables, other software's); of `main`, the default routes and those of
     /// `/1` or shorter (`/7` for IPv6) whatever their next hop (discovery,
@@ -124,7 +124,7 @@ impl Scope {
     /// (FR-KS-1's interfaces outside the kill switch), those through a
     /// declared overlay (FR-KS-12's cut), those with a TOS (FR-OFL-7's
     /// routing causes), and host routes through an uplink (FR-DISC-3's cold-start diagnostic
-    /// offers the gateway of a VPN client's route to its server, PK12-D4).
+    /// offers the gateway of a VPN client's route to its server).
     pub fn keeps(&self, r: &ObservedRoute) -> bool {
         match r.table {
             TABLE_LOCAL => false,
@@ -242,7 +242,7 @@ impl System {
             // carry the device's VLANs, which its bridge's eligibility reads
             // (FR-OFL-3): the bridge's VLAN API notifies an addition as
             // RTM_SETLINK and a deletion as RTM_DELLINK, each with the list
-            // that remains (Fable PK11C-F1), so the three are read alike. A
+            // that remains, so the three are read alike. A
             // message listing none removes the entry only when it is a
             // deletion (the last VLAN gone, or the port leaving its
             // bridge); otherwise it is a driver's own message and changes
@@ -266,7 +266,7 @@ impl System {
             // wext-core.c, `rtnetlink_ifinfo_prep`). Taken as the link's
             // state it would drop the permanent address a `permanent_mac`
             // line is matched by, and its device's stack (2.0.0's issue
-            // #29, Codex PK19-E1). The kernel notifies every change PolyWAN
+            // #29). The kernel notifies every change PolyWAN
             // observes (carrier, address, name) in the device's own
             // message.
             RouteNetlinkMessage::NewLink(l) if crate::netlink::msg::is_wireless_event(l) => Change::None,
@@ -565,7 +565,7 @@ mod tests {
     /// A wireless event (WEXT: a scan's results) carries the name, index,
     /// type and flags without the addresses: it neither replaces the link
     /// (whose permanent address identifies a `permanent_mac` line) nor
-    /// counts as a change (2.0.0's issue #29, Codex PK19-E1).
+    /// counts as a change (2.0.0's issue #29).
     #[test]
     fn a_wireless_event_leaves_the_link_alone() {
         use netlink_packet_route::link::{LinkAttribute, LinkFlags, LinkMessage, WirelessEvent};
@@ -607,7 +607,7 @@ mod tests {
 
     /// FR-OFL-3: the bridge family's VLANs of a device. Every message that
     /// lists them replaces them, whatever its type (the VLAN API notifies
-    /// RTM_SETLINK and RTM_DELLINK, Fable PK11C-F1); one listing none
+    /// RTM_SETLINK and RTM_DELLINK); one listing none
     /// changes nothing unless it is a deletion; only a change re-plans.
     #[test]
     fn a_devices_bridge_vlans_follow_the_bridges_messages() {
@@ -708,7 +708,7 @@ mod tests {
         <Message as netlink_packet_core::NetlinkDeserializable>::deserialize(&header, &p).unwrap()
     }
 
-    /// Codex PK11B-T86, T87: the VLAN notifications keep a device's VLANs
+    /// The VLAN notifications keep a device's VLANs
     /// (as measured on 7.1: a default PVID's change notifies the bridge's
     /// new PVID alone, a state change the port's entry with its flags): a
     /// flagged entry sets the PVID, an unflagged one at the PVID clears it,
@@ -858,7 +858,7 @@ mod tests {
 
     #[test]
     fn the_scope_keeps_what_overlays_and_the_vpn_default_read() {
-        // Design note 9 D2: uplink wana is ifindex 5, tun0 is 7.
+        // Uplink wana is ifindex 5, tun0 is 7.
         let links: BTreeMap<u32, ObservedLink> = [(5, "wana"), (7, "tun0")]
             .into_iter()
             .map(|(i, n)| {
@@ -971,7 +971,7 @@ mod tests {
 
     #[test]
     fn routes_that_differ_in_tos_or_source_prefix_coexist() {
-        // PK9-D3, PK9-F24: a TOS or a source prefix makes another route.
+        // A TOS or a source prefix makes another route.
         let scope = scope();
         let plain = route4(51820, Some("10.0.0.0/8"), 9, Some("10.9.0.1"));
         let mut tos = plain.clone();

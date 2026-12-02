@@ -60,7 +60,7 @@ fn saves() -> Vec<(String, String, Result<String, String>)> {
 #[test]
 fn docker_and_libvirt_are_clean() {
     let mut sc = scope(&["eth0"], &["lan0", "docker0", "virbr0", "br-0a1b2c3d4e5f"]);
-    // The test field and the default one (FR-MARK-1, Codex PK11B-T74).
+    // The test field and the default one (FR-MARK-1).
     for (text, field) in [DL_117, DL_106]
         .into_iter()
         .flat_map(|t| [(t, 0x0000_ff00), (t, 0xff00_0000)])
@@ -453,7 +453,7 @@ fn legacy_rules_are_analysed() {
     );
 }
 
-/// Mythos L12: a comment's text never hides a rule: an unquoted comment
+/// A comment's text never hides a rule: an unquoted comment
 /// that looks like an option, a quoted one, one holding a line break.
 #[test]
 fn comments_never_hide_a_legacy_rule() {
@@ -540,7 +540,7 @@ fn misaligned_saves_are_not_used() {
     assert!(f.iter().any(|f| f.code == Code::OffloadInspectionIncomplete), "{f:#?}");
 }
 
-/// Codex PK11B-T33: before conntrack's prerouting hook an established
+/// Before conntrack's prerouting hook an established
 /// connection's packet reads `invalid`, so an established accept there
 /// hides nothing.
 #[test]
@@ -568,7 +568,7 @@ fn state_before_conntrack_reads_invalid() {
     }
 }
 
-/// Codex PK11B-T36: an ingress chain on an accelerated device at the
+/// An ingress chain on an accelerated device at the
 /// flowtable's priority suspends whatever its rules; one on another
 /// device or earlier does not.
 #[test]
@@ -597,7 +597,7 @@ fn ingress_chains_at_the_flowtable_priority() {
     }
 }
 
-/// Codex PK11B-T35: CHECKSUM fills checksums; only libvirt's DHCP rule is
+/// CHECKSUM fills checksums; only libvirt's DHCP rule is
 /// exempt.
 #[test]
 fn checksum_is_a_rewrite_except_for_dhcp_replies() {
@@ -621,7 +621,7 @@ fn checksum_is_a_rewrite_except_for_dhcp_replies() {
     }
 }
 
-/// Codex PK11B-T37: an interface vmap's misses continue.
+/// An interface vmap's misses continue.
 #[test]
 fn vmap_misses_continue() {
     let sc = scope(&["eth0"], &["lan0"]);
@@ -649,8 +649,7 @@ fn vmap_misses_continue() {
     );
 }
 
-/// A throttled log before a dropping policy splits nothing (Codex
-/// PK11B-T38's "logging only").
+/// A throttled log before a dropping policy splits nothing ("logging only").
 #[test]
 fn throttled_log_before_a_drop_policy() {
     let sc = scope(&["eth0"], &["lan0"]);
@@ -692,7 +691,7 @@ fn run(r: &Value, sc: &Scope) -> Vec<Found> {
     )
 }
 
-/// Codex PK11B-T39 to T44: per-packet maps, base-chain returns, named sets
+/// Per-packet maps, base-chain returns, named sets
 /// of other types, compound expressions, IPv6 zones, unread mark writers.
 #[test]
 fn codex_round_two_cases() {
@@ -776,7 +775,7 @@ fn codex_round_two_cases() {
     );
 }
 
-/// Codex PK11B-T44: an unread MARK target and a partial MARK update are
+/// An unread MARK target and a partial MARK update are
 /// possible writers of an overlay's mark.
 #[test]
 fn unread_and_partial_writers_end_the_exemption() {
@@ -818,7 +817,7 @@ fn unread_and_partial_writers_end_the_exemption() {
     assert!(f.iter().any(|f| f.code == Code::OffloadNfqueue), "partial MARK: {f:#?}");
 }
 
-/// Codex PK11B-T51, T52: index-keyed maps split nothing; a drop entry
+/// Index-keyed maps split nothing; a drop entry
 /// counts only when the reached classes select it.
 #[test]
 fn codex_round_three_cases() {
@@ -843,7 +842,7 @@ fn codex_round_three_cases() {
     assert!(run(&r, &sc).iter().any(|f| f.code == Code::OffloadNfqueue), "T51");
 }
 
-/// Codex PK11B-T54: a SYN rule's map drop is exempt after an anonymous
+/// A SYN rule's map drop is exempt after an anonymous
 /// limit, not after a named one.
 #[test]
 fn syn_map_drops_follow_the_exception() {
@@ -863,7 +862,7 @@ fn syn_map_drops_follow_the_exception() {
     }
 }
 
-/// FR-OFL-8's validation corpus (design note 11 D15): what each common
+/// FR-OFL-8's validation corpus: what each common
 /// product's rules give, as the daemon reads them (`nft -j -t list ruleset`,
 /// the named sets and maps `json::wanted` asks for, the iptables-nft tables
 /// one by one), on both nftables versions. Fixtures from
@@ -991,7 +990,7 @@ mod d15 {
 
     /// `scope` with declared overlays, as `offload::scan_scope` builds it:
     /// their transport marks only (an overlay is no configured interface of
-    /// the scan, Codex PK11B-T74).
+    /// the scan).
     pub(super) fn with_overlays(mut sc: Scope, marks: &[u32]) -> Scope {
         sc.overlay_marks = marks.to_vec();
         sc
@@ -1090,7 +1089,7 @@ fn rh0_drops_are_no_cause() {
         let found = run(&rules(cause.clone()), &sc);
         assert_eq!(established(&found), 1, "{cause:?}: {found:#?}");
     }
-    // Codex PK11B-T72: a path only some packets take stays a cause.
+    // A path only some packets take stays a cause.
     let length = json!({"match": {"op": "==", "left": {"meta": {"key": "length"}}, "right": 100}});
     let tainted = forward(
         "accept",
@@ -1104,7 +1103,7 @@ fn rh0_drops_are_no_cause() {
         ],
     );
     assert!(established(&run(&tainted, &sc)) >= 1, "{:#?}", run(&tainted, &sc));
-    // Codex PK11B-T73: effects other than observation are no exemption.
+    // Effects other than observation are no exemption.
     let notrack = rules(vec![rt("==", 0), json!({"notrack": null}), json!({"drop": null})]);
     assert_eq!(established(&run(&notrack, &sc)), 1, "{:#?}", run(&notrack, &sc));
     // iptables, as ufw writes it, then variants.
@@ -1178,8 +1177,8 @@ fn docker_beside_tailscale() {
     }
 }
 
-/// The kernel's structures of iptables-nft's `xt` expressions (owner,
-/// 2026-11-03), built field by field at the offsets measured with clang for
+/// The kernel's structures of iptables-nft's `xt` expressions, built field by
+/// field at the offsets measured with clang for
 /// x86_64, aarch64 and armv7: each means what `iptables-save`'s options for
 /// it mean (iptables 1.8.11's `*_save` functions).
 mod xt_options {

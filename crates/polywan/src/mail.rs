@@ -62,7 +62,7 @@ pub const SHUTDOWN: Duration = Duration::from_secs(10);
 /// The longest sleep of the notifier while something is scheduled: due
 /// times are on `CLOCK_BOOTTIME`, which tokio's clock does not follow
 /// across a suspend, so a retry is never late by more than this after a
-/// resume (design note 13 D9).
+/// resume.
 const MAX_SLEEP: Duration = Duration::from_secs(10);
 
 /// The durations of email: a minute (of the retries, the rolling hour and
@@ -466,7 +466,7 @@ pub struct Handoff {
     pub open: Option<(u64, Stamp)>,
     pub next_outage: u64,
     /// The ended outage whose recovery window is still open, so that the
-    /// paths back keep joining it across the restart (Codex PK13B-C6).
+    /// paths back keep joining it across the restart.
     pub recovering: Option<Ended>,
     /// When its window closes (`CLOCK_BOOTTIME` of this boot, rebased).
     pub recovering_until: u64,
@@ -499,8 +499,7 @@ pub struct Mail {
     unreadable: bool,
     /// Changed since the last hand-over to the writer.
     dirty: bool,
-    /// The writer could not start: nothing is persisted in this run (Fable
-    /// PK13B-F3).
+    /// The writer could not start: nothing is persisted in this run.
     writer_failed: bool,
     /// The paths not `up`, as the State last said.
     down: Vec<String>,
@@ -729,8 +728,7 @@ impl Mail {
         let summaries = notify.email.as_ref().is_some_and(selects_summaries);
         let coalesce = notify_coalesce(notify);
         // In identifier order: the ended ones (oldest first), then the open
-        // one, so that a record never seen is not taken as retired (Codex
-        // PK13B-C3).
+        // one, so that a record never seen is not taken as retired.
         let mut ended: Vec<&Ended> = l.ended.iter().collect();
         ended.sort_by_key(|e| e.id);
         for e in ended {
@@ -872,8 +870,7 @@ async fn written_changed(w: &mut Option<watch::Receiver<persist::Written>>) {
 }
 
 /// Applies the State's decisions; a recovery freezes the backlog's retries,
-/// so a snapshot recorded but not started yet is withdrawn (Codex
-/// PK13B-C4, C17). Every place that reads the decisions goes through here.
+/// so a snapshot recorded but not started yet is withdrawn. Every place that reads the decisions goes through here.
 fn take_lines(mail: &mut Mail, notify: &Notify, lines: &mut watch::Receiver<Lines>, pending: &mut Option<Pending>) {
     let l = lines.borrow_and_update().clone();
     mail.lines(now(), notify, &l);
@@ -923,14 +920,13 @@ async fn drive(
     take_lines(mail, &notify, &mut lines, &mut pending);
     loop {
         // The State's decisions already published come before the window's
-        // close and any composition (Codex PK13B-C14).
+        // close and any composition.
         if lines.has_changed().unwrap_or(false) {
             take_lines(mail, &notify, &mut lines, &mut pending);
         }
         // Events already queued join their batch before any deadline or
         // composition is judged: the batch with `outage_ended`, queued
-        // right after the State's decision, always meets its recovery
-        // (Codex PK13B-C19).
+        // right after the State's decision, always meets its recovery.
         while let Some(e) = events.try_recv() {
             mail.add(now(), &notify, &e);
         }
@@ -978,8 +974,7 @@ async fn drive(
             }
             // The State's decisions before any submission that is ready at
             // the same time: a recovery freezes the backlog's retries, and a
-            // snapshot recorded but not started yet is withdrawn (Codex
-            // PK13B-C4).
+            // snapshot recorded but not started yet is withdrawn.
             changed = lines.changed() => {
                 if changed.is_err() {
                     return None;
@@ -1053,7 +1048,7 @@ async fn flush(mail: &mut Mail, notify: &Notify, running: Option<Running>, pendi
             }
         }
         // A submission recorded, not started: it starts once its record's
-        // write ended (Codex PK13B-C1).
+        // write ended.
         let running = match (running, pending, &notify.email) {
             (Some(r), _, _) => Some(r),
             (None, Some(p), Some(email)) => {

@@ -676,7 +676,7 @@ fn as33_collisions_and_flowtables() -> Result<()> {
     let ft = |devs: &str| flowtable("ft", devs);
     refused(&ft("wana"), "nft delete table inet ft", "accelerates the uplink wana")?;
     refused(&ft("lan"), "nft delete table inet ft", "accelerates the downlink lan")?;
-    // Night decision 26: a flowtable that lists only a configured bridge's
+    // A flowtable that lists only a configured bridge's
     // port, or only the device below a configured VLAN.
     t.router().run(
         "sh",
@@ -1339,7 +1339,7 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
 }
 
 /// AS-17 (2.1): PolyWAN's table removed or altered is replaced within 1 s
-/// of the nftables notification (FR-FW-1, design note 7 D10); during an
+/// of the nftables notification (FR-FW-1); during an
 /// ownership conflict, a single deletion is repaired by the trial 5 s after
 /// it, a deleted trial repair only at the next full reconciliation, a
 /// deletion every second answered by one trial after 5 s of silence
@@ -1368,7 +1368,7 @@ fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
     for change in ["delete table inet polywan", "flush chain inet polywan postrouting"] {
         // From the notification, as a subscriber (`nft monitor`) receives
         // it, to the repaired table seen by the check, whose polling adds up
-        // to its interval (FR-COEX-3, PK7-R10).
+        // to its interval (FR-COEX-3).
         let monitor = r.monitor_nft()?;
         // The third party's command runs beside the check: on Linux 6.1 it
         // may spend long destroying what it removed after its commit.
@@ -1425,7 +1425,7 @@ fn as17_tables_trials_and_settings_are_repaired() -> Result<()> {
     t.wait_for("the full reconciliation's repair", Duration::from_secs(60), &guard)?;
 
     // A single deletion more than 5 s after the full reconciliation: its
-    // own trial 5 s later (a trial with nothing held is not made, PK7-F10).
+    // own trial 5 s later (a trial with nothing held is not made).
     std::thread::sleep(Duration::from_secs(7));
     r.ip("-4 rule del pref 1699")?;
     let removed = Instant::now();

@@ -191,7 +191,7 @@ pub enum Action {
         uplink: String,
         length: Duration,
         /// When the API received it, on `CLOCK_BOOTTIME`: the window's end
-        /// counts from it, a suspend included (Codex PK12C-C10, C13).
+        /// counts from it, a suspend included.
         at_ms: u64,
     },
     /// `POST /v1/uplinks/{name}/portal-login/end` (FR-PORTAL-2).
@@ -797,8 +797,8 @@ impl Listening {
 /// the start time read at once, so that a later process reusing the PID is
 /// another one; the handshake, launch and attach identify the caller by it
 /// (FR-GRP-2). Read only on the control socket, the only one whose
-/// endpoints use it, and only after admission (Mythos L9: a refused or a
-/// status connection costs no `/proc` read).
+/// endpoints use it, and only after admission (a refused or a status
+/// connection costs no `/proc` read).
 fn peer_of(role: Role, cred: Option<(u32, u32)>) -> Option<Peer> {
     let (pid, uid) = cred.filter(|_| role == Role::Control)?;
     Some(Peer {
@@ -831,7 +831,7 @@ async fn accept_loop(
             r = listener.accept() => {
                 let Ok((stream, cred)) = r else {
                     // A failing accept (descriptors exhausted) is not
-                    // retried in a busy loop on the I/O thread (Mythos L9).
+                    // retried in a busy loop on the I/O thread.
                     tokio::time::sleep(Duration::from_millis(10)).await;
                     continue;
                 };

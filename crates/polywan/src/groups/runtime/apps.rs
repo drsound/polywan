@@ -1,4 +1,4 @@
-//! The groups task's `application` attachments (FR-GRP-4, design note 16
+//! The groups task's `application` attachments (FR-GRP-4
 //! D4, C2, C4, R2-3, R2-6).
 //!
 //! A unit the tree finds or sees created whose name parses (D3) to the id

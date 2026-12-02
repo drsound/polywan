@@ -1,4 +1,4 @@
-//! FR-OFL-3's pppd reader (owner O6, design note 11 PK11-D12..D15): the
+//! FR-OFL-3's pppd reader: the
 //! live pppd of a PPP device, found through its pid or link file and
 //! confirmed to have started no later than the file was written, and what
 //! its options select: the kernel-mode PPPoE plugin on an Ethernet device,
@@ -11,9 +11,9 @@
 //! included; the last device option decides. A word PolyWAN does not know
 //! (its operands are unknown), a plugin it does not know (it may add
 //! options or select a transport), a file it cannot read or that changed
-//! since the process started leaves the device unidentified (Codex
-//! PK11-D15). The packaged unit hides home directories (`ProtectHome=`):
-//! an unreadable `~/.ppprc` leaves unidentified only what it could change,
+//! since the process started leaves the device unidentified. The packaged
+//! unit hides home directories (`ProtectHome=`): an unreadable `~/.ppprc`
+//! leaves unidentified only what it could change,
 //! a transport chosen in `/etc/ppp/options` or pppd's default terminal.
 //!
 //! The wall clock of the files' times and the boot clock of the process's
@@ -706,7 +706,7 @@ enum Process {
     /// the boot clock), command line and real user.
     Pppd(i64, Vec<String>, u32),
     /// A process of another network namespace, whose PPP device of the
-    /// same name is another device: no candidate (Codex PK11B-T96).
+    /// same name is another device: no candidate.
     Foreign,
     /// No such process: a file left by a pppd that ended without removing
     /// it (killed), no candidate, since a PPP device ends with the pppd
@@ -756,7 +756,7 @@ fn pppd_of(dir: &File) -> Option<(i64, Vec<String>, u32)> {
     // pppd runs as root (set-uid or started by root): another account's
     // process named so is not one (security review 11a 3c, L1). Checked
     // before the command line, whose reading another account's process can
-    // hold (its argument area faulting slowly, Mythos L10).
+    // hold (its argument area faulting slowly).
     let effective: u32 = status
         .lines()
         .find_map(|l| l.strip_prefix("Uid:"))?

@@ -690,7 +690,7 @@ pub fn finding(status: &serde_json::Value, code: ::polywan::doc::Code) -> Option
         .find(|f| f["code"] == code.as_str())
 }
 
-/// The router namespace's conntrack entries (design note 10 D12), read by
+/// The router namespace's conntrack entries, read by
 /// PolyWAN's own ctnetlink dump from a thread that enters the namespace:
 /// `conntrack -L` shows labels only by the names of a `connlabel.conf`.
 pub fn conntrack(t: &Topology) -> Result<Vec<::polywan::netlink::conntrack::Entry>> {

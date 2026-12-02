@@ -1,5 +1,5 @@
-//! FR-OFL-5's neighbour and forwarding-database trigger (design note 11
-//! D6, owner O2): a cache of the link-layer address of each neighbour
+//! FR-OFL-5's neighbour and forwarding-database trigger: a cache of the
+//! link-layer address of each neighbour
 //! `(ifindex, address)` and of the port of each forwarding-database entry
 //! `(bridge, MAC address, VLAN)` of the watched devices (every device of an
 //! eligible stack, and of a flowtable installed or being installed). A
@@ -9,9 +9,9 @@
 //! kind bounded at [`CAPACITY`], the oldest deleted entries evicted first.
 //! A notified entry the cache does not know also retires: it may be a
 //! client evicted earlier, back on another port (O2), or one a dump missed
-//! (a dump under changes can skip entries without saying so, Codex
-//! PK11A-R29). Dumps fill the cache without retiring, except where they
-//! find another value than the cache's; a notification since a dump began
+//! (a dump under changes can skip entries without saying so). Dumps fill
+//! the cache without retiring, except where they find another value than
+//! the cache's; a notification since a dump began
 //! is newer than what the dump says (R26).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -114,10 +114,10 @@ struct Kept<V> {
     deleted: Option<u64>,
     /// The order of its last observation: the live entries seen least
     /// recently go first, after every deleted one, so that the active
-    /// clients stay (Fable PK11A-F31).
+    /// clients stay.
     seen: u64,
     /// The order of its last notification (0: none): a dump that began
-    /// before it knows less (Codex PK11A-R26).
+    /// before it knows less.
     noted: u64,
 }
 
@@ -126,7 +126,7 @@ struct Kept<V> {
 struct Kind<K, V> {
     entries: BTreeMap<K, Kept<V>>,
     /// The keys notified since the current dump began, kept also when
-    /// their entry is evicted (Codex PK11A-R30), up to [`CAPACITY`]; past
+    /// their entry is evicted, up to [`CAPACITY`]; past
     /// that, `touched_full`, and a dump's entry counts only where the cache
     /// still holds it.
     touched: BTreeSet<K>,
@@ -255,8 +255,7 @@ pub struct Cache {
     epoch: u64,
     dumping: bool,
     /// The devices no longer watched since the current dump began: its
-    /// entries of theirs are older than their unwatched interval (Codex
-    /// PK11A-R33).
+    /// entries of theirs are older than their unwatched interval.
     dropped: BTreeSet<u32>,
     /// The watched devices have more live entries than the cache keeps: a
     /// live entry was evicted, or a dump did not fit, since the last dump
@@ -275,7 +274,7 @@ pub struct Cache {
 impl Cache {
     /// Records `entry` (a deletion when `deleted`); `dump`: from the
     /// current dump. Returns whether it retires (FR-OFL-5): another value
-    /// than the cache's, also when a dump finds it (Codex PK11A-R26), or a
+    /// than the cache's, also when a dump finds it, or a
     /// notified entry the cache does not know: a new client, one evicted,
     /// or one a dump missed, which a dump never proves absent (R29).
     pub fn observe(&mut self, entry: Entry, deleted: bool, dump: bool) -> bool {
@@ -454,7 +453,7 @@ mod tests {
         assert_eq!(c.len(), (1, 1));
     }
 
-    /// Codex PK11A-R26: a notification since a dump began is newer than
+    /// A notification since a dump began is newer than
     /// the dump; a dump that finds another value than the cache's retires.
     #[test]
     fn a_dump_takes_only_what_no_notification_touched() {
@@ -471,7 +470,7 @@ mod tests {
         );
     }
 
-    /// Codex PK11A-R30: a key notified during a dump stays newer than the
+    /// A key notified during a dump stays newer than the
     /// dump after its entry's eviction; past the bound of such keys, a
     /// dump adds nothing the cache does not hold.
     #[test]
@@ -547,7 +546,7 @@ mod tests {
         assert!(c.observe(fdb(4, 1), false, false), "unknown again: retires");
     }
 
-    /// Codex PK11A-R33: a device dropped from the watched ones during a
+    /// A device dropped from the watched ones during a
     /// dump, then watched again, takes nothing from that dump.
     #[test]
     fn a_device_dropped_during_a_dump_takes_nothing_from_it() {
@@ -563,7 +562,7 @@ mod tests {
         assert_eq!(c.len().1, 1);
     }
 
-    /// Fable PK11A-F31: the live entries seen least recently go first, so
+    /// The live entries seen least recently go first, so
     /// that an active client stays.
     #[test]
     fn active_entries_stay() {

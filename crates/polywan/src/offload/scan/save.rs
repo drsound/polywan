@@ -79,7 +79,7 @@ enum Part {
 }
 
 /// Options whose value is free text, taken whatever it looks like
-/// (Mythos L12: `--comment -i` is saved unquoted).
+/// (`--comment -i` is saved unquoted).
 const FREE_TEXT: [&str; 5] = [
     "--comment",
     "--log-prefix",
@@ -217,7 +217,7 @@ impl Line {
     }
 
     /// The meaning of the `n`-th module (or target) named `name`, which
-    /// the line may show under its alias (owner, 2026-11-03).
+    /// the line may show under its alias.
     pub(super) fn module(&self, target: bool, name: &str, n: usize) -> Option<Vec<Item>> {
         self.parts
             .iter()
@@ -278,8 +278,7 @@ pub(super) fn real_name(target: bool, name: &str) -> &str {
 fn core(o: &Opt) -> Vec<Item> {
     let v = o.values.first().map(String::as_str).unwrap_or("");
     if v.is_empty() && matches!(o.name.as_str(), "-i" | "--in-interface" | "-o" | "--out-interface") {
-        // No interface named: not read as one that matches nothing
-        // (Mythos L12).
+        // No interface named: not read as one that matches nothing.
         return vec![Item::C(Cond::Unknown(format!("{} without an interface", o.name)))];
     }
     vec![Item::C(match o.name.as_str() {
@@ -318,7 +317,7 @@ fn number(v: &str) -> Option<u32> {
 
 /// The value a MARK or CONNMARK target writes into the whole mark; `None`
 /// for a partial update (a mask, `--and-mark`, `--or-mark`, …), whose
-/// result depends on the mark already there (PK11B-T44).
+/// result depends on the mark already there.
 fn full_write(opts: &[Opt]) -> Option<u32> {
     if opts.len() != 1 {
         return None;
@@ -387,7 +386,7 @@ fn meaning(target: bool, name: &str, opts: &[Opt]) -> Vec<Item> {
             }
             None => vec![C(Cond::Selector)],
         },
-        // `-m rt --rt-type 0` alone: RH0 only (owner, 2026-11-03).
+        // `-m rt --rt-type 0` alone: RH0 only.
         (false, "rt") => {
             let rh0 = matches!(opts, [o] if o.name == "--rt-type" && !o.neg && o.values == ["0"]);
             vec![

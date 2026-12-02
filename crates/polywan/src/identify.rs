@@ -3,8 +3,8 @@
 //! running system shows, and the hints offered for a configuration to be
 //! edited. A pure function of the configured identities and the links, run
 //! again whenever a link changes; the configured identity, the matched
-//! device and the installed assignment are three different things (design
-//! note 12, PK12-D1): only this one says which device a block has now.
+//! device and the installed assignment are three different things: only this
+//! one says which device a block has now.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -234,14 +234,14 @@ fn shell_word(name: &str) -> String {
 }
 
 /// Whether a link has exactly the configured permanent address: six bytes,
-/// equal (PK12-D3); never its current address.
+/// equal; never its current address.
 fn has_permanent(l: &ObservedLink, mac: &MacAddr) -> bool {
     l.permanent_address.as_deref() == Some(&mac.0[..])
 }
 
-/// The matcher, shared by [`identify`] and the Observer's scope (Fable
-/// PK12-F2): each block's match and the conflicts. A device that several
-/// blocks claim, those of a shared permanent address included, is matched
+/// The matcher, shared by [`identify`] and the Observer's scope: each
+/// block's match and the conflicts. A device that several blocks claim,
+/// those of a shared permanent address included, is matched
 /// by none of them, so that the devices of a shared address stay unused
 /// whichever block names them.
 pub fn matches<'a>(

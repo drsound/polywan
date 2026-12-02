@@ -920,8 +920,8 @@ pub async fn forget(
 
 /// Offline: root, the trusted configuration and the instance lock
 /// (FR-MARK-4, IMPL-6); the manifest must be one this release recognises.
-/// An uplink's label clear runs here, then its id is released (design
-/// note 10 D6): no daemon applies a table meanwhile, and the clear checks
+/// An uplink's label clear runs here, then its id is released: no daemon
+/// applies a table meanwhile, and the clear checks
 /// that no rule left in the kernel (a table kept at the last stop
 /// included) still writes the bit.
 async fn forget_offline(
@@ -1003,7 +1003,7 @@ pub fn print_reports(reports: &[crate::notifytest::Report], quiet: bool) -> Resu
         }
         crate::say!("{line}");
         // Another program's bytes: control characters never reach the
-        // terminal (Mythos I8).
+        // terminal.
         for l in r.stderr.lines() {
             crate::say!("  stderr: {}", crate::doc::printable(l, l.len()));
         }

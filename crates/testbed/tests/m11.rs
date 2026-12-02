@@ -701,7 +701,7 @@ fn as88_a_slice_move_makes_a_runtime_conflict() -> Result<()> {
     Ok(())
 }
 
-/// AS-88, night decision 40 (c): a slice that holds the daemon itself,
+/// AS-88 (c): a slice that holds the daemon itself,
 /// accepted because the system manager did not answer startup's check in
 /// time (`POLYWAN_TEST_GROUPS_CHECK_MS=0`), is never attached: the pin a
 /// former run left on it is removed, no program runs on it, and the status
@@ -3336,7 +3336,7 @@ fn as91_a_launch_whose_record_cannot_be_written_is_acknowledged() -> Result<()> 
     checked
 }
 
-/// AS-99 (`polywan interfaces`, design note 16 D10), in the router's
+/// AS-99 (`polywan interfaces`), in the router's
 /// namespace, without the daemon: the uplinks and the downlink with the
 /// roles the configuration gives them and `interface = "…"` (veth devices
 /// have no permanent address), a bridge, a VLAN, a WireGuard device and a

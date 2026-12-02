@@ -1,4 +1,4 @@
-//! The State task's inbox (design note 7, D2): what the Observer forwards
+//! The State task's inbox: what the Observer forwards
 //! (notifications, dump results and the Reconciler's completions behind
 //! the notifications of their mutations), the lanes' completions and the
 //! Probers' reports, in one ordered queue.
@@ -13,10 +13,10 @@ pub enum Item {
     Done(Done),
     Probe(Report),
     Token(Token),
-    /// The managers' reader (design note 9 D14): what NetworkManager shows.
+    /// The managers' reader: what NetworkManager shows.
     Managers(crate::managers::View),
     /// The neighbour and forwarding-database subscription of offload's
-    /// trigger (design note 11 D6), on its own socket, with the generation
+    /// trigger, on its own socket, with the generation
     /// of the subscription that sent it.
     Neighbours(u64, crate::netlink::neigh::Neighbours),
     /// A reading of the traffic-control subscription (FR-OFL-7, owner O7),
@@ -24,7 +24,7 @@ pub enum Item {
     Tc(u64, crate::netlink::tc::Reading),
     /// The IPsec subscription (FR-OFL-5), with its generation.
     Xfrm(u64, crate::netlink::xfrm::Xfrm),
-    /// The groups task's snapshot (FR-GRP-1, design note 14 D2).
+    /// The groups task's snapshot (FR-GRP-1).
     Groups(crate::groups::runtime::Published),
     /// The Router Advertisement listener: working (`None`), or why it
     /// cannot observe (FR-DISC-5).

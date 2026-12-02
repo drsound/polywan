@@ -44,7 +44,7 @@ struct World {
     record_fails: bool,
     /// Link inspections made.
     inspects: u32,
-    /// Processes by PID (design note 16 D5).
+    /// Processes by PID.
     procs: BTreeMap<u32, cgroup::ProcInfo>,
     /// PIDs whose reading fails (EACCES).
     proc_unreadable: BTreeSet<u32>,
@@ -405,7 +405,7 @@ const SVC: &str = "/system.slice/a.service";
 /// The fake kernel's PolyWAN control group.
 const OWN: &str = "/system.slice/polywan.service";
 
-/// Night decision 40 (c): a slice holding PolyWAN is never attached, shown,
+/// A slice holding PolyWAN is never attached, shown,
 /// not retried, while the others are attached.
 #[tokio::test]
 async fn d40_a_slice_holding_polywan_is_never_attached() {
@@ -1545,7 +1545,7 @@ async fn fr_grp_2_a_handshake_keeps_an_attachment_it_cannot_inspect() {
     assert_eq!(w.attaches, 1);
 }
 
-// Launch attachments (FR-GRP-3, design note 15 D3–D7).
+// Launch attachments (FR-GRP-3).
 
 fn launcher(n: u8, name: &str) -> GroupSpec {
     GroupSpec {
@@ -2227,7 +2227,7 @@ async fn fr_grp_3_a_removed_groups_reported_failures_are_pruned() {
     assert!(t.reported.is_empty());
 }
 
-// The tree (FR-GRP-4, design note 16 D1, D2, N1, N5, N8, R2-5).
+// The tree (FR-GRP-4, N1, N5, N8).
 
 const MGR: &str = "/user.slice/user-1000.slice/user@1000.service";
 
@@ -2580,7 +2580,7 @@ async fn c2_units_count_in_a_users_walk() {
     assert!(t.watch.cursors_of(1000).is_none(), "and the resumed walk completes");
 }
 
-// Applications (FR-GRP-4, design note 16 D4).
+// Applications (FR-GRP-4).
 
 const APPS: &str = "/user.slice/user-1000.slice/user@1000.service/app.slice";
 
@@ -2758,7 +2758,7 @@ async fn c7_application_pins_are_adopted_by_their_record_and_name() {
     assert_eq!(app_keys(&t).keys().cloned().collect::<Vec<_>>(), vec![good]);
 }
 
-// Launch records (FR-GRP-5, design note 16 D6, C7).
+// Launch records (FR-GRP-5).
 
 #[tokio::test]
 async fn d6_a_launch_is_recorded_with_its_process_before_its_pin() {
@@ -2875,9 +2875,6 @@ async fn d6_a_restart_keeps_a_launchs_data_only_where_it_fits() {
     let nf: BTreeSet<String> = t.snapshot().not_followable.into_iter().map(|n| n.cgroup).collect();
     assert_eq!(nf, [moved, old].into());
 }
-
-// The first part's re-review at high effort (design note 16, "Where to
-// resume (16a, second part, at high effort)").
 
 #[tokio::test]
 async fn c2_structural_nodes_are_watched_whatever_slices_come_first() {
@@ -3046,7 +3043,7 @@ async fn c7_an_application_pin_never_takes_a_launchs_data() {
     assert_eq!(t.attachments[&(Number::new(1).unwrap(), 150)].origin, None);
 }
 
-// Following (FR-GRP-5, design note 16 D5–D7, C5, C6).
+// Following (FR-GRP-5).
 
 /// The launched process and its start time.
 const LP: u32 = 4000;

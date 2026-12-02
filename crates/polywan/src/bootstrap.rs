@@ -1,5 +1,4 @@
-//! The DNS bootstrap windows (SPEC.md FR-KS-10, IMPL-5's window record;
-//! design note 9 D13 as amended in round 1: PK9-D12, PK9-F2). An opted-in
+//! The DNS bootstrap windows (SPEC.md FR-KS-10, IMPL-5's window record). An opted-in
 //! overlay's window opens, while the kill switch is on and some declared
 //! uplink is ready, when its tunnel cannot start without resolving a name:
 //! a WireGuard device present with no peer or a peer without an endpoint,
@@ -394,7 +393,7 @@ impl Windows {
 
     /// The record's write `seq` was not taken (a full persistence lane):
     /// nothing was written, the allowance is unconsumed, and the overlay
-    /// is due again at the next pass (PK9-F47).
+    /// is due again at the next pass.
     pub fn requeue(&mut self, seq: u64) {
         if let Some(w) = self.writing.take_if(|w| w.seq == seq) {
             self.due.insert(w.interface);
@@ -403,7 +402,7 @@ impl Windows {
 
     /// The record's write for opening `seq` completed: on success the
     /// allowance is consumed and the window opens if what it was decided on
-    /// still holds (PK9-D12); a failure opens nothing.
+    /// still holds; a failure opens nothing.
     pub fn written(
         &mut self,
         seq: u64,

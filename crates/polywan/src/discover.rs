@@ -85,8 +85,8 @@ impl Discovered {
 }
 
 /// The route a path's gateway rests on (FR-HEALTH-3): the default route it
-/// was found in, by table, metric and nexthop object (Codex PK12B-C19:
-/// two objects can give the same gateway), or a static gateway's covering
+/// was found in, by table, metric and nexthop object (two objects can give
+/// the same gateway), or a static gateway's covering
 /// connected route; none for an on-link static gateway, a point-to-point
 /// line or a retained gateway (whose basis retention checks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,7 +332,7 @@ fn discover_path(
     let auto_hop = chosen.map(found);
     // The flags a carrier loss sets on the routes through the interface
     // (`linkdown`, `dead`) are the carrier loss itself, not a loss of the
-    // gateway (PK12-D17): ignored for the values without the carrier.
+    // gateway: ignored for the values without the carrier.
     let relaxed_hop = (automatic && link.up && chosen.is_none())
         .then(|| best_default(config, system, own_protocol, family, ifindex, true))
         .flatten()
@@ -374,8 +374,7 @@ fn discover_path(
         AutoOr::Auto => auto_source(&on_link, |a| on_network(system, family, ifindex, a)),
     };
     // The source with its prefix, also while the carrier is lost, so that a
-    // restart during a carrier loss restores the last gateway (Fable
-    // PK12A-F16).
+    // restart during a carrier loss restores the last gateway.
     let with_prefix = source.and_then(|source| {
         system
             .addresses
@@ -564,7 +563,7 @@ pub fn last_gateway(system: &System, family: Family, d: &Discovered, boottime_ms
     };
     let advertised = route.advertised;
     // A route without an expiry leaves the validity unknown: the router's
-    // advertisements then give it (Fable PK12A-F14).
+    // advertisements then give it.
     let ra_expiry_ms = route.expires_at.filter(|_| advertised).map(|t| {
         let left = t.saturating_duration_since(std::time::Instant::now()).as_millis();
         boottime_ms + u64::try_from(left).unwrap_or(u64::MAX)

@@ -1,4 +1,4 @@
-//! Offload in the status (FR-API-6, design note 11 D12): the `offload`
+//! Offload in the status (FR-API-6): the `offload`
 //! section, each configured interface's eligibility for the rows of
 //! `uplinks` and `downlinks` (FR-OFL-3), and the findings of offload's
 //! state and reasons (FR-API-8), in the texts the owner approved
@@ -209,7 +209,7 @@ pub fn inactive_texts(i: &Inactive) -> (String, String) {
     }
 }
 
-/// `offload_udp_timeout`'s texts (night decision 22, approved by the owner):
+/// `offload_udp_timeout`'s texts (approved by the owner):
 /// `(stream, flowtable)` in seconds, `reconcile` the full reconciliation's
 /// interval as written.
 pub fn udp_timeout_texts(
@@ -239,7 +239,7 @@ pub fn udp_timeout_texts(
     (summary, detail)
 }
 
-/// `offload_ipsec_unfollowed`'s texts (night decision 28), `reconcile` the
+/// `offload_ipsec_unfollowed`'s texts, `reconcile` the
 /// full reconciliation's interval as written.
 pub fn ipsec_unfollowed_texts(reconcile: &str) -> (String, String) {
     (
@@ -272,7 +272,7 @@ fn reason_texts(r: &OffloadReason, cfg: &Resolved, udp: Option<(u64, u64)>) -> O
                 "Look in the log for the nftables error; offload tries again by itself at the next full check, within {reconcile}; everything else works as it is. Why: PolyWAN's table with the offload objects was refused twice, and without them it applied, so PolyWAN keeps it without them rather than hold back the kill switch and routing."
             ),
         ),
-        // D11 (owner, 2026-11-02; texts awaiting the owner's approval).
+        // D11 (texts awaiting the owner's approval).
         Code::OffloadRetirementStorm => (
             if cfg.routing.flow_offload == crate::config::FlowOffload::On {
                 "accelerated connections were returned to the normal path more than 60 times in 30 s, which costs more than offload saves".to_owned()

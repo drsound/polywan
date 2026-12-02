@@ -1,5 +1,5 @@
-//! tailscaled's local interface (design note 9 D15, as amended in round 1:
-//! Codex Q8, PK9-F13): `GET /localapi/v0/status?peers=false` and
+//! tailscaled's local interface: `GET
+//! /localapi/v0/status?peers=false` and
 //! `/localapi/v0/prefs` on its Unix socket (the packaged default path),
 //! within a 2 s deadline, response bodies bounded at 1 MiB, read every 5 s
 //! only while a Tailscale overlay is declared and the kill switch is on.
@@ -59,7 +59,7 @@ impl State {
     }
 
     /// The control server's address, when its URL gives one, and the TCP
-    /// ports counted as tailscaled's there (night decision 35): the URL's
+    /// ports counted as tailscaled's there: the URL's
     /// own and both ports of its Noise dial whatever the scheme, 80 for the
     /// plain-HTTP upgrade (tried first, also for an `https://` URL) and 443
     /// for the TLS fallback (1.104.1's control/ts2021 and controlhttp leave
@@ -177,7 +177,7 @@ pub struct Evidence {
     pub rejected: u64,
     pub uplinks: Vec<String>,
     /// A rejection before PolyWAN derived the overlay (the element's whole
-    /// possible last-update interval before the derivation, PK9-D20).
+    /// possible last-update interval before the derivation).
     pub before_derivation: bool,
 }
 

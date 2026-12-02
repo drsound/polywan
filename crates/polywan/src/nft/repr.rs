@@ -59,7 +59,7 @@ pub struct Table {
     pub chains: Vec<Chain>,
 }
 
-/// PolyWAN's flowtable [`FLOWTABLE`] (FR-OFL-2, design note 11 D2): software
+/// PolyWAN's flowtable [`FLOWTABLE`] (FR-OFL-2): software
 /// offload on the ingress hook at [`OFFLOAD_PRIORITY`], never `flags
 /// offload`, with `counter` so that conntrack accounting includes the
 /// accelerated packets (FR-OFL-11).
@@ -110,14 +110,14 @@ pub enum SetKind {
     /// Families with a kernel timeout (portal-login and bootstrap windows,
     /// FR-KS-4, FR-KS-10).
     Window,
-    /// An evidence set of FR-OFL-4 (design note 11 D2): written by the
+    /// An evidence set of FR-OFL-4: written by the
     /// evidence chain's `update` rules, never by PolyWAN, each element
     /// keyed by the conntrack original tuple and an interface index, with
     /// a timeout of [`EVIDENCE_TIMEOUT_S`] and at most [`EVIDENCE_SIZE`]
     /// elements. Emptied only by being replaced (FR-OFL-5).
     Evidence(Family),
     /// The kill switch's record of rejected packets of a stage and family
-    /// (FR-KS-9, design note 9 D10): written by the ruleset's `update`
+    /// (FR-KS-9): written by the ruleset's `update`
     /// rules, never by PolyWAN, each element with its counter and a
     /// timeout of [`RECORD_TIMEOUT_S`]; keyed by the output interface,
     /// the destination, the protocol, the destination port when `port`,
@@ -136,7 +136,7 @@ pub const RECORD_SIZE: u32 = 256;
 /// time since its last packet is the timeout less what remains.
 pub const RECORD_TIMEOUT_S: u64 = 600;
 
-/// The elements of an evidence set (FR-OFL-4, design note 11 PK11-D Q2):
+/// The elements of an evidence set (FR-OFL-4 PK11-D Q2):
 /// `size` preallocates the hash buckets (256 KiB here), re-allocated at
 /// every retirement; a full set keeps new connections on the slow path.
 pub const EVIDENCE_SIZE: u32 = 16_384;
@@ -440,7 +440,7 @@ pub enum Verdict {
     Return,
     Jump(String),
     /// `iifname vmap { "NAME" : jump CHAIN, … }`, or `oifname`: a jump by
-    /// the packet's interface name (the offload's dispatch, design note 11
+    /// the packet's interface name (the offload's dispatch
     /// D2).
     Vmap {
         on: Side,
