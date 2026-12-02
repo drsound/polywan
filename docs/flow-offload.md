@@ -61,6 +61,17 @@ An accelerated connection keeps the route, the next hop's hardware address and t
 
 PolyWAN triggers a retirement on its own changes (reloads, policy and selection changes, path withdrawals, the kill switch, UDP recovery and `reset-udp-flows`), on every route, rule or nexthop change made by other software in any table (including a Router Advertisement route that expires), on every change to the nftables ruleset by other software, and on every change to IPsec policies and security associations (including rekeys). It also retires when a neighbour's hardware address changes or a bridge's client moves to another port, on link changes in an eligible interface's stack (its state, master, MTU, address, name or VLAN settings), at startup, and after lost notifications. Events arriving within 20 ms are handled together. The status counts retirements by cause (`offload.retirements`); with `"auto"`, more than 60 retirements in 30 s suspend offload (`offload_retirement_storm`), since they cost more than offload saves.
 
+A forwarded connection thus moves between the two paths, as often as changes require:
+
+```mermaid
+flowchart LR
+    new(["New forwarded connection"]) --> normal
+    normal["Normal path<br/>every packet passes PolyWAN's marks, the routing, every forward chain and the NAT"]
+    fast["Accelerated<br/>its packets go through the flowtable, with the route and the NAT it had when admitted"]
+    normal -- "admission:<br/>established packets passed<br/>in each direction" --> fast
+    fast -- "retirement:<br/>a change could route or<br/>filter it differently" --> normal
+```
+
 What this means for connections:
 
 - **The routing interval.** After a change that requires a retirement, connections that are already accelerated may keep following their previous route until the first step of the retirement is applied; new connections are not affected. The [benchmark study](../spikes/s8b-offload-benchmark/README.md) measured the interval from the end of another program's route insertion to the last packet on the previous route on a Raspberry Pi 4 (Linux 6.18, nftables 1.1.3) with 1 000 accelerated connections and background load: for IPv6, the median was 69 ms, the 99th percentile 176 ms and the maximum 413 ms; for IPv4, in 300 attempts, no packet took the previous route after the insertion returned. Measuring the release candidate again on the same board, with 300 attempts per family, gave the same result for IPv4 and a similar median with a shorter tail for IPv6. In production, add up to 20 ms while PolyWAN gathers events, and more when a retirement or another change to PolyWAN's table is already running. The interval depends on the hardware, the number of connections and the load; there is no fixed maximum.
@@ -118,7 +129,31 @@ Right after a start, the status can show offload as `active` a moment before the
 
 UDP has no end that a client notices: a call, a game or a QUIC session pinned to a line that fails keeps sending into it. With `routing.udp_recovery = true` (the default) on a router with downlinks, PolyWAN ends forwarded UDP flows pinned to a failed path when another line can carry them. Each flow's next packet is then classified as a new connection and routed again. UDP recovery never touches TCP, inbound connections or the router's own traffic, including a WireGuard overlay's transport, which WireGuard moves by itself at its next handshake.
 
-**When.** A path that went `down` because its probes failed or it lost readiness (carrier, address, gateway), or that was `down` for a quality gate and then failed a probe round or lost readiness, and is still `down` 15 s later. A quality gate alone never triggers it, and a probe that answers again while the path stays `down` does not restart the 15 s. PolyWAN first waits until its own route and table updates are applied; a path that recovers within the 15 s loses nothing. While the path stays down, a change of the healthy lines or of the default stage (below) evaluates it again at once. A reload that removes an uplink, or a family on one, counts as a failure of that path, evaluated as soon as the reload is applied.
+A call from a device behind the router, pinned to a line that fails while another is healthy:
+
+```mermaid
+sequenceDiagram
+    participant D as LAN device
+    participant R as Router
+    participant A as Line A
+    participant B as Line B
+    D->>R: UDP flow (a call, a game)
+    R->>A: pinned to line A
+    Note over A: line A fails
+    D->>R: keeps sending
+    R-xA: still pinned to line A
+    Note over R: A is still down 15 s later<br/>and B is healthy:<br/>PolyWAN ends the flow
+    D->>R: next packet
+    R->>B: a new connection, pinned to line B
+```
+
+**When.** Recovery runs when a path went `down` because its probes failed or it lost readiness (carrier, address or gateway) and is still `down` 15 s later. It also runs when a path was `down` for a quality gate, then failed a probe round or lost readiness, and is still `down` 15 s later. A quality gate alone never triggers recovery, and a probe that answers again while the path stays `down` does not restart the 15 s period. PolyWAN first waits until its own route and table updates are applied. A path that recovers within those 15 s loses nothing. While the path stays down, any change in the healthy lines or in the default stage (described below) causes PolyWAN to evaluate the path again at once. A reload that removes an uplink, or a family on one, counts as a failure of that path, which PolyWAN evaluates as soon as the reload is applied.
+
+**Which flows.** PolyWAN judges each flow by how it was classified when it started, using labels in its conntrack entry rather than the current configuration. A flow is ended if one of the lines its policy allowed is healthy. It is also ended if it reached the default stage (unmatched traffic, or a policy with `last_resort = "default"` or `fallback = "balance"`) and the default stage, as installed, now provides a usable path other than the failed one.
+
+The default stage is checked in its order: first, a portal-login window's line; then overlays that together cover the whole family (overlays covering only part of the family make the default stage unusable here); then a VPN default, which also makes the default stage unusable here; with the kill switch on, nothing else; and otherwise a healthy line of the active set. During a portal-login window with the kill switch on, a flow that fell through to the default stage without a line is ended when the window's line is healthy. Its next packet starts again like any new flow in the window, through that line, for the flow's whole life. When every line of the family is down, nothing is ended. The status (`udp_recovery`) reports that recovery is in effect and that it is a best-effort reselection.
+
+**Effects.** The next packet of an ended flow may leave with another address and port, although PolyWAN's masquerade keeps the port when it is free. On IPv6 without NAT, the client's address belongs to the failed line's prefix, which another provider generally does not route, so such IPv6 flows recover only with NAT. If the main table routes a destination through the failed line (a static route or a route pushed by a DHCP server), the flow comes back to that line; such flows are counted by `polywan_udp_recovery_reselected_total`. A probe that fails while the line is working (a false positive) ends working flows, which then start again through another line.
 
 **Not recovered.** PolyWAN does not end flows with a conntrack helper (the kernel's SIP and FTP helpers) or the connections they expect. It warns (`sip_helper`) when a SIP helper may apply to forwarded traffic; turn the helper off unless a device needs it.
 

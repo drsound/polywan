@@ -2,6 +2,32 @@
 
 PolyWAN modifies a machine's routing, firewall and system settings while network managers, VPNs, containers and firewalls modify them too, and it must keep working while lines fail in every way they can. Unit tests alone cannot show that it does. This page describes how 2.1 was specified, tested and reviewed: a specification written before the code and traced to its tests, studies that measured the kernel's behaviour before the code relied on it, tests that move real packets through real kernels on the distributions PolyWAN supports, validations on real hardware, and what was done with the failures this work produced.
 
+How the parts fit together (every step was also [reviewed](#reviews)):
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+flowchart TD
+    studies["<b>16 studies</b><br/>how the kernel and other<br/>software behave, measured first"]
+    spec["<b>Specification</b><br/>196 requirements, 106 acceptance scenarios,<br/>and named amendments for what the work found"]
+    daemon["<b>The daemon</b>"]
+    studies --> spec
+    spec -- "codes, events, metrics and<br/>keys generated from its tables" --> daemon
+    spec -- "every scenario carried by<br/>a test, a test script or a<br/>recorded validation" --> levels
+    daemon --> levels
+    subgraph levels["Test levels, each closer to what users run"]
+        direction LR
+        unit["<b>Unit tests</b><br/>more than 950"]
+        ns["<b>Network namespaces</b><br/>the real daemon, real packets<br/>Linux 6.1, 7.0 and 7.1<br/>more than 1,300 tests a run"]
+        vm["<b>Virtual machines</b><br/>whole distributions<br/>10 targets, 50 cases, each<br/>from a clean state"]
+        hw["<b>Real hardware</b><br/>a Raspberry Pi 4, network<br/>cards, PPPoE lines, a laptop<br/>once for each feature release"]
+        unit ~~~ ns ~~~ vm ~~~ hw
+    end
+    classDef pw fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef ok fill:#dcfce7,stroke:#16a34a,color:#111827
+    class spec,daemon pw
+    class unit,ns,vm,hw ok
+```
+
 ## In figures
 
 | | PolyWAN 2.1 |
@@ -52,7 +78,7 @@ The acceptance scenarios run the real daemon inside a topology of network namesp
 
 The routing scenarios check what leaves the router on the provider side of every line, packet by packet, and whether flows continue, rather than the routing state alone. A rejection is verified by the absence of packets rather than by the error the client sees. Balancing is verified across five independent samples of 1,000 connections each, with one range for the 5,000 together and a wider one for each sample (§14.3).
 
-A run on one machine first executes the tests of the harness itself and of the kernel interfaces the daemon uses; then every scenario test three times, once for each of three placements of PolyWAN's bits in the packet mark, so that no test passes because of where the bits happen to be; then, for each placement, the tests with the tightest time bounds one at a time, on an otherwise idle machine: more than 1,300 tests in all. The suite runs on the current kernels (Debian 13 with Linux 7.1, Ubuntu 26.04 with Linux 7.0) and on the minimum supported system (Debian 12 with Linux 6.1 and nftables 1.0.6). On Debian 13 and Ubuntu 26.04 the scenarios also run with the daemon under the packaged systemd unit, together with the tests that need the unit.
+A full run on one machine proceeds in three phases, totalling more than 1,300 tests. First come the tests of the harness itself and of the kernel interfaces the daemon uses. Next, every scenario test runs three times, once for each of three placements of PolyWAN's bits in the packet mark, so no test passes because of where the bits happen to sit. Finally, for each placement, the tests with the tightest time bounds run one at a time on an otherwise idle machine. The suite runs on current kernels (Debian 13 with Linux 7.1 from its backports, and Ubuntu 26.04 with Linux 7.0) and on the minimum supported system (Debian 12 with Linux 6.1 and nftables 1.0.6). On Debian 13 and Ubuntu 26.04, the scenarios also run with the daemon under the packaged systemd unit, alongside the tests that need the unit.
 
 - `tests/vm/run-suite.sh --host` builds and runs the whole suite on the running kernel as root, through sudo.
 - `tests/vm/run-suite.sh --host --unit` skips the first phase and runs the scenarios and the cases that need the unit with the daemon under the packaged systemd unit, on one placement of the mark bits by default.

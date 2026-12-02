@@ -4,6 +4,23 @@ Local policies (`scope = "local"`) route the router's own new connections by who
 
 Groups require cgroup v2 and the kernel's BPF support, and are unavailable on Raspberry Pi OS; [groups](limits.md#groups) lists the requirements. `user` policies need neither cgroup v2 nor BPF.
 
+From who opens a connection to the line it takes:
+
+```mermaid
+flowchart TD
+    user["user<br/>an account's connections"]
+    unit["unit<br/>a systemd service or slice"]
+    launcher["launcher<br/>programs started with polywan launch"]
+    app["application<br/>a desktop application"]
+    unit & launcher & app --> group["Group<br/>their control groups: every socket created there is marked"]
+    user --> policy
+    group --> policy["The first local policy that matches decides"]
+    policy --> sel{{"Its selection has a selected line?"}}
+    sel -- yes --> line["Through that line"]
+    sel -- "no, falling through" --> def["The default stage, like connections no policy claims"]
+    sel -- "no, terminal" --> rej["Refused"]
+```
+
 ## Limits of local policies
 
 A local policy classifies a socket when it is created:
@@ -48,7 +65,32 @@ ExecStartPre=+/usr/bin/polywan attach --unit backup.service --fail-closed
 
 `polywan attach --unit` runs before the service's main process and asks the daemon to attach the service's control group, so the main process starts inside the group. The daemon recognises the service by the control group of the calling process, never by name alone: another service cannot borrow a group by naming it. The drop-in includes `--fail-closed` when a policy of the group is terminal, and `--socket PATH` when `api.socket` is not the default. It adds no `Wants=` or `Requires=`: PolyWAN never starts a service. `systemctl cat NAME.service` shows the drop-in.
 
-The generator needs only the configuration file itself. If the file has an error that PolyWAN refuses (a wrong value, an unknown key), the generator still writes the handshakes for the services the file names, and keeps `--fail-closed`: a service with a terminal policy still does not start without PolyWAN, also at a boot where PolyWAN cannot start. If the file cannot be parsed at all (a missing quote or bracket, a key written twice), or is not owned by root, no handshake is written at the next `systemctl daemon-reload` or boot, for any service: the status shows the handshakes as missing (`handshake_mismatch`), and services with a terminal policy start without their block until you repair the file and run `systemctl daemon-reload`. Run `polywan check-config` after every edit.
+The handshake of `backup.service`, step by step:
+
+```mermaid
+sequenceDiagram
+    participant S as systemd
+    participant A as polywan attach
+    participant P as PolyWAN
+    participant U as backup.service
+    Note over S,A: ExecStartPre= of the generated drop-in
+    S->>A: runs it before the main process
+    A->>P: attach this service
+    P->>S: the unit's control group?
+    S-->>P: control group
+    Note over P: checks that the caller is in it,<br/>attaches the group's program
+    alt attached
+        P-->>A: attached
+        A-->>S: success
+        S->>U: starts the main process
+        Note over U: its sockets are marked<br/>from the first
+    else not attached
+        P-->>A: unattached or refused
+        Note over S,U: With a terminal policy the service does not start.<br/>Any other starts without its group, with a warning.
+    end
+```
+
+The generator needs only the configuration file itself. If the file contains an error that PolyWAN refuses (a wrong value or an unknown key), the generator still writes the handshakes for the services named in the file and keeps `--fail-closed`. A service with a terminal policy therefore still does not start without PolyWAN, even at a boot where PolyWAN cannot start. If the file cannot be parsed at all (a missing quote or bracket, or a key written twice) or is not owned by root, the generator writes no handshake for any service at the next `systemctl daemon-reload` or boot. In that case, the status shows the handshakes as missing (`handshake_mismatch`), and services with a terminal policy start without their block until you repair the file and run `systemctl daemon-reload`. Run `polywan check-config` after every edit.
 
 What the handshake does when it cannot attach:
 

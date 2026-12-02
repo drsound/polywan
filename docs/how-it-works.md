@@ -15,13 +15,44 @@ PolyWAN tracks everything per **path**, an (uplink, family) pair. IPv4 and IPv6 
 
 A **selection** decides, for each family, which paths new connections use. It is an ordered list of tiers of uplinks, and uses the healthy ones of the first tier that has any. The selection built from the uplinks' `priority` values is the **default strategy**, and its selected paths are the **active set**: the paths that new outgoing connections are spread over when no policy claims them.
 
+PolyWAN does not configure interfaces or addresses, nor DHCP, PPP or Router Advertisement clients. That remains the job of systemd-networkd, NetworkManager, ifupdown, pppd and the kernel; PolyWAN observes them through netlink and builds its routing on what they configured.
+
+PolyWAN itself forwards no packets. The kernel does the forwarding, using the rules, routes and nftables table that PolyWAN keeps in line with what it observes. The diagram below shows the parts of the daemon and what flows between them ([SPEC.md](../SPEC.md) §12.2 names the components):
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+flowchart TD
+    sys["The system's interfaces,<br/>addresses and routes"]
+    lines["The lines"]
+    cmd["Commands: drain, reload..."]
+    sys -- "discovery (netlink)" --> state
+    lines -- "health checks (probes)" --> state
+    cmd --> state
+    state["<b>State</b><br/>each path's readiness<br/>and health, drain"]
+    state --> plan["<b>Desired state</b><br/>selections, active set, artifacts"]
+    plan --> rec["<b>Reconciliation</b><br/>applies the differences, repairs"]
+    rec --> kernel
+    subgraph kernel["What the kernel routes packets with"]
+        direction LR
+        rules["Routing rules<br/>and tables"]
+        nft["nftables table:<br/>marks, NAT"]
+        sysctl["System settings"]
+        rules ~~~ nft ~~~ sysctl
+    end
+    state -. "events" .-> out["Log, status API,<br/>metrics, hooks, email"]
+    classDef pw fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef ok fill:#dcfce7,stroke:#16a34a,color:#111827
+    class state,plan,rec pw
+    class rules,nft,sysctl ok
+```
+
 ## New connections, established connections, inbound connections
 
 The design follows Fault Tolerant Router 1.x: the kernel's multipath routing chooses an uplink for each new outgoing connection, and connection marks keep each tracked connection on the path chosen for it. For an eligible forwarded flow on a failed line, [UDP recovery](flow-offload.md#udp-recovery) can end the flow so that its next packet is routed again.
 
 **New outgoing connections** from the downlinks or from the router itself (see [traffic of the router](#traffic-of-the-router-itself)) enter the **default stage** when no policy claims them and no specific route of the bypasses below answers them first. The default stage tries three options in order. First comes an open [portal-login window](api.md#portal-login), when its line is ready in the connection's family. Next comes a VPN, if one applies: a declared overlay or a VPN default of the main table (see [VPNs and the kill switch](vpns-and-kill-switch.md); this page follows the case without one). Otherwise, traffic goes to the **balancing table**, which holds one multipath default route over the active set, each member with its uplink's `weight`.
 
-**New outgoing connections** from the downlinks (and from the router itself, see [traffic of the router](#traffic-of-the-router-itself)) that no policy claims go through the **default stage**: first a VPN, if one applies (a declared overlay or a VPN default of the main table, see [VPNs and the kill switch](vpns-and-kill-switch.md); this page follows the case without one), and otherwise the **balancing table**, which holds one multipath default route over the active set, each member with its uplink's `weight`. The kernel chooses a member by hashing the connection's source and destination addresses (`routing.multipath_hash = "addresses"`, the default; `"layer4"` also hashes protocol and ports, see [system settings](#system-settings)). This is not round-robin, as the 1.x README described: weights split address pairs statistically, over many of them; all connections between the same two addresses go the same way while the active set does not change; and a client that reaches many servers is spread over the uplinks. Just before the first packet leaves, in nftables' postrouting hook, PolyWAN writes the id of the uplink it actually left through into the connection's conntrack mark.
+**New outgoing connections** from the downlinks (and from the router itself, see [traffic of the router](#traffic-of-the-router-itself)) that no policy claims go through the **default stage**: first an open [portal-login window](api.md#portal-login), then a VPN, if one applies (a declared overlay or a VPN default of the main table, see [VPNs and the kill switch](vpns-and-kill-switch.md); this page follows the case without one), and otherwise the **balancing table**, which holds one multipath default route over the active set, each member with its uplink's `weight`. The kernel chooses a member by hashing the connection's source and destination addresses (`routing.multipath_hash = "addresses"`, the default; `"layer4"` also hashes protocol and ports, see [system settings](#system-settings)). This is not round-robin, as the 1.x README described: weights split address pairs statistically, over many of them; all connections between the same two addresses go the same way while the active set does not change; and a client that reaches many servers is spread over the uplinks. Just before the first packet leaves, in nftables' postrouting hook, PolyWAN writes the id of the uplink it actually left through into the connection's conntrack mark.
 
 **Established connections**: for every later packet, in both directions, PolyWAN copies the uplink id from the conntrack mark into the packet mark before routing (prerouting for forwarded traffic, output for the router's own). A routing rule per uplink sends packets carrying that mark to the uplink's **path table**, whose only route goes through that uplink. A connection therefore stays on its uplink for its whole life, whatever happens later to health, weights, selections or drain.
 
@@ -30,15 +61,20 @@ The design follows Fault Tolerant Router 1.x: the kernel's multipath routing cho
 The diagram below traces a forwarded packet, leaving out the main bypass, policies and VPN stages (described below), with the rule priorities of the default bases:
 
 ```mermaid
-flowchart LR
-    A[packet from a downlink] --> B{does its connection<br/>have an uplink id?}
-    B -- "yes, N" --> C[prerouting copies N<br/>into the packet mark]
-    C --> D[rule 1200 + N:<br/>path table of uplink N]
-    B -- no --> E[rule 1602:<br/>balancing table]
-    E --> F[the multipath route<br/>hashes it to uplink N]
-    F --> G[postrouting stores N<br/>in the conntrack mark]
-    D --> H[leaves through uplink N]
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+flowchart TD
+    A(["Packet from a downlink"]) --> B{{"Does its connection<br/>have an uplink id?"}}
+    B -- "yes, N" --> C["prerouting copies N<br/>into the packet mark"]
+    C --> D["rule 1200 + N:<br/>path table of uplink N"]
+    B -- "no: a new connection" --> E["rule 1602:<br/>balancing table"]
+    E --> F["the multipath route<br/>hashes it to uplink N"]
+    F --> G["postrouting stores N<br/>in the conntrack mark"]
+    D --> H(["Leaves through uplink N"])
     G --> H
+    classDef pw fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef ok fill:#dcfce7,stroke:#16a34a,color:#111827
+    class B pw
+    class H ok
 ```
 
 If the uplink of an established connection stops being ready (carrier lost, address gone) or is removed from the configuration, its packets are rejected with ICMP unreachable rather than moved to another uplink. Another uplink would change the source address after NAT, and the server would not recognise the connection anyway. Connections on a failed uplink generally break and are re-established by the client, as new connections, on another uplink.
@@ -59,7 +95,39 @@ Tables are numbered from `table_base` (default 1000, written T below) and rule p
 
 The tables from T + 98 are reserved. The path tables of ids that belong to overlays stay empty: an overlay's routes stay in the table of its own tool, which PolyWAN reads and never changes.
 
-The rules, in the order the kernel evaluates them (the lowest priority first):
+In outline, a lookup passes through three groups of rules: first, rules for traffic whose route no policy may change; next, policies, which decide new connections only; and finally, the default stage. In the diagram below, each box represents a rule or a class of rules with its priority, and anything it does not claim moves on to the next. The table after it lists every rule, including the guards that reject the traffic of a class whose table holds no route:
+
+```mermaid
+flowchart LR
+    subgraph s1["1. Before any policy"]
+        direction TB
+        probes["Probes<br/>to their uplink's path table<br/>1000 + id"]
+        bypass["Main bypass<br/>specific routes of the main table<br/>1100"]
+        obypass["Overlay bypass<br/>specific routes of each overlay<br/>from 1105"]
+        pinned["Pinned connections<br/>to their uplink's path table<br/>1200 + id"]
+        source["Router's traffic from an uplink address<br/>to that uplink's path table<br/>1300 + id"]
+        probes --> bypass --> obypass --> pinned --> source
+    end
+    subgraph s2["2. Policies: new connections"]
+        direction TB
+        fwd["Forwarded policies<br/>to their selection's table<br/>1400 + s"]
+        oif["Lookups bound to an uplink's interface<br/>to the main table<br/>1466"]
+        local["Local policies<br/>to their selection's table<br/>1500 + 2k"]
+        fwd --> oif --> local
+    end
+    subgraph s3["3. The default stage"]
+        direction TB
+        portal["Portal-login window<br/>1579"]
+        overlay["Overlays' default routes<br/>1584 + i"]
+        vpn["VPN default<br/>1600"]
+        bal["Balancing over the active set<br/>1602"]
+        rej["Final guard: reject<br/>1699"]
+        portal --> overlay --> vpn --> bal --> rej
+    end
+    s1 --> s2 --> s3
+```
+
+The rules, in the order the kernel evaluates them (lowest priority first):
 
 | Priority | Matches | Does |
 |---|---|---|
@@ -184,16 +252,37 @@ PolyWAN probes each ready path through its own interface and from its own source
 
 Every `interval` (default 5 s), a **round** probes all targets of the family at once, with up to `attempts` attempts (default 2) per target and `timeout` (default 1 s) per attempt. A target counts as reachable if any attempt receives a valid reply, and the round passes if at least `required_reachable` targets (default 2) are reachable. A healthy path goes `down` after `fall` failed rounds in a row (default 2) and comes back `up` after `rise` passed rounds in a row (default 3). With the defaults, a silent upstream failure of a line in use takes the path down within 9.1 s (see the cadence below). Loss of carrier or of the interface takes the path down, and removes its routes from the active set, within a second, without waiting for the probes.
 
+The diagram below shows the two states, including the fast rounds that follow a failed round on a path that is `up` (see the cadence below):
+
 ```mermaid
 stateDiagram-v2
-    direction LR
-    [*] --> up: ready at a cold start
+    state up {
+        direction LR
+        passing: every round passes
+        failing: a round failed (fast rounds)
+        passing --> failing: a round fails,<br/>the path stays up
+        failing --> passing: a round passes
+    }
+    [*] --> up: ready at a cold start,<br/>its first round decides
     [*] --> down: not ready
-    up --> down: fall failed rounds in a row, or not ready
-    down --> up: rise passed rounds in a row, or carrier back within 5 s
+    up --> down: fall failed rounds<br/>in a row, a failed<br/>deciding round,<br/>or not ready
+    down --> up: rise passed rounds<br/>in a row, or a<br/>roaming hold (carrier<br/>back within 5 s)
 ```
 
-A path that loses readiness needs `rise` passed rounds to come back. The one exception is the **roaming hold**: when a Wi-Fi client roams between access points, it loses its carrier for a fraction of a second up to about 3 s while its addresses and gateway stay unchanged. If a path was `up` when its carrier dropped, it comes back `up` at once (reason `carrier_restored`) provided the carrier returns within 5 s on the same device, none of its addresses were removed in the meantime, and its gateway was kept throughout; the 5 s window is measured on the clock that includes suspend, so a suspend never looks short. A round then runs at once to check the path, and if that round fails, the path goes `down` again at once without waiting for `fall`. The loss itself still takes the path's routes out within a second, and the return puts them back within a second. Anything else during the loss, such as an address or the default route being removed and added again (even with the same value), the device being replaced, or a carrier loss longer than 5 s, requires the ordinary `rise`.
+```mermaid
+stateDiagram-v2
+    state up {
+        direction LR
+        passing: every round passes
+        failing: a round failed (fast rounds)
+        passing --> failing: a round fails
+        failing --> passing: a round passes
+    }
+    [*] --> up: ready at a cold start
+    [*] --> down: not ready
+    up --> down: fall failed rounds in a row,<br/>or not ready
+    down --> up: rise passed rounds in a row,<br/>or carrier back within 5 s
+```
 
 Once a path has come back through the hold, a later carrier loss is held only if the path has been `up` without interruption for at least a minute. A cable or modem that drops the link every few seconds is therefore held once, then stays `down` until it is stable for `rise` rounds, instead of coming back and dropping its connections on every reconnection. The same applies to roaming: a laptop that changes access point more than once a minute while walking through an office with many of them gets the hold at most once a minute, and the other roams cost the ordinary `rise`. PolyWAN forgets past holds when it restarts.
 
@@ -265,7 +354,7 @@ A policy sends matching new connections to a selection. For example, it can send
 
 **Local policies** (`scope = "local"`) match new connections that the router itself originates. Each policy selects who opens the connection with exactly one of a `user` or a **group** (the sockets of a systemd service or slice, of a desktop application, or of the programs started with a launcher), and can add any combination of destination prefix, protocol and destination port or range.
 
-**Local policies** (`scope = "local"`) match new connections that the router itself originates by who opens them, exactly one of: a `user`, or a **group** (the sockets of a systemd service or slice, of a desktop application, or of the programs started with a launcher), and by any combination of destination prefix, protocol and destination port or range. No mark is written for them: routing rules evaluate them in declaration order, at 1500 + 2k for the lookup of policy k and 1501 + 2k for its empty-selection behaviour (at most 39 local policies). A `user` policy matches the sockets that uid creates, at their creation; a group policy matches the sockets that the group's program marked when they were created in the group's control groups, with the group's value `0xa0 + g` (`g` from 1 to 31). Both require `iif lo`. Because the source rules, the pinned rules and the rule for interface-bound lookups precede them, local policies decide only new connections not bound to an address or to an uplink's interface, and unconnected sends without a source address: an explicit binding wins. In host mode only local policies apply.
+**Local policies** (`scope = "local"`) match new connections that the router itself originates by who opens them, exactly one of: a `user`, or a **group** (the sockets of a systemd service or slice, of a desktop application, or of the programs started with a launcher), and by any combination of destination prefix, protocol and destination port or range. PolyWAN's nftables chains write no mark for them: routing rules evaluate them in declaration order, at 1500 + 2k for the lookup of policy k and 1501 + 2k for its empty-selection behaviour (at most 39 local policies). A `user` policy matches the sockets that uid creates, at their creation; a group policy matches the sockets that the group's program marked when they were created in the group's control groups, with the group's value `0xa0 + g` (`g` from 1 to 31). Both require `iif lo`. Because the source rules, the pinned rules and the rule for interface-bound lookups precede them, local policies decide only new connections not bound to an address or to an uplink's interface, and unconnected sends without a source address: an explicit binding wins. In host mode only local policies apply.
 
 **While the selection has no selected member in the family**, a policy behaves in one of two ways. If it is *falling through*, its connections go to the default stage (a VPN if one applies, otherwise balancing). If it is *terminal*, its connections are rejected with ICMP unreachable for forwarded connections or `ENETUNREACH` for local connections. A policy is falling through with `last_resort = "default"` or `fallback = "balance"` (the default for `uplink`), and terminal with `last_resort = "block"` or `"ready"`, or with `fallback = "block"`. A family that no member of the selection enables is also an empty selection.
 
@@ -464,8 +553,13 @@ PolyWAN maintains a desired state of its **artifacts** (the rules, routes, table
 The order of installation, which cleanup follows in reverse:
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 flowchart LR
-    M[manifest] --> S[sysctls] --> R[routes] --> G[reject rules<br/>of the classes] --> L[lookup rules,<br/>most specific first] --> F[final<br/>reject rule] --> N[nftables table]
+    M["manifest"] --> S["sysctls"] --> R["routes"] --> rules --> N["nftables<br/>table"]
+    subgraph rules["Rules"]
+        direction TB
+        G["reject rules of the classes"] --> L["lookup rules,<br/>most specific first"] --> F["final reject rule"]
+    end
 ```
 
 **Stopping.** With the default `routing.on_shutdown = "keep"`, PolyWAN leaves everything installed so that a restart or an upgrade causes no outage; routing keeps working as it was, without health checks, until the daemon is back. With `on_shutdown = "cleanup"`, or with `polywan cleanup` while the daemon is stopped, PolyWAN removes everything in the reverse order: the nftables table, the final reject rule, the lookup rules from the least to the most specific, the other reject rules, the routes, the sysctls it changed and recorded (only those still at the value it set; forwarding stays on, see [system settings](#system-settings)), and the manifest last. Because `cleanup` reads both the manifest and the configuration, a changed configuration does not hide what an older one installed. Cleanup is disruptive: connections pinned to an uplink lose their routing.

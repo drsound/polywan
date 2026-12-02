@@ -16,9 +16,35 @@ PolyWAN runs as a daemon on a general-purpose Linux distribution (Debian, Ubuntu
 
 On a router or firewall, it routes the traffic of its internal networks (downlinks) and the router's own connections. On a single machine without downlinks, such as a laptop (host mode), it routes the machine's own connections.
 
-- **Load balancing**: new outgoing connections are spread over the healthy uplinks with the kernel's *multipath routing*, according to weights and priorities. Uplinks with the same priority form a tier, and a worse tier is used only when no uplink of a better one is usable: that's how a metered line stays idle until it's really needed.
-- **Failover**: an uplink that fails its health checks is taken out of use for new connections while another line that can take them is healthy, and put back when it recovers. New connections go over the remaining uplinks. Connections already on the failed line stay on it: those it no longer carries have to reconnect, and when another line can take them, UDP recovery ends its eligible forwarded UDP flows, such as calls and games, so that their next packet is routed again.
-- **Health checks**: each uplink is probed through its own interface, with ICMP echo or TCP handshakes to well-known public hosts. This way an uplink that looks "up" while its provider is cut off from the internet is detected as failed. Optional quality gates also take out an uplink that loses too many packets or is too slow.
+For example, with two fixed lines and a metered backup:
+
+```mermaid
+flowchart LR
+    lan["LAN devices<br/>(downlinks)"] --> polywan
+    own["The machine's<br/>own connections"] --> polywan
+    polywan["<b>PolyWAN</b><br/>health checks,<br/>balancing,<br/>failover, policies"]
+    subgraph tier1["Tier 1: shared by weight"]
+        fibre["fibre"]
+        cable["cable"]
+    end
+    subgraph tier2["Tier 2: the backup"]
+        backup["5G, metered"]
+    end
+    polywan -- "new<br/>connections" --> fibre
+    polywan -- "new<br/>connections" --> cable
+    polywan -. "only when no uplink<br/>of tier 1 is usable" .-> backup
+    fibre & cable & backup --> internet(["Internet"])
+    classDef pw fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef ok fill:#dcfce7,stroke:#16a34a,color:#111827
+    classDef wait fill:#fef3c7,stroke:#d97706,color:#111827
+    class polywan pw
+    class fibre,cable ok
+    class backup wait
+```
+
+- **Load balancing**: PolyWAN spreads new outgoing connections over the healthy uplinks with the kernel's *multipath routing*, according to weights and priorities. Uplinks with the same priority form a tier, and a worse tier is used only when no uplink in a better tier is usable; this keeps a metered line idle until it is needed.
+- **Failover**: when an uplink fails its health checks, PolyWAN takes it out of use for new connections while another line that can take them is healthy, and puts it back when it recovers. New connections go over the remaining uplinks. Connections already on the failed line stay on it: those it no longer carries must reconnect, and when another line can take them, UDP recovery ends its eligible forwarded UDP flows, such as calls and games, so their next packet is routed again.
+- **Health checks**: PolyWAN probes each uplink through its own interface, using ICMP echo or TCP handshakes to well-known public hosts. This way, an uplink that looks "up" while its provider is cut off from the internet is detected as failed. Optional quality gates also take out an uplink that loses too many packets or is too slow.
 - **Pinned connections**: PolyWAN pins tracked connections to their selected path, and inbound connections are answered through the uplink they arrived on. UDP recovery can end eligible flows on a failed line so their next packet is routed again.
 - **Dual stack**: IPv4 and IPv6 are independent, so an uplink can be healthy for one family and failed for the other.
 - **Dynamic uplinks**: uplinks can be static, DHCP, SLAAC or PPP. PolyWAN does not configure interfaces; it observes what systemd-networkd, NetworkManager, ifupdown or pppd configure, and coexists with the operating system's own default routes.

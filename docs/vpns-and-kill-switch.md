@@ -2,6 +2,21 @@
 
 PolyWAN routes through VPNs in two ways. A WireGuard or Tailscale VPN declared as an `[[overlay]]` carries new connections from the router and from the devices behind it; with the kill switch on, direct traffic through the lines is blocked except for the exceptions listed under [the kill switch](#the-kill-switch). PolyWAN follows any other VPN (OpenVPN, openconnect, a VPN of NetworkManager) while it holds the default route, but never guards it: when that VPN fails, traffic leaves through the lines (the VPN default). To keep traffic in a VPN, declare it and turn the kill switch on. The keys are in [overlays](configuration.md#overlays) and [routing](configuration.md#routing); the rules and tables these features add are in [routing tables and rules](how-it-works.md#routing-tables-and-rules). [The VPN recipe](recipes/vpn.md) shows complete setups.
 
+A new connection that no policy claims, and that no specific route of the main table covers, meets these stages in order. An overlay's own encrypted traffic is the exception: it skips the two VPN stages and leaves through the lines.
+
+```mermaid
+flowchart LR
+    new(["New connection that no policy claims"])
+    new --> portal["Portal-login window<br/>while one is open: through its line"]
+    portal -- "otherwise" --> overlay["Declared overlays<br/>while one is up for the destination: into its tunnel"]
+    overlay -- "otherwise" --> direct
+    subgraph direct["Only with the kill switch off: with it on, rejected here"]
+        vpn["VPN default<br/>while another VPN holds the default route: through that VPN"]
+        bal["Balancing<br/>over the lines of the active set"]
+        vpn -- "otherwise" --> bal
+    end
+```
+
 ## Overlays
 
 A declared `[[overlay]]` is a WireGuard or Tailscale VPN whose routing PolyWAN reads from the running system. Its tool (wg-quick, NetworkManager or tailscaled) keeps owning the interface, its table and its routes, while PolyWAN adds its own rules around them, as the [rule table](how-it-works.md#routing-tables-and-rules) shows. An overlay counts as up for a destination while its table has either a default route or split routes of `/1` or shorter (`/7` for IPv6) that cover the destination, and, for a WireGuard VPN, while at least one of its peers has an endpoint. There is no tunnel health check beyond that.
@@ -34,6 +49,38 @@ When a line fails silently (its link stays up, while its provider is cut off), i
 With `routing.overlay_kill_switch = true`, no traffic leaves directly through a line: it leaves only inside a declared overlay (a WireGuard or Tailscale VPN), apart from a short list of exceptions. Those exceptions are the replies of connections that arrived on the line, PolyWAN's probes, the overlays' own transport, the router's own neighbour discovery and DHCP (recognised by message type and by port, never for your devices' traffic), ICMP errors, the connections a policy authorises on the line, the windows below and, when you allow it, the local network.
 
 Two windows open for a limited time and let new traffic out directly. The first is an operator's [portal-login window](api.md#portal-login), lasting from 10 seconds to 30 minutes: during this window, new connections that no policy claims leave through the chosen line, and they may use that line only while the window lasts. The second, with `bootstrap_dns = true`, is an overlay's [DNS bootstrap window](#vpn-servers-and-control-servers-given-by-name), lasting at most 2 minutes: during this window, the router's own DNS queries (TCP and UDP ports 53 and 853) leave outside the VPN. While no overlay is usable, new connections that would leave directly are rejected; nothing falls back to the lines.
+
+What the kill switch lets leave directly through a line, and when:
+
+```mermaid
+flowchart TD
+    pkt(["A packet about to leave directly through a line"])
+    pkt --> always & allow & window & rest
+    subgraph always["Always let through"]
+        direction TB
+        a1["Replies of connections that arrived on the line"]
+        a2["PolyWAN's probes"]
+        a3["The overlays' own transport"]
+        a4["The router's own neighbour discovery and DHCP"]
+        a5["ICMP errors"]
+        a1 ~~~ a2 ~~~ a3 ~~~ a4 ~~~ a5
+    end
+    subgraph allow["When you allow it"]
+        direction TB
+        b1["Connections a policy authorises on the line"]
+        b2["The local network"]
+        b1 ~~~ b2
+    end
+    subgraph window["For a limited time"]
+        direction TB
+        c1["New connections in a portal-login window"]
+        c2["The router's DNS in a DNS bootstrap window"]
+        c1 ~~~ c2
+    end
+    subgraph rest["Anything else"]
+        blocked["Blocked"]
+    end
+```
 
 ```toml
 [routing]

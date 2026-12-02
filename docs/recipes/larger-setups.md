@@ -2,6 +2,34 @@
 
 The packaged example has two uplinks and one LAN. This page shows a fuller configuration for an office with four uplinks: two fixed lines, a metered 5G backup and a business line reserved for the mail server. It also includes a LAN and a DMZ, policies, email, a hook and metrics. Every part is described in the [configuration reference](../configuration.md).
 
+The diagram below shows the lines and what uses them:
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+flowchart LR
+    lan["lan0<br/>the LAN"] --> router
+    dmz["dmz0<br/>the DMZ, with<br/>the mail server"] --> router
+    router["<b>Router with<br/>PolyWAN</b>"]
+    subgraph tier1["Tier 1 (priority 1)"]
+        fibre["fibre<br/>weight 10"]
+        cable["cable<br/>weight 5"]
+    end
+    subgraph tier2["Tier 2 (priority 2)"]
+        fwa5g["fwa5g<br/>metered, IPv4 only"]
+    end
+    business["business<br/>no priority: only policies<br/>and inbound connections"]
+    router -- "new connections,<br/>roughly 2 to 1" --> tier1
+    router -- "calls: video calls<br/>prefer fibre" --> fibre
+    router -. "when both fixed<br/>lines fail" .-> tier2
+    router -- "smtp-out: the mail server's<br/>mail, or blocked" --> business
+    classDef pw fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef ok fill:#dcfce7,stroke:#16a34a,color:#111827
+    classDef wait fill:#fef3c7,stroke:#d97706,color:#111827
+    class router pw
+    class fibre,cable ok
+    class fwa5g wait
+```
+
 ```toml
 # The default, written out: when every line fails its checks at once, keep using the best tier.
 [routing]

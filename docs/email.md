@@ -98,7 +98,19 @@ PolyWAN runs `sendmail -i -f FROM RECIPIENT...` (the configured program, without
 
 When the mail program fails, PolyWAN keeps that message and every other message waiting at that time, and combines them into one message with the subject `PolyWAN delayed notifications`. The combined message contains the changes oldest first with their times, the time of the first failed attempt, and how many changes or messages were left out by the size limits. Messages that arrive later join it. PolyWAN retries the delayed message 1, 5 and 15 minutes after the first failure, then every 15 minutes until the mail program accepts it. When a path returns to `up` after passing its probes, PolyWAN starts the next retry at once, at most once a minute; the first passed round after startup also triggers an immediate retry, without that one-minute limit. Retries wait while PolyWAN collects an outage summary, because the summary takes their place. A mail program that always fails, for example because of a wrong configuration, is therefore tried every 15 minutes, which is harmless; the status shows it.
 
-While attempts fail, `polywan status` shows under `notifications.email` the number of delayed messages, since when sending fails and that the last attempt failed, and the warning [`email_failing`](limits.md#email_failing) names the remedy; the mail program's error is in the log (`journalctl -u polywan`), and `polywan notify-test` tries it at once. `polywan_notifications_delayed` counts the delayed messages and `polywan_notifications_failed_total{channel="email"}` every failed attempt.
+The path of a notification with the default settings, from the event to the mail program's acceptance:
+
+```mermaid
+flowchart TD
+    ev(["Selected events"]) --> batch["Collected for 30 seconds into one message"]
+    batch -- "at most 20 an hour" --> wait["Waiting, at most 8 messages"]
+    wait --> run["The mail program runs: one message at a time, 60 seconds to accept it"]
+    run -- "exit status 0" --> ok(["Accepted"])
+    run -- "fails" --> delayed["Delayed<br/>one combined message, which later ones join"]
+    delayed -- "retried after 1, 5 and 15 minutes, then every 15 minutes, and at once when a line comes back" --> run
+```
+
+While attempts fail, `polywan status --json` shows under `notifications.email` the number of delayed messages and the time at which sending began to fail, and that the last attempt failed. The warning [`email_failing`](limits.md#email_failing) names the remedy, the mail program's error is in the log (`journalctl -u polywan`), and `polywan notify-test` tries the mail program at once. `polywan_notifications_delayed` counts the delayed messages and `polywan_notifications_failed_total{channel="email"}` every failed attempt.
 
 The delayed message keeps the most recent changes that fit in one message (about 96 KiB of change text), counting the older ones it drops. Each attempt sends what the message holds at that moment; when it is accepted, only what it carried leaves the queue, and what arrived meanwhile is sent at once in a new message.
 
