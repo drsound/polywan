@@ -1017,7 +1017,11 @@ fn api_socket_lifecycle() -> Result<()> {
     // both paths, and the crashed process's directories are removed.
     std::fs::write(&faults, format!("crash:api: publish {}", status.display()))?;
     f.reload()?;
-    f.wait_exit(&t, Duration::from_secs(10))?;
+    // The crash comes at the reload's commit, before its application. Kept
+    // at 10 s (once not met on cur in 19j's quick gate, cause not found):
+    // a failure prints the log's last lines, every run the time taken.
+    let exited = f.wait_exit(&t, Duration::from_secs(10))?;
+    eprintln!("MEASURE crash at the reload's commit, exit after {exited:?}");
     std::fs::remove_file(&faults)?;
     f.start(&t)?;
     f.wait_installed(&t)?;
@@ -4211,15 +4215,65 @@ EOF"#
 /// at B + 466 looks it up for IPv6), never in `main`, so the destination
 /// keeps its routing: no lookup of it answers with the exception. The
 /// control, the kill switch off (B + 466 back to `main`, the documented
-/// limit): the exception is cached in `main` and steers its destination
-/// through that line, and PolyWAN leaves it (deleting it would delete
-/// legitimate path MTUs too); enabling the kill switch again by reload
-/// deletes it once the old rule is gone.
+/// limit), with A's default preferred in `main` (a lower metric, so that
+/// an unbound lookup's choice is known): the exception is cached in
+/// `main` and steers its destination through wana, and PolyWAN leaves it
+/// (deleting it would delete legitimate path MTUs too); enabling the kill
+/// switch again by reload deletes that exception once the old rule is gone.
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn as103_a_packet_too_big_on_an_uplink_steers_nothing_under_the_kill_switch() -> Result<()> {
+    as103_case(As103::Preferred)
+}
+
+/// AS-103's control with the main table's equal defaults (wana's and
+/// wanb's, as the providers advertise them): each line gets the exception,
+/// so that the check does not depend on which default an unbound lookup
+/// uses; the kill switch's return leaves no unbound lookup steered, the
+/// kernel keeping only the exception under the default that is not the
+/// first of its prefix (the sweep's documented limit, exceptions.rs).
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as103_equal_defaults_each_line_caching_the_exception() -> Result<()> {
+    as103_case(As103::EqualBoth)
+}
+
+/// AS-103's control exactly as it failed three times under the gate's load
+/// (19j): the main table's equal defaults, the exception cached only under
+/// the first listed one, through its line, which an unbound lookup is
+/// expected to use; the kill switch's return deletes it. Kept for that
+/// anomaly (cause not found: the kernel's choice was the first listed in
+/// 12 measured runs), with every diagnostic on a failure.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as103_equal_defaults_the_first_listed_line_steers() -> Result<()> {
+    as103_case(As103::EqualFirst)
+}
+
+/// The control's main table in AS-103's cases.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum As103 {
+    /// wana's default preferred (a lower metric), its line caching the
+    /// exception.
+    Preferred,
+    /// The providers' equal defaults, each line caching it.
+    EqualBoth,
+    /// The providers' equal defaults, only the first listed one's line
+    /// caching it.
+    EqualFirst,
+}
+
+/// AS-103's case, with the control's main table as `mode` says.
+fn as103_case(mode: As103) -> Result<()> {
+    let equal = mode == As103::EqualBoth;
+    // Without C: its PPPoE link's Router Advertisement would add a third
+    // equal IPv6 default to the main table, one without an exception, which
+    // the kernel may choose (a gate on cur: both lines' exceptions cached,
+    // the destination routed through ppp0's default, suppressed, to the
+    // balancing table).
     let t = build_with(testbed::topology::Options {
         ipv6_leak_sink: false,
+        pppoe: false,
         ..Default::default()
     });
     let r = t.router();
@@ -4285,44 +4339,130 @@ EOF"#
             "quoting {src}: {dst}'s lookup keeps its routing: {got}"
         );
     }
-    // The control: the kill switch off. The exception steers only under
-    // the main table's choice of default route (one under another default
-    // is not used by unbound lookups, FR-KS-6): the line of the first one.
+    // The control: the kill switch off. An exception steers only under the
+    // main table's choice of default route (one under another default is
+    // not used by unbound lookups, FR-KS-6).
     f.reload_with(&on.replace("overlay_kill_switch = true", "overlay_kill_switch = false"))?;
     t.wait_for("1466 back to main", Duration::from_secs(10), || {
         Ok(r.ip("-6 rule show pref 1466")?.contains("lookup main"))
     })?;
-    let first = r.ip("-6 route show default")?;
-    let (node, dev) = if first.lines().next().unwrap_or_default().contains("dev wanb") {
-        (Node::IspB, "wanb")
-    } else {
-        (Node::IspA, "wana")
-    };
     let dst = "2001:db8:77::9";
-    send(node, &own(dev)?, "2001:db8:99::5", dst)?;
-    t.wait_for("the exception cached in main", Duration::from_secs(3), || {
-        cached("main", dst)
+    // The precondition: the main table's IPv6 defaults are the two
+    // providers', nothing else.
+    let defaults = r.ip("-6 route show default")?;
+    let mut devs: Vec<&str> = defaults
+        .lines()
+        .filter_map(|l| l.split_whitespace().skip_while(|w| *w != "dev").nth(1))
+        .collect();
+    devs.sort_unstable();
+    assert_eq!(devs, ["wana", "wanb"], "the main table's IPv6 defaults: {defaults}");
+    let lines: &[(Node, &str)] = match mode {
+        As103::EqualBoth => &[(Node::IspA, "wana"), (Node::IspB, "wanb")],
+        As103::Preferred => {
+            // A's default preferred: the only one an unbound lookup uses.
+            let gw = r.sh("ip -6 route show default dev wana | awk '{print $3; exit}'")?;
+            r.ip(&format!("-6 route add default via {} dev wana metric 512", gw.trim()))?;
+            &[(Node::IspA, "wana")]
+        }
+        As103::EqualFirst => {
+            if r.ip("-6 route show default")?
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .contains("dev wanb")
+            {
+                &[(Node::IspB, "wanb")]
+            } else {
+                &[(Node::IspA, "wana")]
+            }
+        }
+    };
+    for (node, dev) in lines {
+        send(*node, &own(dev)?, "2001:db8:99::5", dst)?;
+    }
+    let in_main = || -> Result<usize> {
+        Ok(r.ip("-6 route show cache table main")?
+            .lines()
+            .filter(|l| l.contains(dst))
+            .count())
+    };
+    t.wait_for("the exceptions cached in main", Duration::from_secs(3), || {
+        Ok(in_main()? == lines.len())
     })
     .with_context(|| r.sh("ip -6 route show cache table all").unwrap_or_default())?;
-    let got = r.sh(&format!("ip -6 route get {dst} 2>&1 || true"))?;
+    let got = r.sh(&format!("ip -6 route get {dst} 2>&1"))?;
+    let diagnostics = || {
+        r.sh("ip -6 rule show; ip -6 route show default; ip -6 neigh show; ip -6 route show cache table all")
+            .unwrap_or_default()
+    };
+    let steered = if equal {
+        got.contains("dev wana") || got.contains("dev wanb")
+    } else {
+        got.contains(&format!("dev {}", lines[0].1))
+    };
     assert!(
-        got.contains("expires") && got.contains(&format!("dev {dev}")),
-        "the documented limit: {dst} steered through {dev}: {got}"
+        got.contains("expires") && steered,
+        "the documented limit: {dst} steered through a line: {got}\n{}",
+        diagnostics()
     );
     // Left in place with the kill switch off: deleting it would delete
     // legitimate path MTUs too (owner, 2026-11-25). One full
     // reconciliation later it still steers.
     std::thread::sleep(Duration::from_secs(12));
-    assert!(cached("main", dst)?, "with the kill switch off nothing is deleted");
-    // Enabling the kill switch by reload deletes it once the old rule at
-    // 1466 is gone, before the next full reconciliation.
+    assert_eq!(in_main()?, lines.len(), "with the kill switch off nothing is deleted");
+    // Enabling the kill switch by reload deletes the exception unbound
+    // lookups use, before the next full reconciliation, once the old rule
+    // at 1466 is gone; with equal defaults the kernel keeps the one under
+    // the default that is not the first of its prefix, which no unbound
+    // lookup uses.
+    // The destination then routed as one never cached (a lookup that fails
+    // under the kill switch fails alike); with both lines' exceptions, the
+    // one left may be used when the equal defaults' reachability changes
+    // (FR-KS-6), so only the deletion is required there.
+    let never = "2001:db8:77::99";
+    let get = |d: &str| r.sh(&format!("ip -6 route get {d} 2>&1 || true"));
+    // What a lookup's answer says of its routing: the route found (an
+    // error is none), its table, an exception; the line may differ (table
+    // 1000 balances).
+    let routing = |d: &str| -> Result<Option<(Option<String>, bool)>> {
+        let a = r.sh(&format!("ip -6 route get {d} 2>&1 && echo ANSWERED || true"))?;
+        Ok(a.contains("ANSWERED").then(|| {
+            let table = a
+                .split_whitespace()
+                .skip_while(|w| *w != "table")
+                .nth(1)
+                .map(str::to_owned);
+            (table, a.contains("expires"))
+        }))
+    };
     f.reload_with(&on)?;
     t.wait_for(
-        "it deleted after the kill switch's return",
+        "the exception deleted after the kill switch's return",
         Duration::from_secs(8),
-        || Ok(!cached("main", dst)?),
+        || {
+            if in_main()? > usize::from(equal) {
+                return Ok(false);
+            }
+            if equal {
+                return Ok(true);
+            }
+            // The control answered without an exception, the destination alike.
+            let control = routing(never)?;
+            Ok(control.as_ref().is_some_and(|(_, cached)| !cached) && routing(dst)? == control)
+        },
     )
-    .with_context(|| f.log())?;
+    .with_context(|| {
+        format!(
+            "{dst}: {}\n{never}: {}\n{}\n{}",
+            get(dst).unwrap_or_default(),
+            get(never).unwrap_or_default(),
+            diagnostics(),
+            f.log()
+        )
+    })?;
+    if !equal {
+        f.wait_log(&t, "deleted the cached IPv6 routes to", 1, Duration::from_secs(5))?;
+    }
     assert!(
         !r.ip("-6 rule show pref 1466")?.contains("lookup main"),
         "{}",

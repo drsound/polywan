@@ -8,26 +8,33 @@
 # be re-run: a version already published is reported and left as it is.
 # The AUR job publishes only while the repository variable AUR_PUBLISH is
 # "true" (set once the AUR account holding the key exists; until then it
-# ends with a notice, and re-running it after setting the variable
-# publishes that release).
+# ends with a notice). A published release can be published again by hand
+# on its tag, also after GitHub's re-run period: gh workflow run
+# publish.yml --ref vX.Y.Z (the environment release admits the run by that
+# ref; a draft or a release candidate is refused).
 # Actions are pinned by commit, as in release.yml.
 name: Publish
 
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  TAG: ${{ github.event.release.tag_name }}
+  # The release's tag: the event's, or the tag a manual run runs on.
+  TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref_name }}
 
 jobs:
   crates-io:
     name: crates.io
-    if: github.repository == 'drsound/polywan' && !github.event.release.prerelease
+    if: >-
+      github.repository == 'drsound/polywan'
+      && (github.event_name == 'release' && !github.event.release.prerelease
+      || github.event_name == 'workflow_dispatch' && github.ref_type == 'tag')
     runs-on: ubuntu-26.04
     environment: release
     permissions:
@@ -35,9 +42,19 @@ jobs:
       id-token: write
       attestations: read
     steps:
+      - name: A manual run names a published release, not a candidate
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')
+          if [ "$state" != "false false" ]; then
+            echo "::error::$TAG is not a published release (draft, prerelease: $state)"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ env.TAG }}
       - name: The checked-out commit is the one the release attests
         # A tag moved after the release build would otherwise publish a
         # crate that differs from the attested release, for good (19h C5).
@@ -77,7 +94,10 @@ jobs:
 
   aur:
     name: AUR (polywan-bin)
-    if: github.repository == 'drsound/polywan' && !github.event.release.prerelease
+    if: >-
+      github.repository == 'drsound/polywan'
+      && (github.event_name == 'release' && !github.event.release.prerelease
+      || github.event_name == 'workflow_dispatch' && github.ref_type == 'tag')
     runs-on: ubuntu-26.04
     environment: release
     # One publication at a time, none cancelled midway; a run never moves
@@ -89,13 +109,23 @@ jobs:
       contents: read
       attestations: read
     steps:
+      - name: A manual run names a published release, not a candidate
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')
+          if [ "$state" != "false false" ]; then
+            echo "::error::$TAG is not a published release (draft, prerelease: $state)"
+            exit 1
+          fi
       - name: AUR publication enabled
         id: enabled
         env:
           AUR_PUBLISH: ${{ vars.AUR_PUBLISH }}
         run: |
           if [ "$AUR_PUBLISH" != true ]; then
-            echo "::notice::AUR publication is off: set the repository variable AUR_PUBLISH to true once the AUR account that maintains polywan-bin holds the key of AUR_SSH_PRIVATE_KEY, then re-run this job"
+            echo "::notice::AUR publication is off: set the repository variable AUR_PUBLISH to true once the AUR account that maintains polywan-bin holds the key of AUR_SSH_PRIVATE_KEY, then re-run this job or run the workflow on this tag (gh workflow run publish.yml --ref $TAG)"
             echo "on=false" >>"$GITHUB_OUTPUT"
           else
             echo "on=true" >>"$GITHUB_OUTPUT"

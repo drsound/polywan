@@ -5234,6 +5234,16 @@ fn as70_a_networkmanager_profile_outlasting_the_window_is_a_warning() {
             let expired = window_event(m, "wg0", cursor, "closed", bound)?;
             ensure!(expired["reason"] == "expired", "closed at its bound: {expired}");
             ensure!(!wg_endpoints_set(m, "wg0")?, "wg0 still without an endpoint");
+            // From the window's closure on, no lookup of the server's name
+            // reaches the resolver (NetworkManager's retry at 127 s, during
+            // the fresh name's lookup below included). The count is taken
+            // before that retry can come, or the case cannot tell.
+            let queries = resolver_queries(m, server)?;
+            ensure!(
+                activated.elapsed() < Duration::from_secs(125),
+                "the count after the window's closure taken {:?} after the activation, too close to NetworkManager's retry",
+                activated.elapsed()
+            );
             // The finding and the window's next opening from one status.
             let (warned, s) = m
                 .wait_for(
@@ -5277,7 +5287,6 @@ fn as70_a_networkmanager_profile_outlasting_the_window_is_a_warning() {
             // Served now, the server's name is not looked up through the
             // lines: NetworkManager's retry at 127 s fails under the kill
             // switch.
-            let queries = resolver_queries(m, server)?;
             m.op::<_, ()>("fixture.dns", &names(true))?;
             m.sleep(Duration::from_secs(140).saturating_sub(activated.elapsed()));
             ensure!(
@@ -5299,6 +5308,12 @@ fn as70_a_networkmanager_profile_outlasting_the_window_is_a_warning() {
             ensure!(
                 !wg_endpoints_set(m, "wg0")?,
                 "wg0's endpoint set before the restart: {}",
+                server_queries(m, server)
+            );
+            // Still none through the lines, up to the restart.
+            ensure!(
+                resolver_queries(m, server)? == queries,
+                "the name looked up after the window, before the restart: {}",
                 server_queries(m, server)
             );
             let (_, cursor) = guest_events(m, "bootstrap_window_changed", 0)?;
@@ -9391,6 +9406,9 @@ struct PerfBaseline {
 struct PerfEntry {
     /// The version of the release whose revision measured the values.
     release: String,
+    /// That revision: the release candidate's (run-vm.sh --release records
+    /// it in CANDIDATE), else POLYWAN_VM_REVISION's.
+    revision: String,
     /// The host's processor and kernel, the machine's image, kernel and
     /// processors, and the workloads' parameters.
     identity: std::collections::BTreeMap<String, String>,
@@ -9473,8 +9491,18 @@ fn perf_impl9(m: &Machine, run: u32) -> Result<std::collections::BTreeMap<String
         ])
     })()
     .with_context(|| format!("impl9.sh, run {run}: unreadable report\n{text}"))?;
-    Ok(parsed.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    let values: std::collections::BTreeMap<String, u64> = parsed.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    // IMPL-9's limit, on every run.
+    let rss = values["impl9_rss_kb"];
+    ensure!(
+        rss <= 30 * 1024,
+        "IMPL-9's end VmRSS {rss} kB exceeds 30 MiB (run {run})"
+    );
+    Ok(values)
 }
+
+/// watchdog.sh's phases, each measured on every run.
+const PERF_PHASES: &[&str] = &["start", "steady", "reloads", "saturate", "probers", "offload"];
 
 /// IMPL-12's workloads (tests/perf/watchdog.sh: the largest configuration,
 /// every phase) on the release's binary: the time from the launch to
@@ -9495,20 +9523,31 @@ fn perf_watchdog(m: &Machine, run: u32) -> Result<std::collections::BTreeMap<Str
         out.status
     );
     let mut values = std::collections::BTreeMap::new();
+    // Times in nanoseconds, as the script measured them (the 125%
+    // comparison on rounded milliseconds would let 500.4 pass 400.0).
     let start = line_starting(&text, "start: READY=1 ")?;
     values.insert(
-        "wd_ready_ms".to_owned(),
-        number_before(start, " ms after the launch", false).with_context(|| format!("run {run}: {start}"))?,
+        "wd_ready_ns".to_owned(),
+        number_before(start, " ns after the launch", false).with_context(|| format!("run {run}: {start}"))?,
     );
-    // "PHASE: N s, K gaps, longest G ms (L at most that)", one per phase.
+    // "PHASE: N s, K gaps, longest G ms = G' ns (L at most that)", exactly
+    // one for each phase of every run.
     for l in text.lines().filter(|l| l.contains(" gaps, longest ")) {
         let (phase, _) = l.split_once(':').context("a phase's line")?;
-        let gap = number_before(l, " ms (L at most that)", false).with_context(|| format!("run {run}: {l}"))?;
-        values.insert(format!("wd_{phase}_l_ms"), gap);
+        let gap = number_before(l, " ns (L at most that)", false).with_context(|| format!("run {run}: {l}"))?;
+        ensure!(
+            values.insert(format!("wd_{phase}_l_ns"), gap).is_none(),
+            "watchdog.sh, run {run}: the phase {phase} twice\n{text}"
+        );
     }
+    let phases: Vec<&str> = PERF_PHASES
+        .iter()
+        .copied()
+        .filter(|p| !values.contains_key(&format!("wd_{p}_l_ns")))
+        .collect();
     ensure!(
-        values.contains_key("wd_start_l_ms") && values.len() >= 3,
-        "watchdog.sh, run {run}: no phase read\n{text}"
+        phases.is_empty() && values.len() == PERF_PHASES.len() + 1,
+        "watchdog.sh, run {run}: phases missing {phases:?} or unknown (every one of {PERF_PHASES:?} is required)\n{text}"
     );
     let last = line_starting(&text, "CPU: ")?;
     let parsed = (|| {
@@ -9549,6 +9588,19 @@ fn perf_identity(m: &Machine) -> Result<std::collections::BTreeMap<String, Strin
     id.insert("vm_cores".into(), text(vm.get("cores")));
     id.insert("vm_sockets".into(), text(vm.get("sockets")));
     id.insert("vm_memory_mib".into(), text(vm.get("memory")));
+    // The image restored: the VM and its clean snapshot's creation time
+    // (another snapshot of the same release and kernel is another image).
+    id.insert("vm_id".into(), p.vmid.to_string());
+    let snapshots = api.get(&format!("/nodes/{}/qemu/{}/snapshot", pc.node, p.vmid))?;
+    let taken = snapshots
+        .as_array()
+        .and_then(|a| {
+            a.iter()
+                .find(|s| s.get("name").and_then(|n| n.as_str()) == Some(p.snapshot.as_str()))
+        })
+        .and_then(|s| s.get("snaptime"))
+        .with_context(|| format!("{}: the snapshot {} and its time", m.name(), p.snapshot))?;
+    id.insert("vm_snapshot".into(), format!("{} {}", p.snapshot, text(Some(taken))));
     id.insert("image".into(), guest(". /etc/os-release && echo \"$PRETTY_NAME\"")?);
     id.insert("kernel".into(), guest("uname -r")?);
     id.insert("cpus".into(), guest("nproc")?);
@@ -9573,6 +9625,14 @@ fn over_baseline(
     now: &std::collections::BTreeMap<String, u64>,
     base: &std::collections::BTreeMap<String, u64>,
 ) -> Result<Vec<String>> {
+    let (only_now, only_base): (Vec<&String>, Vec<&String>) = (
+        now.keys().filter(|k| !base.contains_key(*k)).collect(),
+        base.keys().filter(|k| !now.contains_key(*k)).collect(),
+    );
+    ensure!(
+        only_now.is_empty() && only_base.is_empty(),
+        "the values measured differ from the baseline's: {only_now:?} measured only now, {only_base:?} only in the baseline"
+    );
     let mut over = Vec::new();
     for (k, &b) in base {
         let &v = now
@@ -9591,14 +9651,15 @@ fn vm_resource_regression() {
     // SPEC.md §14.1 item 5's regression check: IMPL-9's and IMPL-12's
     // workloads (tests/perf/impl9.sh, watchdog.sh) on the release's static
     // binary in one machine under fixed conditions (one machine at a time
-    // on the host, the level's lock). Every release fails when IMPL-9's
-    // end VmRSS exceeds 30 MiB or L exceeds 10 s in a phase (watchdog.sh's
-    // verdict). A corrective release of the baseline's feature series also
-    // fails when a value exceeds 125% of its baseline on the first run and
-    // again on a second one; the baseline, in tests/perf/baseline.toml, is
-    // the feature release's, recorded after its one-time validation with
-    // the environment's identity, which must still match (a new
-    // environment records its own by running that release's revision).
+    // on the host, the level's lock). Every release fails, on any run, when
+    // IMPL-9's end VmRSS exceeds 30 MiB or L exceeds 10 s in a phase
+    // (watchdog.sh's verdict), or a phase is missing. A corrective release
+    // (x.y.z, z > 0) also needs its feature series' baseline for the
+    // target, and fails when a value exceeds 125% of it on the first run
+    // and again on a second one; the baseline, in tests/perf/baseline.toml,
+    // is the feature release's, recorded after its one-time validation with
+    // its revision and the environment's identity, which must still match
+    // (a new environment records its own by running that revision).
     // A target runs the check when the baseline has an entry for it or
     // POLYWAN_PERF_RECORD names it; every run writes the entry it would
     // record to the results (baseline-entry.toml).
@@ -9607,13 +9668,18 @@ fn vm_resource_regression() {
     let eligible = |t: &str, c: &Capabilities| {
         c.arch == Arch::X86_64 && (baseline.targets.contains_key(t) || recording.iter().any(|r| r == t))
     };
-    // A release run that measures nothing proves nothing.
-    if std::env::var_os("POLYWAN_VM_TARGETS").is_none() {
-        let m = manifest();
+    // A release run that measures nothing proves nothing; a run filtered
+    // by POLYWAN_VM_TARGETS (a developer's) says so when it skips them all.
+    let m = manifest();
+    if !targets().iter().any(|t| m.target(t).is_ok_and(|c| eligible(t, c))) {
         assert!(
-            targets().iter().any(|t| m.target(t).is_ok_and(|c| eligible(t, c))),
+            std::env::var_os("POLYWAN_VM_TARGETS").is_some(),
             "no target of the configuration has a baseline in {PERF_BASELINE} (or POLYWAN_PERF_RECORD)"
         );
+        eprintln!(
+            "vm_resource_regression: SKIPPED: none of the targets POLYWAN_VM_TARGETS names has a baseline in {PERF_BASELINE} (or POLYWAN_PERF_RECORD)"
+        );
+        return;
     }
     each_named("vm_resource_regression", eligible, |m, _| {
         let missing = m.sh(&format!(
@@ -9638,37 +9704,81 @@ fn vm_resource_regression() {
             .nth(1)
             .with_context(|| format!("a version in {version:?}"))?
             .to_owned();
+        // The commit the release's files were built from (run-vm.sh
+        // --release reads it from their provenance), else
+        // POLYWAN_VM_REVISION's: an entry without one cannot be recorded.
+        let revision = packages()
+            .and_then(|p| std::fs::read_to_string(p.join("CANDIDATE")).ok())
+            .and_then(|c| {
+                c.lines()
+                    .find_map(|l| l.strip_prefix("assets revision: ").map(str::to_owned))
+            })
+            .or_else(|| std::env::var("POLYWAN_VM_REVISION").ok())
+            .filter(|r| r.len() == 40 && r.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
         let identity = perf_identity(m)?;
         let mut values = perf_impl9(m, 1)?;
         values.extend(perf_watchdog(m, 1)?);
-        let entry = PerfEntry {
-            release: release.clone(),
-            identity: identity.clone(),
-            values: values.clone(),
-        };
-        let mut record = PerfBaseline::default();
-        record.targets.insert(m.name().to_owned(), entry);
-        std::fs::write(m.results().join("baseline-entry.toml"), toml::to_string(&record)?)?;
         eprintln!("vm_resource_regression: {} {release}: {values:?}", m.name());
-        let rss = values["impl9_rss_kb"];
-        ensure!(rss <= 30 * 1024, "IMPL-9's end VmRSS {rss} kB exceeds 30 MiB");
-        let Some(base) = baseline.targets.get(m.name()) else {
+        // A feature release (x.y.0 and its candidates) is held to the
+        // limits (checked above, on every run) and records its baseline; a
+        // corrective release (x.y.z, z > 0) to its series' baseline in
+        // this environment too, which it cannot do without.
+        let corrective = release
+            .split(['.', '-'])
+            .nth(2)
+            .and_then(|z| z.parse::<u64>().ok())
+            .is_some_and(|z| z > 0);
+        if !corrective {
+            // Only a feature release's entry can become the baseline.
+            let recording_here = recording.iter().any(|r| r == m.name());
+            let Some(revision) = revision else {
+                ensure!(
+                    !recording_here,
+                    "POLYWAN_PERF_RECORD names {}, but the files' revision is unknown: run tests/vm/run-vm.sh --release with the release's files",
+                    m.name()
+                );
+                eprintln!(
+                    "vm_resource_regression: {}: the files' revision is unknown: no baseline entry",
+                    m.name()
+                );
+                return Ok(());
+            };
+            let mut record = PerfBaseline::default();
+            record.targets.insert(
+                m.name().to_owned(),
+                PerfEntry {
+                    release: release.clone(),
+                    revision,
+                    identity: identity.clone(),
+                    values: values.clone(),
+                },
+            );
+            std::fs::write(m.results().join("baseline-entry.toml"), toml::to_string(&record)?)?;
             eprintln!(
-                "vm_resource_regression: {}: no baseline; to record this one, copy {} into {PERF_BASELINE}",
+                "vm_resource_regression: {}: {release} is a feature release: the limits only; its baseline, once its one-time validation is done, is {}",
                 m.name(),
                 m.results().join("baseline-entry.toml").display()
             );
             return Ok(());
-        };
-        if feature_series(&base.release) != feature_series(&release) {
-            eprintln!(
-                "vm_resource_regression: {}: {release} is not of {}'s series: the limits only; \
-                 record this feature release's baseline after its one-time validation",
-                m.name(),
-                base.release
-            );
-            return Ok(());
         }
+        let base = baseline.targets.get(m.name()).with_context(|| {
+            format!(
+                "{release} is a corrective release: {PERF_BASELINE} has no baseline for {}",
+                m.name()
+            )
+        })?;
+        let base_patch = base
+            .release
+            .split(['.', '-'])
+            .nth(2)
+            .and_then(|z| z.parse::<u64>().ok());
+        ensure!(
+            feature_series(&base.release) == feature_series(&release) && base_patch == Some(0),
+            "{release} is a corrective release of {}, and {PERF_BASELINE}'s baseline for {} is {}'s, not that feature release's",
+            feature_series(&release),
+            m.name(),
+            base.release
+        );
         let changed: Vec<String> = base
             .identity
             .iter()
@@ -9694,15 +9804,15 @@ fn vm_resource_regression() {
         if over.iter().any(|k| k.starts_with("wd_")) {
             second.extend(perf_watchdog(m, 2)?);
         }
-        let again: Vec<String> = over
-            .iter()
-            .filter(|k| {
-                second
-                    .get(*k)
-                    .is_some_and(|&v| u128::from(v) * 4 > u128::from(base.values[*k]) * 5)
-            })
-            .map(|k| format!("{k}: {} and {} against {}", values[k], second[k], base.values[k]))
-            .collect();
+        let mut again = Vec::new();
+        for k in &over {
+            let &v = second
+                .get(k)
+                .with_context(|| format!("{k}: not measured on the second run"))?;
+            if u128::from(v) * 4 > u128::from(base.values[k]) * 5 {
+                again.push(format!("{k}: {} and {v} against {}", values[k], base.values[k]));
+            }
+        }
         ensure!(
             again.is_empty(),
             "above 125% of the baseline ({}) on both runs:\n{}",

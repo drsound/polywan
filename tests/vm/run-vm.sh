@@ -80,7 +80,20 @@ if [ -n "$build" ]; then
     cp "$release"/polywan_*_amd64.deb "$bindir/packages/aur/polywan_${debver}_amd64.deb"
     {
       echo "release candidate: $release"
-      echo "revision: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
+      # The commit the files were built from, as their provenance says (the
+      # release's PROVENANCE.txt, or the build's provenance file), apart from
+      # the commit of this harness.
+      # The binary measured must be the one that provenance lists for the
+      # target, else no revision is recorded.
+      prov=$(ls "$release/PROVENANCE.txt" "$release/provenance-$target.txt" 2>/dev/null | head -n 1)
+      section() { [ -n "$prov" ] && sed -n "/^target: $target$/,/^$/p" "$prov"; }
+      commit=$(section | sed -n 's/^commit: \([0-9a-f]\{40\}\)\( .*\)\{0,1\}$/\1/p')
+      digest=$(sha256sum "$bindir/polywan" | cut -d ' ' -f 1)
+      # One section for the target, one commit, listing the binary copied.
+      { [ "$(section | grep -c "^target: ")" = 1 ] && [ "$(echo "$commit" | grep -c .)" = 1 ] &&
+        section | grep -qx "$digest  polywan-$target"; } || commit=
+      echo "assets revision: $commit"
+      echo "harness revision: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
       (cd "$release" && sha256sum -- "polywan-$target" "polywan-$arm" polywan_*_amd64.deb polywan_*_armhf.deb \
         polywan-*.x86_64.rpm polywan-bin-*.aur.tar.gz)
     } >"$bindir/packages/CANDIDATE"
@@ -131,6 +144,7 @@ fi
 sudo=
 [ "$(id -u)" -eq 0 ] || sudo=sudo
 exec $sudo env POLYWAN_VM_CONFIG="$POLYWAN_VM_CONFIG" ${POLYWAN_VM_TARGETS:+POLYWAN_VM_TARGETS="$POLYWAN_VM_TARGETS"} \
+  ${POLYWAN_PERF_RECORD:+POLYWAN_PERF_RECORD="$POLYWAN_PERF_RECORD"} \
   ${POLYWAN_VM_REVISION:+POLYWAN_VM_REVISION="$POLYWAN_VM_REVISION"} ${POLYWAN_VM_KEEP:+POLYWAN_VM_KEEP="$POLYWAN_VM_KEEP"} \
   POLYWAN_TESTBED_BIN="$bindir/polywan-testbed" POLYWAN_DAEMON_BIN="$bindir/polywan" \
   POLYWAN_TESTBED_BIN_ARMV7="$bindir/armv7/polywan-testbed" POLYWAN_DAEMON_BIN_ARMV7="$bindir/armv7/polywan" \

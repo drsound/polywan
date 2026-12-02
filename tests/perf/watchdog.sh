@@ -24,8 +24,9 @@
 # only lengthens a gap: the bound stays an upper bound. After each phase
 # the report gives the daemon's status line, the changes of its counters
 # (retirements, repairs, failed applications, path transitions) and the
-# resynchronisations its log reports. Then the daemon's CPU time and
-# resident memory over the whole run.
+# resynchronisations its log reports. Then the daemon's CPU time from
+# readiness (its counter read by the recorder on READY=1's arrival, the
+# delay reported) and its resident memory at the end.
 #
 # Phases:
 #   start     the initial reconciliation of the largest configuration:
@@ -96,20 +97,35 @@ def record(path, log):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     so_timestampns = getattr(socket, "SO_TIMESTAMPNS", 35)  # Linux's value
     s.setsockopt(socket.SOL_SOCKET, so_timestampns, 1)
+    # The sender's credentials: READY=1's process, whose CPU counter is read
+    # on its arrival (the CPU time from readiness).
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
     s.bind(path)
     os.chmod(path, 0o777)
+    cpu0 = os.path.join(os.path.dirname(log), "cpu0")
     with open(log, "a", buffering=1) as f:
         while True:
-            data, anc, _, _ = s.recvmsg(4096, socket.CMSG_SPACE(16))
+            data, anc, _, _ = s.recvmsg(4096, socket.CMSG_SPACE(16) + socket.CMSG_SPACE(12))
             # U: no kernel timestamp (the report then invalidates the run).
-            t, src = time.time_ns(), "U"
+            t, src, pid = time.time_ns(), "U", None
             for level, kind, raw in anc:
                 if level == socket.SOL_SOCKET and kind == so_timestampns:
                     sec, nsec = struct.unpack("ll", raw[:struct.calcsize("ll")])
                     t, src = sec * 1_000_000_000 + nsec, "K"
-            for line in data.decode(errors="replace").split("\n"):
-                if line:
-                    f.write(f"{t} {src} {line}\n")
+                elif level == socket.SOL_SOCKET and kind == socket.SCM_CREDENTIALS:
+                    pid = struct.unpack("iII", raw[:12])[0]
+            lines = [l for l in data.decode(errors="replace").split("\n") if l]
+            if "READY=1" in lines and pid and not os.path.exists(cpu0):
+                # utime and stime, after the command's closing parenthesis;
+                # with how long after READY=1's arrival they were read.
+                stat = open(f"/proc/{pid}/stat").read()
+                fields = stat[stat.rindex(")") + 2:].split()
+                ticks = int(fields[11]) + int(fields[12])
+                with open(cpu0 + ".tmp", "w") as c:
+                    c.write(f"{ticks} {time.time_ns() - t}\n")
+                os.rename(cpu0 + ".tmp", cpu0)
+            for line in lines:
+                f.write(f"{t} {src} {line}\n")
 
 def metrics(address):
     # The counters a phase changes, from the daemon's metrics endpoint.
@@ -187,7 +203,7 @@ def report(notify, phases, start_ns):
             ready, ready_timed = t, src == "K"
     ms = lambda ns: f"{ns / 1e6:.0f} ms"
     first = keep[0] - start_ns if keep else None
-    print(f"start: READY=1 {ms(ready - start_ns) if ready else 'never'} after the launch (at most 90 s, the packaged TimeoutStartSec), first keep-alive {ms(first) if keep else 'never'} after the launch")
+    print(f"start: READY=1 {ms(ready - start_ns) + ' = ' + str(ready - start_ns) + ' ns' if ready else 'never'} after the launch (at most 90 s, the packaged TimeoutStartSec), first keep-alive {ms(first) if keep else 'never'} after the launch")
     worst = 0
     invalid = []
     if untimed:
@@ -212,7 +228,7 @@ def report(notify, phases, start_ns):
             print(f"{name}: no keep-alive")
             continue
         worst = max(worst, g)
-        print(f"{name}: {(b - a) / 1e9:.0f} s, {len(gaps)} gaps, longest {ms(g)} (L at most that)")
+        print(f"{name}: {(b - a) / 1e9:.0f} s, {len(gaps)} gaps, longest {ms(g)} = {g} ns (L at most that)")
     whole = max((y - x for x, y in zip(beats, beats[1:])), default=0)
     worst = max(worst, whole)
     print(f"whole run: longest gap from READY=1 {ms(whole)}")
@@ -383,8 +399,13 @@ until grep -q 'READY=1' "$dir/notify.log" 2>/dev/null; do
   kill -0 "$helper" 2>/dev/null || { echo "the recorder ended" >&2; exit 1; }
   sleep 0.2
 done
+# The CPU counter from readiness: read by the recorder on READY=1's
+# arrival, with the delay of that read (reported; the counter's unit is a
+# clock tick, 10 ms at 100 Hz).
 ticks() { awk '{print $14 + $15}' "/proc/$pid/stat"; }
-cpu0=$(ticks)
+for _ in $(seq 50); do [ -e "$dir/cpu0" ] && break; sleep 0.1; done
+[ -e "$dir/cpu0" ] || { echo "the recorder did not read the CPU counter at READY=1" >&2; exit 1; }
+read -r cpu0 cpu0_lag < "$dir/cpu0"
 # The start phase: until 30 s after the exec.
 sleep 30
 phase start "$start"
@@ -456,7 +477,7 @@ hz=$(getconf CLK_TCK)
   cat "$dir/details"
   [ ! -e "$dir/errors" ] || cat "$dir/errors"
   [ ! -e "$dir/reloads" ] || awk '{ n++; if ($2 > m) m = $2; u += $3 == "unknown"; p += $3 == "partial"; r += $3 != "applied" && $3 != "unknown" && $3 != "partial" } END { printf "reloads: %d, the longest answered in %d ms; %d not applied within the answer'"'"'s 10 s (\"unknown\"), %d partial, %d not taken\n", n, m, u, p, r }' "$dir/reloads"
-  echo "CPU: $(((cpu1 - cpu0) * 1000 / hz)) ms after READY=1; memory: RSS $((rss / 1024)) MB ($rss kB), peak $((hwm / 1024)) MB ($hwm kB)"
+  echo "CPU: $(((cpu1 - cpu0) * 1000 / hz)) ms after READY=1 (its counter read $((cpu0_lag / 1000000)) ms after READY=1's arrival); memory: RSS $((rss / 1024)) MB ($rss kB), peak $((hwm / 1024)) MB ($hwm kB)"
   if kill -0 "$pid" 2>/dev/null; then echo "daemon alive at the end"; else echo "daemon NOT alive at the end"; echo x >> "$dir/invalid"; fi
   [ ! -e "$dir/invalid" ] || cat "$dir/invalid"
 } > "$dir/report.txt"

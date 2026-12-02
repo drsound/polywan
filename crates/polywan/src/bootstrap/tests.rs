@@ -17,6 +17,7 @@ fn seen(need: Need) -> BTreeMap<String, Observed> {
         Observed {
             ifindex: (need != Need::Absent).then_some(9),
             need,
+            can_send: need == Need::Ready,
         },
     )]
     .into()
@@ -301,6 +302,7 @@ fn another_open_window_suspends_the_expiry() {
                     Observed {
                         ifindex: (need != Need::Absent).then_some(x),
                         need,
+                        can_send: need == Need::Ready,
                     },
                 )
             })
@@ -401,4 +403,80 @@ fn the_status_names_no_next_window_once_the_allowance_is_over() {
         !w.expired().is_empty(),
         "the warning still names when it became possible"
     );
+}
+
+/// B1 (19j): a two-peer overlay whose window expired while neither peer had
+/// an endpoint: one peer getting one ends the warning (the overlay can
+/// send), and losing it again brings no warning back without a new expiry
+/// or refusal.
+#[test]
+fn one_peer_able_to_send_ends_the_warning() {
+    let c = cfg(true, true);
+    let mut w = Windows::new(&c, "boot", Ok(Some(WindowRecord::default())), true, 0);
+    open(&mut w, &c, MIN);
+    w.evaluate(&c, &seen(Need::Bootstrap), &ready(), MIN + LENGTH_MS, || 2);
+    assert!(w.expired().contains_key("wg0"), "expired while waiting");
+    let partial: BTreeMap<String, Observed> = [(
+        "wg0".to_owned(),
+        Observed {
+            ifindex: Some(9),
+            need: Need::Bootstrap,
+            can_send: true,
+        },
+    )]
+    .into();
+    w.evaluate(&c, &partial, &ready(), MIN + LENGTH_MS + 1000, || 3);
+    assert!(w.expired().is_empty(), "one peer can send");
+    w.evaluate(&c, &seen(Need::Bootstrap), &ready(), MIN + LENGTH_MS + 31_000, || 4);
+    assert!(w.expired().is_empty(), "no new expiry nor refusal");
+}
+
+/// B2 (19j): a restart 4 minutes after an opening, the overlay waiting and
+/// every line unready: the warning is there at once, naming 11 minutes;
+/// no window opens before a line is ready and the limit is over.
+#[test]
+fn a_restart_with_every_line_unready_warns_at_once() {
+    let c = cfg(true, true);
+    let record = WindowRecord {
+        boot_id: "boot".into(),
+        opened: [("wg0".to_owned(), MIN)].into(),
+    };
+    let mut w = Windows::new(&c, "boot", Ok(Some(record)), true, 5 * MIN);
+    let (_, write) = w.evaluate(&c, &seen(Need::Bootstrap), &BTreeSet::new(), 5 * MIN, || 1);
+    assert!(write.is_none());
+    let next = *w.expired().get("wg0").expect("refused while waiting, no line ready");
+    let in_six = SystemTime::now() + Duration::from_millis(6 * MIN);
+    let off = next.duration_since(in_six).unwrap_or_else(|e| e.duration());
+    assert!(off < Duration::from_secs(1), "{off:?}");
+    // A line ready after the limit: a window.
+    let (_, write) = w.evaluate(&c, &seen(Need::Bootstrap), &ready(), 11 * MIN + 1, || 2);
+    assert!(write.is_some());
+}
+
+/// B3 (19j): a reload between the opening's decision and its record's
+/// write: no window, the allowance spent, and the next pass's refusal
+/// names the new time.
+#[test]
+fn a_reload_during_the_records_write_warns_at_the_next_pass() {
+    let c = cfg(true, true);
+    let reloaded = crate::config::resolved(
+        "[routing]\noverlay_kill_switch = true\nreconcile_interval = \"30s\"\n[[uplink]]\nname = \"a\"\ninterface = \"wana\"\npriority = 1\n[uplink.ipv4]\n\
+         [[overlay]]\ninterface = \"wg0\"\nbootstrap_dns = true\n",
+    );
+    assert_ne!(c.digest, reloaded.digest);
+    let mut w = Windows::new(&c, "boot", Ok(Some(WindowRecord::default())), true, 0);
+    let (_, write) = w.evaluate(&c, &seen(Need::Bootstrap), &ready(), MIN, || 1);
+    let write = write.unwrap();
+    assert!(w.reload(&c, &reloaded).is_empty());
+    assert!(
+        w.written(write.seq, Ok(()), &reloaded, &seen(Need::Bootstrap), &ready(), MIN + 10)
+            .is_empty()
+    );
+    assert!(w.windows().is_empty() && w.expired().is_empty());
+    let (_, write) = w.evaluate(&reloaded, &seen(Need::Bootstrap), &ready(), MIN + 20, || 2);
+    assert!(write.is_none());
+    let next = *w.expired().get("wg0").expect("refused at the next pass");
+    let in_ten = SystemTime::now() + Duration::from_millis(10 * MIN - 20);
+    let off = next.duration_since(in_ten).unwrap_or_else(|e| e.duration());
+    assert!(off < Duration::from_secs(1), "{off:?}");
 }

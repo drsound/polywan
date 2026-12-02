@@ -11,7 +11,9 @@
 //! zone) is matched without being re-encoded.
 
 #[cfg(target_endian = "big")]
-compile_error!("conntrack labels are laid out for little-endian machines (PLAT-3)");
+compile_error!(
+    "conntrack labels are laid out for little-endian machines: PolyWAN builds only for little-endian architectures"
+);
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;

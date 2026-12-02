@@ -126,8 +126,6 @@ pub struct Redactor {
     emails: Vec<String>,
     /// The hook arguments, as configured.
     arguments: Vec<String>,
-    /// The USB serial numbers the interfaces' advice shows.
-    serials: Vec<String>,
     places: Places,
 }
 
@@ -204,14 +202,6 @@ impl Redactor {
         }
     }
 
-    /// Adds a USB device's serial number: redacted like a hardware
-    /// address, also with --keep-addresses.
-    pub fn serial(&mut self, serial: &str) {
-        if !serial.is_empty() && !self.serials.iter().any(|s| s == serial) {
-            self.serials.push(serial.to_owned());
-        }
-    }
-
     pub fn keeps_addresses(&self) -> bool {
         self.keep_addresses
     }
@@ -251,9 +241,7 @@ impl Redactor {
         for h in &self.hosts {
             names(text, h, Kind::Host, true, &mut hits);
         }
-        for s in &self.serials {
-            occurrences(text, s, |_, _| true, Kind::Serial, &mut hits);
-        }
+        serials(text, &mut hits);
         addresses(text, self.keep_addresses, &mut hits);
         self.apply(text, hits)
     }
@@ -398,6 +386,35 @@ fn occurrences(text: &str, needle: &str, fits: impl Fn(usize, usize) -> bool, ki
             i += n.len();
         } else {
             i += 1;
+        }
+    }
+}
+
+/// A USB device's serial number where udev's property gives it (the
+/// interfaces' fixed-name advice, `ID_SERIAL_SHORT=` and its value): the
+/// whole value, never the same characters elsewhere, which a short serial
+/// number would match in unrelated text.
+fn serials(text: &str, hits: &mut Vec<Hit>) {
+    const KEY: &str = "ID_SERIAL_SHORT=";
+    let h = text.as_bytes();
+    for (at, _) in text.match_indices(KEY) {
+        // The property's own name, not the end of a longer one.
+        if at > 0 && (h[at - 1].is_ascii_alphanumeric() || h[at - 1] == b'_') {
+            continue;
+        }
+        // Its whole value, up to the end of the line, a space or a quote.
+        let start = at + KEY.len();
+        let end = start
+            + h[start..]
+                .iter()
+                .take_while(|b| !b.is_ascii_whitespace() && !matches!(b, b'"' | b'\''))
+                .count();
+        if end > start {
+            hits.push(Hit {
+                start,
+                end,
+                kind: Kind::Serial,
+            });
         }
     }
 }

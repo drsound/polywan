@@ -10883,17 +10883,17 @@ impl Daemon {
             .current
             .iter()
             .map(|o| {
-                let need = match o.ifindex {
-                    None => Need::Absent,
+                let (need, can_send) = match o.ifindex {
+                    None => (Need::Absent, false),
                     Some(_) if tailscale == Some(o.interface.as_str()) => match &self.tailscale.state {
-                        Some(s) if s.starting() => Need::Bootstrap,
-                        Some(s) if s.running() => Need::Ready,
-                        _ => Need::Unknown,
+                        Some(s) if s.starting() => (Need::Bootstrap, false),
+                        Some(s) if s.running() => (Need::Ready, true),
+                        _ => (Need::Unknown, false),
                     },
                     Some(i) => match self.overlays.peers(&o.interface, i) {
-                        Some(p) if p.all_endpointed() => Need::Ready,
-                        Some(_) => Need::Bootstrap,
-                        None => Need::Unknown,
+                        Some(p) if p.all_endpointed() => (Need::Ready, true),
+                        Some(p) => (Need::Bootstrap, !p.cannot_send()),
+                        None => (Need::Unknown, false),
                     },
                 };
                 (
@@ -10901,6 +10901,7 @@ impl Daemon {
                     Observed {
                         ifindex: o.ifindex,
                         need,
+                        can_send,
                     },
                 )
             })

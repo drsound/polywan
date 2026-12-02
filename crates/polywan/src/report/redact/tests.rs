@@ -317,16 +317,27 @@ fn hook_arguments_are_whole_tokens_of_any_length() {
 }
 
 /// A USB serial number of the interfaces' fixed-name advice is redacted,
-/// also when the addresses are kept.
+/// also when the addresses are kept: the property's whole value, never the
+/// same characters elsewhere (a serial number "0" leaves phone0 and the
+/// table numbers alone).
 #[test]
 fn serial_numbers_are_redacted() {
     for keep in [false, true] {
         let mut c = Redactor::new(keep);
-        c.serial("4A161FDAQ000XY");
         assert_eq!(
-            c.text("Property=ID_SERIAL_SHORT=4A161FDAQ000XY\nName=phone0"),
-            "Property=ID_SERIAL_SHORT=<serial number>\nName=phone0"
+            c.text("Property=ID_SERIAL_SHORT=4A161FDAQ000XY\nName=phone0\n4A161FDAQ000XY"),
+            "Property=ID_SERIAL_SHORT=<serial number>\nName=phone0\n4A161FDAQ000XY"
         );
+        assert_eq!(
+            c.text("Property=ID_SERIAL_SHORT=0\nName=phone0, table 1000"),
+            "Property=ID_SERIAL_SHORT=<serial number>\nName=phone0, table 1000"
+        );
+        assert_eq!(c.text("ID_SERIAL_SHORT=\n"), "ID_SERIAL_SHORT=\n");
+        assert_eq!(
+            c.text("E: ID_SERIAL_SHORT=AB+123 \"ID_SERIAL_SHORT=x/y\""),
+            "E: ID_SERIAL_SHORT=<serial number> \"ID_SERIAL_SHORT=<serial number>\""
+        );
+        assert_eq!(c.text("OTHER_ID_SERIAL_SHORT=0"), "OTHER_ID_SERIAL_SHORT=0");
     }
 }
 

@@ -80,6 +80,8 @@ case $job in
     cargo xtask schema --check
     step "coverage of scenarios, codes and metrics"
     cargo spec coverage --enforce
+    step "one-time validations' components (a notice, never a failure)"
+    tests/ci/record-notice.sh
     step "unit file"
     # systemd-analyze checks that ExecStart= names an executable.
     $sudo install -m 0755 "${CARGO_TARGET_DIR:-target}/debug/polywan" /usr/bin/polywan

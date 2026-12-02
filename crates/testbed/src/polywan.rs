@@ -922,12 +922,20 @@ impl Polywan {
         Ok(waited)
     }
 
-    /// Waits until the daemon has exited (a refused startup).
-    pub fn wait_exit(&self, t: &Topology, timeout: Duration) -> Result<()> {
+    /// Waits until the daemon has exited (a refused startup, an injected
+    /// crash). On a timeout, the log's last lines: what the daemon was
+    /// doing instead.
+    pub fn wait_exit(&self, t: &Topology, timeout: Duration) -> Result<Duration> {
+        let start = std::time::Instant::now();
         t.wait_for("the daemon to exit", timeout, || {
             Ok(self.daemon.as_ref().is_none_or(Daemon::exited))
         })
-        .map(|_| ())
+        .with_context(|| {
+            let log = self.log();
+            let lines: Vec<&str> = log.lines().collect();
+            lines[lines.len().saturating_sub(40)..].join("\n")
+        })?;
+        Ok(start.elapsed())
     }
 
     /// Waits for the first application of the desired state (its

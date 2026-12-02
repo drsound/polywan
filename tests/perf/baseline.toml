@@ -1,44 +1,13 @@
 # The resource regression check's baseline (SPEC.md §14.1 item 5), read by
 # the vm level's case vm_resource_regression (crates/testbed/tests/vm.rs):
 # for each target that measures it, the feature release whose revision
-# recorded the values after its one-time validation, the environment's
-# identity and every value (CPU time and times in ms, memory in kB). A
-# feature release records its own: run the case with POLYWAN_PERF_RECORD
+# recorded the values after its one-time validation, that revision, the
+# environment's identity and every value (CPU time in ms, times in ns,
+# memory in kB). A feature release records its own: run the case on its
+# release files (tests/vm/run-vm.sh --release) with POLYWAN_PERF_RECORD
 # naming the target, then copy the results' baseline-entry.toml here.
 # When the environment changes (the host's kernel or processor, the
-# machine's image, kernel or processors), the check fails until the
-# environment has its own entry: run the case on the feature release's own
-# files (tests/vm/run-vm.sh --release with that release's assets) with
-# POLYWAN_PERF_RECORD naming the target, and replace the entry.
-
-[targets.debian13-server]
-release = "2.1.0-rc.1"
-
-[targets.debian13-server.identity]
-cpu_model = "Intel(R) Xeon(R) Gold 6138 CPU @ 2.00GHz"
-cpus = "4"
-host_cpu = "Intel(R) Xeon(R) Gold 6138 CPU @ 2.00GHz"
-host_cpus = "80"
-host_kernel = "Linux 6.17.13-2-pve #1 SMP PREEMPT_DYNAMIC PMX 6.17.13-2 (2026-03-13T08:06Z)"
-image = "Debian GNU/Linux 13 (trixie)"
-kernel = "6.12.113+deb13-amd64"
-vm_cores = "4"
-vm_cpu_type = "host"
-vm_memory_mib = "4096"
-vm_sockets = "(none)"
-workloads = "impl9.sh 600 s; watchdog.sh UNIT_POLICIES=31, every phase"
-
-[targets.debian13-server.values]
-impl9_cpu_ms = 790
-impl9_hwm_kb = 25036
-impl9_rss_kb = 20768
-wd_cpu_ms = 153130
-wd_hwm_kb = 195412
-wd_offload_l_ms = 442
-wd_probers_l_ms = 513
-wd_ready_ms = 8809
-wd_reloads_l_ms = 460
-wd_rss_kb = 136852
-wd_saturate_l_ms = 954
-wd_start_l_ms = 403
-wd_steady_l_ms = 572
+# machine, its snapshot, image, kernel or processors), the check fails
+# until the environment has its own entry: run the case on the feature
+# release's own files with POLYWAN_PERF_RECORD naming the target, and
+# replace the entry.

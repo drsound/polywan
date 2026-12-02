@@ -4065,6 +4065,13 @@
             "null"
           ]
         },
+        "same_usb_match": {
+          "description": "For such a device that a link file could not tell apart from other\nnetwork devices (the same USB serial number, or the same vendor\nwithout a plain serial number), those devices: no fixed name is\noffered, since one file would rename them all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "up": {
           "type": "boolean"
         }

@@ -1,4 +1,4 @@
-# The PolyWAN service (SPEC.md IMPL-10). Change it with a drop-in
+# The PolyWAN service. Change it with a drop-in
 # (systemctl edit polywan), not by editing this file: a non-default
 # api.socket needs ExecReload= replaced with the matching --socket, other
 # state or socket directories need provisioned directories and sandbox
@@ -20,7 +20,7 @@ ExecStart=/usr/bin/polywan run
 ExecReload=/usr/bin/polywan reload
 # After any exit of the daemon, SIGKILL included: no flowtable of PolyWAN's
 # outlives it. Without "-": the unit ends failed also when the removal
-# fails, with offload's guarantees unavailable (FR-OFL-9).
+# fails, with offload's guarantees unavailable.
 ExecStopPost=/usr/bin/polywan remove-offload
 Restart=always
 RestartSec=5s
@@ -30,7 +30,7 @@ TimeoutStopSec=30s
 # The first SIGTERM goes to the daemon alone, so that it can finish the
 # email it is sending; what remains is killed when it exits.
 KillMode=mixed
-# The watchdog (IMPL-12): PolyWAN sends a keep-alive only while the tasks
+# The watchdog: PolyWAN sends a keep-alive only while the tasks
 # its routing decisions depend on make progress. When none comes for 30 s,
 # systemd sends SIGABRT, which PolyWAN does not handle, so that the stuck
 # state can be written as a core dump (within TimeoutAbortSec=), then the

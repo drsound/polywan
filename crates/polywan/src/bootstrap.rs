@@ -80,11 +80,14 @@ pub struct Write {
 }
 
 /// An overlay's state for the pass: its interface's index when present,
-/// and whether it needs a window.
+/// whether it needs a window, and whether it can send at all (a peer with
+/// an endpoint, tailscaled running), which ends the warning after an
+/// expiry while a window still waits for every peer (FR-ROUTE-7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Observed {
     pub ifindex: Option<u32>,
     pub need: Need,
+    pub can_send: bool,
 }
 
 /// The State's bootstrap windows.
@@ -297,10 +300,12 @@ impl Windows {
                 self.close(&i, r, &mut events);
             }
         }
-        // An expiry lasts until the overlay can start or is no longer
-        // opted in (or a window opens again, at its write).
-        self.expired
-            .retain(|i, _| opted.contains_key(i.as_str()) && observed.get(i).is_some_and(|o| o.need != Need::Ready));
+        // An expiry lasts until the overlay can send (one peer with an
+        // endpoint is enough: it is no longer waiting) or is no longer opted
+        // in (or a window opens again, at its write).
+        self.expired.retain(|i, _| {
+            opted.contains_key(i.as_str()) && observed.get(i).is_some_and(|o| o.need != Need::Ready && !o.can_send)
+        });
         // The wall clock stepped: the time named follows.
         for e in self.expired.values_mut() {
             let now = wall(e.next_ms, now_ms);
@@ -342,17 +347,25 @@ impl Windows {
                 }
             }
             self.due.remove(&i);
-            if ready.is_empty() || self.open.contains_key(&i) {
+            if self.open.contains_key(&i) {
                 continue;
             }
             if let Some(next_ms) = self.next_allowed(&i, now_ms) {
                 // Refused by the limit while it waits (after a restart, an
-                // interface that appears again too early): no window until
-                // then, as after an expiry.
-                self.expired.entry(i.clone()).or_insert_with(|| Expiry {
-                    next_ms,
-                    wall: wall(next_ms, now_ms),
-                });
+                // interface that appears again too early), every line
+                // unready included: no window until then, as after an
+                // expiry.
+                if !o.can_send {
+                    self.expired.entry(i.clone()).or_insert_with(|| Expiry {
+                        next_ms,
+                        wall: wall(next_ms, now_ms),
+                    });
+                }
+                continue;
+            }
+            // A ready line is what an opening needs; one becoming ready
+            // makes the overlay due again.
+            if ready.is_empty() {
                 continue;
             }
             let Some(ifindex) = o.ifindex else { continue };
@@ -426,10 +439,15 @@ impl Windows {
                 overlay = w.interface,
                 "DNS bootstrap window not opened: its conditions changed while the record was written"
             );
+            // Decided again at the next pass: still waiting, the limit
+            // refuses it there and the warning names the new time (a reload
+            // in between evaluates only newly opted-in overlays).
+            self.due.insert(w.interface);
             return Vec::new();
         };
         let deadline_ms = w.opened_ms + LENGTH_MS;
         if deadline_ms <= now_ms {
+            self.due.insert(w.interface);
             return Vec::new();
         }
         let end = rfc3339(wall(deadline_ms, now_ms));

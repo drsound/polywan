@@ -952,7 +952,7 @@ fn health(cx: &mut Ctx, h: &raw::Health, families: &[Family], span: Option<&Rang
             span,
             k("standby_interval"),
             format!(
-                "standby_interval ({}) is shorter than interval ({}): standby paths cannot be probed more often than the paths in use; raise standby_interval or lower interval (§5.2)",
+                "standby_interval ({}) is shorter than interval ({}): standby paths cannot be probed more often than the paths in use; raise standby_interval or lower interval",
                 duration::format(standby_interval),
                 duration::format(interval)
             ),

@@ -77,6 +77,12 @@ pub struct Interface {
     /// first, with the systemd link file that gives it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixed_name: Option<FixedName>,
+    /// For such a device that a link file could not tell apart from other
+    /// network devices (the same USB serial number, or the same vendor
+    /// without a plain serial number), those devices: no fixed name is
+    /// offered, since one file would rename them all.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub same_usb_match: Vec<String>,
     /// A port's immediate master: the bridge, bond, team or Open vSwitch
     /// datapath it belongs to (§9).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,12 +164,14 @@ pub struct Observed<'a> {
 
 /// The interfaces of `seen`; `wifi` says whether a device is a wireless
 /// one, `usb` what sysfs says of a USB device; the roles from `config`
-/// when given.
+/// when given; `link_files` the systemd link files of
+/// `/etc/systemd/network` (path, contents), which the fixed names avoid.
 pub fn list(
     seen: &Observed<'_>,
     wifi: impl Fn(&str) -> bool,
     usb: impl Fn(&str) -> Option<Usb>,
     config: Option<&Config>,
+    link_files: Option<&BTreeMap<String, Option<String>>>,
 ) -> Vec<Interface> {
     // The roles, by the matcher the daemon uses.
     let mut roles: BTreeMap<u32, String> = BTreeMap::new();
@@ -188,6 +196,34 @@ pub fn list(
         }
     }
     let addressed = identify::addressed(seen.addresses.iter().copied());
+    // What sysfs says of each USB network device, and the link-file match
+    // each would get: one shared by two devices tells neither apart.
+    let usbs: BTreeMap<u32, Usb> = seen
+        .links
+        .values()
+        .filter_map(|l| Some((l.index, usb(&l.name)?)))
+        .collect();
+    // The devices a link file's match would select: every USB network
+    // device whose properties satisfy it, not only those it was made for.
+    let matched_by = |m: &str| -> Vec<String> {
+        usbs.iter()
+            .filter(|(_, u)| usb_matches(m, u))
+            .filter_map(|(i, _)| seen.links.get(i))
+            .map(|l| shown(&l.name))
+            .collect()
+    };
+    // The names a fixed name must not take: every device's, every name the
+    // configuration gives (a device absent now), and those advised above.
+    let mut taken: std::collections::BTreeSet<String> = seen.links.values().map(|l| l.name.clone()).collect();
+    if let Some(c) = config {
+        let named = c
+            .uplinks
+            .iter()
+            .map(|u| &u.identity)
+            .chain(c.downlinks.iter().map(|d| &d.identity));
+        taken.extend(named.filter_map(Identity::interface).map(str::to_owned));
+        taken.extend(c.overlays.iter().map(|o| o.interface.clone()));
+    }
     seen.links
         .values()
         .filter(|l| l.name != "lo")
@@ -206,11 +242,13 @@ pub fn list(
                 .permanent_address
                 .as_deref()
                 .is_some_and(|p| p.len() == 6 && p[0] & 0x02 != 0)
-                .then(|| usb(&l.name))
+                .then(|| usbs.get(&l.index))
                 .flatten();
             let address_note = match (&l.permanent_address, current.is_some()) {
                 _ if tunnel.is_some() => None,
-                (Some(p), true) if chosen.is_some() && *p == l.stack.address => Some("chosen_by_device"),
+                // Before the notes of a current address that differs: the
+                // permanent one was chosen by the device too.
+                (Some(_), true) if chosen.is_some() => Some("chosen_by_device"),
                 (None, true) => Some("no_permanent_address"),
                 (Some(p), true) if *p != l.stack.address => Some(if l.stack.address[0] & 0x02 != 0 {
                     "locally_administered_differs_from_permanent"
@@ -237,10 +275,19 @@ pub fn list(
                 })
                 .collect();
             default_routes.sort_by_key(|r| (r.family, r.metric));
-            let fixed_name = chosen
-                .as_ref()
-                .filter(|_| port.is_none() && follows_address(l))
-                .and_then(|u| fixed_name(u, seen.links));
+            let needs_name = chosen.filter(|_| port.is_none() && follows_address(l));
+            let same_usb_match: Vec<String> = needs_name
+                .and_then(usb_match)
+                .map(|m| matched_by(&m))
+                .filter(|devices| devices.len() > 1)
+                .map(|devices| devices.into_iter().filter(|n| *n != shown(&l.name)).collect())
+                .unwrap_or_default();
+            let fixed_name = needs_name
+                .filter(|_| same_usb_match.is_empty())
+                .and_then(|u| fixed_name(u, &taken, link_files?));
+            if let Some(f) = &fixed_name {
+                taken.insert(f.name.clone());
+            }
             Interface {
                 name: shown(&l.name),
                 index: l.index,
@@ -256,12 +303,13 @@ pub fn list(
                     .collect(),
                 default_routes,
                 role: roles.get(&l.index).cloned(),
-                line: if port.is_some() || fixed_name.is_some() {
+                line: if port.is_some() || needs_name.is_some() {
                     None
                 } else {
                     line_for(l, seen.links, chosen.is_some())
                 },
                 fixed_name,
+                same_usb_match,
                 identify_instead: port
                     .as_ref()
                     .map_or_else(Vec::new, |p| p.names().into_iter().map(shown).collect()),
@@ -322,44 +370,127 @@ fn plain(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-/// The fixed name for a USB device: `phone0`, or the first number no
-/// device has, matched by its serial number, or by its vendor; none when
-/// sysfs gives neither in a plain form.
-fn fixed_name(u: &Usb, links: &BTreeMap<u32, ObservedLink>) -> Option<FixedName> {
-    let matcher = match (&u.serial, &u.vendor_id) {
-        (Some(s), _) if plain(s) => format!("ID_SERIAL_SHORT={s}"),
-        (_, Some(v)) if plain(v) => format!("ID_VENDOR_ID={v}"),
-        _ => return None,
-    };
-    let name = (0..)
-        .map(|n| format!("phone{n}"))
-        .find(|n| links.values().all(|l| l.name != *n))?;
-    Some(FixedName {
-        file: format!("/etc/systemd/network/10-{name}.link"),
-        contents: format!("[Match]\nProperty={matcher}\n[Link]\nName={name}\n"),
-        name,
-    })
+/// The udev property a link file matches a USB device by: its serial
+/// number, or its vendor; none when sysfs gives neither in a plain form.
+fn usb_match(u: &Usb) -> Option<String> {
+    match (&u.serial, &u.vendor_id) {
+        (Some(s), _) if plain(s) => Some(format!("ID_SERIAL_SHORT={s}")),
+        (_, Some(v)) if plain(v) => Some(format!("ID_VENDOR_ID={v}")),
+        _ => None,
+    }
 }
 
-/// What sysfs says of `name` when it is a USB device: the interface's
-/// device is a USB interface, whose parent is the USB device.
-fn usb_of(name: &str) -> Option<Usb> {
-    let device = Path::new("/sys/class/net").join(name).join("device");
-    let subsystem = std::fs::read_link(device.join("subsystem")).ok()?;
-    if subsystem.file_name()? != "usb" {
+/// Whether a device with the properties `u` satisfies the match `m` of
+/// [`usb_match`].
+fn usb_matches(m: &str, u: &Usb) -> bool {
+    match m.split_once('=') {
+        Some(("ID_SERIAL_SHORT", s)) => u.serial.as_deref() == Some(s),
+        Some(("ID_VENDOR_ID", v)) => u.vendor_id.as_deref() == Some(v),
+        _ => false,
+    }
+}
+
+/// The fixed name for a USB device: `phone0`, or the first number not
+/// `taken` and that no other link file of `link_files` gives; its own
+/// file is an obstacle unless it was read with the same contents.
+fn fixed_name(
+    u: &Usb,
+    taken: &std::collections::BTreeSet<String>,
+    link_files: &BTreeMap<String, Option<String>>,
+) -> Option<FixedName> {
+    let matcher = usb_match(u)?;
+    (0..)
+        .map(|n| format!("phone{n}"))
+        .filter(|n| !taken.contains(n))
+        .find_map(|name| {
+            let file = format!("/etc/systemd/network/10-{name}.link");
+            let contents = format!("[Match]\nProperty={matcher}\n[Link]\nName={name}\n");
+            let other = link_files.iter().any(|(path, text)| {
+                if *path == file {
+                    text.as_deref() != Some(contents.as_str())
+                } else {
+                    text.as_deref().is_some_and(|t| {
+                        t.lines().any(|l| {
+                            l.split_once('=')
+                                .is_some_and(|(k, v)| k.trim() == "Name" && v.trim() == name)
+                        })
+                    })
+                }
+            });
+            (!other).then_some(FixedName { name, file, contents })
+        })
+}
+
+/// The systemd link files of `/etc/systemd/network`: each path, with its
+/// contents when it is a regular file read whole within 64 KiB (none
+/// otherwise: its name still counts); none at all when the directory
+/// exists but cannot be listed whole, so that no name is advised blindly.
+fn link_files() -> Option<BTreeMap<String, Option<String>>> {
+    let dir = match std::fs::read_dir("/etc/systemd/network") {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(BTreeMap::new()),
+        Err(_) => return None,
+    };
+    let mut files = BTreeMap::new();
+    for e in dir {
+        let p = e.ok()?.path();
+        if p.extension().is_none_or(|x| x != "link") {
+            continue;
+        }
+        files.insert(p.display().to_string(), read_regular(&p, 64 * 1024));
+    }
+    Some(files)
+}
+
+/// `path`'s contents when it is a regular file of at most `bound` bytes:
+/// opened without blocking (a FIFO put in its place stays unread), its type
+/// checked on the opened file.
+fn read_regular(path: &Path, bound: u64) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
         return None;
     }
-    let parent = std::fs::canonicalize(&device).ok()?.parent()?.to_path_buf();
-    let read = |f: &str| {
-        std::fs::read_to_string(parent.join(f))
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-    };
-    Some(Usb {
-        serial: read("serial"),
-        vendor_id: read("idVendor"),
-    })
+    let mut text = String::new();
+    (f.take(bound + 1).read_to_string(&mut text).ok()? as u64 <= bound).then_some(text)
+}
+
+/// What sysfs says of `name` when it is a USB device.
+fn usb_of(name: &str) -> Option<Usb> {
+    usb_in(Path::new("/sys/class/net"), name)
+}
+
+/// [`usb_of`] under the class directory `class`: the nearest device up the
+/// interface's canonical device path whose `uevent` says
+/// `DEVTYPE=usb_device`, that device itself included (usbnet's interface
+/// sits below a USB interface, other drivers deeper): the USB device's own
+/// serial number and vendor, never a hub's above it.
+fn usb_in(class: &Path, name: &str) -> Option<Usb> {
+    let mut dir = std::fs::canonicalize(class.join(name).join("device")).ok()?;
+    for _ in 0..32 {
+        let uevent = std::fs::read_to_string(dir.join("uevent")).unwrap_or_default();
+        if uevent.lines().any(|l| l.trim() == "DEVTYPE=usb_device") {
+            let read = |f: &str| {
+                std::fs::read_to_string(dir.join(f))
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            };
+            return Some(Usb {
+                serial: read("serial"),
+                vendor_id: read("idVendor"),
+            });
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    None
 }
 
 /// The human listing.
@@ -385,7 +516,21 @@ pub fn text(l: &Listing) -> String {
                     " (differs from its permanent address {})",
                     i.permanent_address.as_deref().unwrap_or("")
                 ),
-                Some("chosen_by_device") => " (chosen by the device; may change when it restarts)".to_owned(),
+                Some("chosen_by_device") => match i.permanent_address.as_deref() {
+                    Some(p) if p != a.as_str() => {
+                        // Only the permanent address is known to be the
+                        // device's choice; the current one may be set here.
+                        let local = a
+                            .get(..2)
+                            .and_then(|o| u8::from_str_radix(o, 16).ok())
+                            .is_some_and(|o| o & 0x02 != 0);
+                        format!(
+                            " ({}differs from its permanent address {p}, which the device chose and may change when it restarts)",
+                            if local { "locally administered; " } else { "" }
+                        )
+                    }
+                    _ => " (chosen by the device; may change when it restarts)".to_owned(),
+                },
                 Some(_) => format!(
                     " (locally administered; differs from its permanent address {})",
                     i.permanent_address.as_deref().unwrap_or("")
@@ -430,10 +575,25 @@ pub fn text(l: &Listing) -> String {
                 for l in f.contents.lines() {
                     out += &format!("      {l}\n");
                 }
+                out += "    Why: this USB device, probably a phone's tethering, chooses its own address and may change it when it restarts, and here its name follows its address.\n";
+            }
+            (None, None, None) if !i.same_usb_match.is_empty() => {
                 out += &format!(
-                    "    Why: this USB device, probably a phone's tethering, chooses its own address and may change it when it restarts, and here its name follows its address. If its address never changes, permanent_mac = \"{}\" works too.\n",
-                    i.permanent_address.as_deref().unwrap_or("")
+                    "  to identify it: no line can yet. Give it a fixed name with a systemd link file that matches its USB port (Path=, the ID_PATH that udevadm info /sys/class/net/{} shows), then write interface = \"that name\".\n    Why: this USB device chooses its own address and its name follows it, and a link file matching its USB serial number or vendor would also rename {}.\n",
+                    i.name,
+                    i.same_usb_match.join(", ")
                 );
+            }
+            // Its name follows the address it chose, and no fixed name could be
+            // proposed: no plain USB serial number nor vendor, or the
+            // existing link files could not be read.
+            (None, None, None)
+                if i.address_note == Some("chosen_by_device")
+                    && i.permanent_address
+                        .as_deref()
+                        .is_some_and(|p| i.name == format!("enx{}", p.replace(':', ""))) =>
+            {
+                out += "  to identify it: no line can yet. Give it a fixed name with a systemd link file that matches it (Path=, the ID_PATH that udevadm info shows, for its USB port), then write interface = \"that name\"; PolyWAN could not propose one (no plain USB serial number or vendor, or the link files of /etc/systemd/network could not be read).\n    Why: this USB device chooses its own address and its name follows it.\n";
             }
             _ => {
                 out += "  to identify it: no line can (rename the device: the configuration accepts names of 1 to 15 characters among A-Z a-z 0-9 _ - . : +)\n"
@@ -579,7 +739,7 @@ fn assemble(sys: &crate::system::System, cfg: Option<&Config>, state: ConfigRead
         d.join("wireless").exists() || d.join("phy80211").exists()
     };
     Listing {
-        interfaces: list(&seen, wifi, usb_of, cfg),
+        interfaces: list(&seen, wifi, usb_of, cfg, link_files().as_ref()),
         config: state,
     }
 }
@@ -668,7 +828,7 @@ mod tests {
             addresses: Vec::new(),
             routes: vec![&route],
         };
-        let l = list(&seen, |n| n == "wlan0", |_| None, Some(&config));
+        let l = list(&seen, |n| n == "wlan0", |_| None, Some(&config), Some(&BTreeMap::new()));
         let by = |n: &str| l.iter().find(|i| i.name == n).unwrap();
         assert!(l.iter().all(|i| i.name != "lo"));
         let wana = by("wana");
@@ -764,7 +924,7 @@ mod tests {
             addresses: vec![&on_vlan],
             routes: Vec::new(),
         };
-        let l = list(&seen, |_| false, |_| None, Some(&config));
+        let l = list(&seen, |_| false, |_| None, Some(&config), Some(&BTreeMap::new()));
         let by = |n: &str| l.iter().find(|i| i.name == n).unwrap();
         let eno1 = by("eno1");
         assert_eq!(
@@ -817,7 +977,7 @@ mod tests {
             routes: Vec::new(),
         };
         let l = Listing {
-            interfaces: list(&seen, |_| false, |_| None, None),
+            interfaces: list(&seen, |_| false, |_| None, None, Some(&BTreeMap::new())),
             config: ConfigRead::Read,
         };
         let by = |n: &str| l.interfaces.iter().find(|i| i.name == n).unwrap();
@@ -864,6 +1024,14 @@ mod tests {
                 &[0x52, 0x54, 0, 0, 0, 9],
                 Some(&[0x52, 0x54, 0, 0, 0, 9]),
             ),
+            // The current address differs from the one the device chose.
+            link(
+                7,
+                "enx1ecdaf847d40",
+                None,
+                &[0x1e, 0xcd, 0xaf, 0x84, 0x7d, 0x41],
+                Some(&[0x1e, 0xcd, 0xaf, 0x84, 0x7d, 0x40]),
+            ),
         ] {
             links.insert(l.index, l);
         }
@@ -872,18 +1040,30 @@ mod tests {
             addresses: Vec::new(),
             routes: Vec::new(),
         };
-        let usb = |n: &str| match n {
-            "enx1ecdaf847d3f" | "usb0" | "enxd037450a1b2c" => Some(Usb {
-                serial: Some("4A161FDAQ000XY".into()),
+        let usb = |n: &str| {
+            let serial = match n {
+                "enx1ecdaf847d3f" => "4A161FDAQ000XY",
+                "usb0" => "0123456789AB",
+                "enxd037450a1b2c" => "D0CK0001",
+                "enx1ecdaf847d40" => "4A161FDAQ000ZZ",
+                "enx2a0102030406" => "serial with spaces",
+                _ => return None,
+            };
+            Some(Usb {
+                serial: Some(serial.into()),
                 vendor_id: Some("18d1".into()),
-            }),
-            "enx2a0102030406" => Some(Usb {
-                serial: Some("serial with spaces".into()),
-                vendor_id: Some("18d1".into()),
-            }),
-            _ => None,
+            })
         };
-        let l = list(&seen, |_| false, usb, None);
+        // phone2's file exists with another device's match, and the
+        // configuration names phone3 (a device absent now).
+        let files = BTreeMap::from([(
+            "/etc/systemd/network/10-phone2.link".to_owned(),
+            Some("[Match]\nProperty=ID_SERIAL_SHORT=OTHER\n[Link]\nName=phone2\n".to_owned()),
+        )]);
+        let config =
+            crate::config::parse("[[uplink]]\nname = \"a\"\ninterface = \"phone3\"\npriority = 1\n[uplink.ipv4]\n")
+                .unwrap();
+        let l = list(&seen, |_| false, usb, Some(&config), Some(&files));
         let by = |n: &str| l.iter().find(|i| i.name == n).unwrap();
         let p = by("enx1ecdaf847d3f");
         assert_eq!((p.address_note, p.line.as_deref()), (Some("chosen_by_device"), None));
@@ -909,17 +1089,32 @@ mod tests {
             (None, Some("permanent_mac = \"d0:37:45:0a:1b:2c\""), true),
             "a manufacturer's address"
         );
-        assert!(
-            by("enx2a0102030406")
-                .fixed_name
-                .as_ref()
-                .unwrap()
-                .contents
-                .contains("Property=ID_VENDOR_ID=18d1\n"),
-            "a serial number that is not plain"
+        // Without a plain serial number its match is the vendor's, which the
+        // other devices of that vendor satisfy too: no fixed name.
+        let v = by("enx2a0102030406");
+        assert_eq!(
+            (v.fixed_name.is_none(), v.same_usb_match.clone()),
+            (
+                true,
+                ["enx1ecdaf847d3f", "usb0", "enxd037450a1b2c", "enx1ecdaf847d40"]
+                    .map(String::from)
+                    .to_vec()
+            ),
+            "a vendor's match selects every device of that vendor"
+        );
+        // The second phone: its permanent address chosen too, its current
+        // one differs; the next free name (phone1 advised above, phone2's
+        // file another device's, phone3 configured).
+        let q = by("enx1ecdaf847d40");
+        assert_eq!(
+            (q.address_note, q.fixed_name.as_ref().map(|f| f.name.as_str())),
+            (Some("chosen_by_device"), Some("phone4"))
         );
         let json = serde_json::to_value(p).unwrap();
-        assert!(json.get("line").is_none(), "{json}");
+        assert!(
+            json.get("line").is_none() && json.get("same_usb_match").is_none(),
+            "{json}"
+        );
         assert_eq!(json["fixed_name"]["name"], "phone1");
         let t = text(&Listing {
             interfaces: l.clone(),
@@ -930,13 +1125,146 @@ mod tests {
             "{t}"
         );
         assert!(
-            t.contains("  to identify it: give it a fixed name, then write interface = \"phone1\". Create /etc/systemd/network/10-phone1.link with the four lines below, then unplug the device and plug it in again.\n      [Match]\n      Property=ID_SERIAL_SHORT=4A161FDAQ000XY\n      [Link]\n      Name=phone1\n    Why: this USB device"),
+            t.contains("  hardware address 1e:cd:af:84:7d:41 (locally administered; differs from its permanent address 1e:cd:af:84:7d:40, which the device chose and may change when it restarts)\n"),
             "{t}"
         );
         assert!(
-            t.contains("If its address never changes, permanent_mac = \"1e:cd:af:84:7d:3f\" works too.\n"),
+            t.contains("  to identify it: give it a fixed name, then write interface = \"phone1\". Create /etc/systemd/network/10-phone1.link with the four lines below, then unplug the device and plug it in again.\n      [Match]\n      Property=ID_SERIAL_SHORT=4A161FDAQ000XY\n      [Link]\n      Name=phone1\n    Why: this USB device, probably a phone's tethering, chooses its own address and may change it when it restarts, and here its name follows its address.\n"),
             "{t}"
         );
+        assert!(!t.contains("permanent_mac = \"1e:cd"), "never offered: {t}");
         assert!(!t.contains("1e:cd:af:84:7d:3f (permanent)"), "{t}");
+        // Its own file already written with the same contents: the same
+        // name (unplug and plug again).
+        let own = BTreeMap::from([(f.file.clone(), Some(f.contents.clone()))]);
+        let again = list(&seen, |_| false, usb, None, Some(&own));
+        assert_eq!(
+            again
+                .iter()
+                .find(|i| i.name == "enx1ecdaf847d3f")
+                .unwrap()
+                .fixed_name
+                .as_ref()
+                .unwrap()
+                .name,
+            "phone1"
+        );
+    }
+
+    /// Two phones a link file cannot tell apart (the same vendor, no plain
+    /// serial number): no fixed name for either, each naming the other.
+    #[test]
+    fn as99_devices_a_link_file_cannot_tell_apart_get_no_fixed_name() {
+        let a = [0x1e, 0, 0, 0, 0, 1];
+        let b = [0x1e, 0, 0, 0, 0, 2];
+        let mut links = BTreeMap::new();
+        for l in [
+            link(2, "enx1e0000000001", None, &a, Some(&a)),
+            link(3, "enx1e0000000002", None, &b, Some(&b)),
+        ] {
+            links.insert(l.index, l);
+        }
+        let seen = Observed {
+            links: &links,
+            addresses: Vec::new(),
+            routes: Vec::new(),
+        };
+        let usb = |_: &str| {
+            Some(Usb {
+                serial: None,
+                vendor_id: Some("18d1".into()),
+            })
+        };
+        let l = list(&seen, |_| false, usb, None, Some(&BTreeMap::new()));
+        for (i, other) in l.iter().zip(["enx1e0000000002", "enx1e0000000001"]) {
+            assert_eq!(
+                (i.fixed_name.is_none(), i.line.as_deref(), i.same_usb_match.clone()),
+                (true, None, vec![other.to_owned()])
+            );
+        }
+        let t = text(&Listing {
+            interfaces: l,
+            config: ConfigRead::Read,
+        });
+        assert!(
+            t.contains("  to identify it: no line can yet. Give it a fixed name with a systemd link file that matches its USB port (Path=, the ID_PATH that udevadm info /sys/class/net/enx1e0000000001 shows), then write interface = \"that name\".\n    Why: this USB device chooses its own address and its name follows it, and a link file matching its USB serial number or vendor would also rename enx1e0000000002.\n"),
+            "{t}"
+        );
+    }
+
+    /// No fixed name can be proposed (no plain serial number nor vendor, or
+    /// the link files unreadable): no line, and the advice says so.
+    #[test]
+    fn as99_no_fixed_name_proposed_says_why() {
+        let a = [0x1e, 0, 0, 0, 0, 3];
+        let links = BTreeMap::from([(2, link(2, "enx1e0000000003", None, &a, Some(&a)))]);
+        let seen = Observed {
+            links: &links,
+            addresses: Vec::new(),
+            routes: Vec::new(),
+        };
+        let usb = |_: &str| {
+            Some(Usb {
+                serial: Some("with spaces".into()),
+                vendor_id: None,
+            })
+        };
+        for files in [Some(BTreeMap::new()), None] {
+            let usb_ok = |_: &str| {
+                Some(Usb {
+                    serial: Some("PLAIN1".into()),
+                    vendor_id: None,
+                })
+            };
+            let l = if files.is_some() {
+                list(&seen, |_| false, usb, None, files.as_ref())
+            } else {
+                list(&seen, |_| false, usb_ok, None, None)
+            };
+            assert_eq!((l[0].line.as_deref(), l[0].fixed_name.is_none()), (None, true));
+            let t = text(&Listing {
+                interfaces: l,
+                config: ConfigRead::Read,
+            });
+            assert!(t.contains("PolyWAN could not propose one"), "{t}");
+        }
+    }
+
+    /// The USB device is the nearest `usb_device` up the interface's
+    /// device path: below a USB interface or deeper, never a hub's.
+    #[test]
+    fn the_usb_device_is_the_nearest_up_the_device_path() {
+        let root = std::env::temp_dir().join(format!("polywan-usb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let hub = root.join("devices/usb1/1-1");
+        let dev = hub.join("1-1.2");
+        let deep = dev.join("1-1.2:1.0/child");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(root.join("class/net")).unwrap();
+        for (d, serial) in [(&hub, "HUB1"), (&dev, "PHONE1")] {
+            std::fs::write(d.join("uevent"), "MAJOR=189\nDEVTYPE=usb_device\n").unwrap();
+            std::fs::write(d.join("serial"), format!("{serial}\n")).unwrap();
+            std::fs::write(d.join("idVendor"), "18d1\n").unwrap();
+        }
+        std::fs::write(dev.join("1-1.2:1.0/uevent"), "DEVTYPE=usb_interface\n").unwrap();
+        for (name, target) in [
+            ("usb0", dev.join("1-1.2:1.0")),
+            ("usb1", deep.clone()),
+            ("eth0", root.join("devices")),
+        ] {
+            let d = root.join("class/net").join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::os::unix::fs::symlink(&target, d.join("device")).unwrap();
+        }
+        let class = root.join("class/net");
+        let phone = Some(Usb {
+            serial: Some("PHONE1".into()),
+            vendor_id: Some("18d1".into()),
+        });
+        assert_eq!(usb_in(&class, "usb0"), phone);
+        assert_eq!(usb_in(&class, "usb1"), phone, "a device below the USB interface");
+        assert_eq!(usb_in(&class, "eth0"), None);
+        assert_eq!(usb_in(&class, "lo"), None, "no device");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

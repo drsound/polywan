@@ -193,16 +193,6 @@ fn context(c: &Collected, keep_addresses: bool) -> Redactor {
     for s in &c.servers {
         r.server(s);
     }
-    // The serial numbers in the interfaces' fixed-name advice.
-    for f in c.interfaces.0.interfaces.iter().filter_map(|i| i.fixed_name.as_ref()) {
-        if let Some(s) = f
-            .contents
-            .lines()
-            .find_map(|l| l.strip_prefix("Property=ID_SERIAL_SHORT="))
-        {
-            r.serial(s);
-        }
-    }
     r
 }
 
@@ -658,7 +648,7 @@ fn render_all(o: &Options, c: &Collected, r: &mut Redactor) -> (String, bool) {
             }
         ));
         s.line(&format!(
-            "redaction: {}hardware addresses become <mac-N>, mail addresses <email-N>, the servers PolyWAN reports <name-N>, the host's names <hostname> (also where an interface or object name matches), hook arguments <argument removed>, credentials and keys <credential removed> and <private key removed>; private and link-local addresses, interface names and the configured names are kept.",
+            "redaction: {}hardware addresses become <mac-N>, mail addresses <email-N>, the servers PolyWAN reports <name-N>, the host's names <hostname> (also where an interface or object name matches), USB serial numbers <serial number>, hook arguments <argument removed>, credentials and keys <credential removed> and <private key removed>; private and link-local addresses, interface names and the configured names are kept.",
             if s.r.keeps_addresses() {
                 "public IP addresses are kept (--keep-addresses); "
             } else {
