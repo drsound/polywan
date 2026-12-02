@@ -74,7 +74,7 @@ enum Kind {
     V6(Ipv6Addr),
     /// A non-public IPv6 address whose interface identifier embeds a
     /// hardware address (EUI-64): its prefix kept, the hardware address
-    /// named like the same address elsewhere (Mythos I3).
+    /// named like the same address elsewhere.
     Eui64(Ipv6Addr),
     Mac([u8; 20], usize),
     /// A USB device's serial number (the fixed-name advice of
@@ -242,6 +242,7 @@ impl Redactor {
             names(text, h, Kind::Host, true, &mut hits);
         }
         serials(text, &mut hits);
+        enx_names(text, &mut hits);
         addresses(text, self.keep_addresses, &mut hits);
         self.apply(text, hits)
     }
@@ -416,6 +417,33 @@ fn serials(text: &str, hits: &mut Vec<Hit>) {
                 kind: Kind::Serial,
             });
         }
+    }
+}
+
+/// (g): an interface name that systemd formed from a hardware address,
+/// `enx` followed by its twelve hexadecimal digits (the name USB network
+/// devices get from 73-usb-net-by-mac.link): the digits, named like the
+/// same address elsewhere (`enx<mac-1>`), the name otherwise kept.
+fn enx_names(text: &str, hits: &mut Vec<Hit>) {
+    let h = text.as_bytes();
+    for (at, _) in text.match_indices("enx") {
+        let (start, end) = (at + 3, at + 15);
+        if (at > 0 && word(h[at - 1])) || end > h.len() || (end < h.len() && word(h[end])) {
+            continue;
+        }
+        if !h[start..end].iter().all(|b| is_hex(*b)) {
+            continue;
+        }
+        let mut m = [0u8; 20];
+        for (g, byte) in m.iter_mut().enumerate().take(6) {
+            let i = start + 2 * g;
+            *byte = u8::from_str_radix(&text[i..i + 2], 16).unwrap_or_default();
+        }
+        hits.push(Hit {
+            start,
+            end,
+            kind: Kind::Mac(m, 6),
+        });
     }
 }
 

@@ -415,7 +415,7 @@ sudo polywan bug-report
 - the names of the WireGuard overlays' servers and of tailscaled's control server: `<name-1>`… (Tailscale's own `controlplane.tailscale.com` and `login.tailscale.com` stay);
 - the machine's host name, its short form and the names `/etc/hosts` gives it: `<hostname>`, as whole words in any case, also as the first part of a dotted name (`myhost.lan`) and inside interface or object names that the report otherwise keeps;
 - public IP addresses: `<ipv4-1>`, `<ipv6-1>`…, with their port, prefix length and zone kept; `--keep-addresses` keeps them;
-- hardware addresses: `<mac-1>`…, also with `--keep-addresses`, and the hardware address that a link-local or private IPv6 address is formed from (`fe80::<mac-1>`);
+- hardware addresses: `<mac-1>`…, also with `--keep-addresses`, the hardware address that a link-local or private IPv6 address is formed from (`fe80::<mac-1>`), and the one in an interface name that systemd formed from it (`enx<mac-1>`, the usual name of USB adapters and a phone's tethering);
 - the USB serial number that the fixed-name advice of `polywan interfaces` shows (the value after `ID_SERIAL_SHORT=`): `<serial number>`, also with `--keep-addresses`.
 
 **What it keeps**: interface names, private and link-local addresses (apart from that hardware address), the names of your lines, overlays, policies and groups, user ids, unit names and process names. It does not attempt to recognise other domain names, user names, mail addresses without a dotted domain that the configuration does not name, nor secrets that other programs write without one of the labels above: read the report before you share it.

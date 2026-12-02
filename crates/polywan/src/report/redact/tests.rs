@@ -194,7 +194,7 @@ fn hardware_addresses() {
     // --keep-addresses keeps IP addresses, never hardware addresses.
     let mut k = Redactor::new(true);
     assert_eq!(k.text("8.8.8.8 aa:bb:cc:dd:ee:ff 2a00::1"), "8.8.8.8 <mac-1> 2a00::1");
-    // Mythos I3: a link-local or unique local address formed from the
+    // A link-local or unique local address formed from the
     // hardware address names it like the hardware address, also with
     // --keep-addresses.
     let mut c = r();
@@ -314,6 +314,28 @@ fn hook_arguments_are_whole_tokens_of_any_length() {
         "curl <argument removed>"
     );
     assert_eq!(c.text("xs3cr3t-T0ken"), "xs3cr3t-T0ken");
+}
+
+/// An interface name systemd formed from a hardware address (enx and its
+/// twelve digits) keeps enx, its digits named like the address elsewhere,
+/// also when the addresses are kept; other names around it are left alone.
+#[test]
+fn interface_names_formed_from_a_hardware_address() {
+    for keep in [false, true] {
+        let mut c = Redactor::new(keep);
+        assert_eq!(
+            c.text("2: enxd037450a1b2c: <BROADCAST> link/ether d0:37:45:0a:1b:2c"),
+            "2: enx<mac-1>: <BROADCAST> link/ether <mac-1>"
+        );
+        assert_eq!(
+            c.text("enxd037450a1b2c.20 wanenxd037450a1b2c enxd037450a1b2ca enx0123 enxzz37450a1b2c"),
+            "enx<mac-1>.20 wanenxd037450a1b2c enxd037450a1b2ca enx0123 enxzz37450a1b2c"
+        );
+        assert_eq!(
+            c.text("\"interface\": \"enx02a178602b71\""),
+            "\"interface\": \"enx<mac-2>\""
+        );
+    }
 }
 
 /// A USB serial number of the interfaces' fixed-name advice is redacted,
