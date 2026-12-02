@@ -479,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn d5_stat_ppid_and_start() {
+    fn stat_ppid_and_start() {
         let stat = b"4242 (a) b) S 77 4242 4242 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 123456 1 2 3";
         assert_eq!(stat_ppid_start(stat), Some((77, 123_456)));
         assert_eq!(stat_ppid_start(b"1 (x) S"), None);

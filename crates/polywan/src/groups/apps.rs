@@ -289,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn d3_scopes() {
+    fn scopes() {
         use Kind::*;
         use UnitType::Scope;
         // A Hyprland binding (S7c) and an escaped hyphen inside the id.
@@ -333,7 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn d3_services() {
+    fn services() {
         use Kind::*;
         use UnitType::Service;
         assert_eq!(
@@ -358,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn d3_snap() {
+    fn snap_scopes() {
         let a = app_of("snap.firefox.firefox-0d2c8a6e-1b3f-4c5d-9e7f-a1b2c3d4e5f6.scope");
         assert_eq!(a.id, "snap.firefox.firefox");
         assert_eq!(a.kind, Kind::Snap);
@@ -378,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn d3_unparsed_and_other() {
+    fn unparsed_and_other() {
         for n in [
             // Five parts, empty parts, an invalid escape, a NUL or a slash
             // decoded, a character systemd does not allow, a bad bus name.

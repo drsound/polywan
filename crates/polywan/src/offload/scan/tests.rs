@@ -691,10 +691,10 @@ fn run(r: &Value, sc: &Scope) -> Vec<Found> {
     )
 }
 
-/// Per-packet maps, base-chain returns, named sets
-/// of other types, compound expressions, IPv6 zones, unread mark writers.
+/// Per-packet maps, base-chain returns, named sets of other types, compound
+/// expressions and IPv6 zones.
 #[test]
-fn per_packet_maps_returns_sets_expressions_zones_and_mark_writers() {
+fn per_packet_maps_returns_sets_expressions_and_zones() {
     let sc = scope(&["eth0"], &["lan0"]);
     let limit = json!({"limit": {"rate": 1, "per": "second"}});
     // A limited interface map, then a drop.

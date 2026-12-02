@@ -1329,7 +1329,7 @@ fn tailscale_derivable(t: &Topology) -> Result<bool> {
 /// does nothing without the first two.
 #[test]
 #[ignore = "needs root and network namespaces"]
-fn d15_tailscale_rulesets() -> Result<()> {
+fn tailscale_rulesets() -> Result<()> {
     let (Ok(dump), Ok(out)) = (std::env::var("POLYWAN_D15_DUMP"), std::env::var("POLYWAN_D15_OUT")) else {
         return Ok(());
     };

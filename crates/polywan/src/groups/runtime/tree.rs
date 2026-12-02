@@ -956,7 +956,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn d2_places() {
+    fn places() {
         use Child::*;
         use Place::*;
         assert_eq!(Root.child("user.slice"), Node(Users));
@@ -988,7 +988,7 @@ mod tests {
     }
 
     #[test]
-    fn c2_resumed_walks_skip_what_sorts_before() {
+    fn resumed_walks_skip_what_sorts_before() {
         let c: Vec<String> = ["user.slice", "user-1.slice", "user@1.service", "app.slice", "b.slice"]
             .map(str::to_owned)
             .to_vec();

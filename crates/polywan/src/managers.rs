@@ -1,5 +1,5 @@
-//! The managers' reader a read-only connection to the system message bus, when
-//! one exists, reads NetworkManager's connectivity check
+//! The managers' reader uses a read-only connection to the system message
+//! bus, when one exists, and reads NetworkManager's connectivity check
 //! settings (FR-KS-13). It runs in its own task on the I/O runtime and
 //! feeds the State's inbox; it never delays readiness or a pass.
 //! NetworkManager is read at the start, when its name changes owner, on

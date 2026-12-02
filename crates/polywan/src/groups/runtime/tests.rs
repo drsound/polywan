@@ -2278,7 +2278,7 @@ fn tree_task(fake: &Fake) -> Task<Fake> {
 }
 
 #[tokio::test]
-async fn d2_the_tree_is_watched_before_it_is_enumerated() {
+async fn the_tree_is_watched_before_it_is_enumerated() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let mut t = tree_task(&fake);
@@ -2322,7 +2322,7 @@ async fn d2_the_tree_is_watched_before_it_is_enumerated() {
 }
 
 #[tokio::test]
-async fn n5_n8_a_restarted_manager_is_dropped_unwatched_and_watched_again() {
+async fn a_restarted_manager_is_dropped_unwatched_and_watched_again() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let mut t = tree_task(&fake);
@@ -2381,7 +2381,7 @@ async fn n5_n8_a_restarted_manager_is_dropped_unwatched_and_watched_again() {
 }
 
 #[tokio::test]
-async fn c2_a_managers_watches_are_bounded_and_the_rest_is_walked() {
+async fn a_managers_watches_are_bounded_and_the_rest_is_walked() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     {
@@ -2420,7 +2420,7 @@ async fn c2_a_managers_watches_are_bounded_and_the_rest_is_walked() {
 }
 
 #[tokio::test]
-async fn c2_a_kernel_refusal_names_its_limit() {
+async fn a_kernel_refusal_names_its_limit() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     fake.0.lock().unwrap().watch_fails = true;
@@ -2443,7 +2443,7 @@ async fn c2_a_kernel_refusal_names_its_limit() {
 }
 
 #[tokio::test]
-async fn d1_a_directory_with_both_roles_is_unwatched_once_both_are_released() {
+async fn a_directory_with_both_roles_is_unwatched_once_both_are_released() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let mut t = tree_task(&fake);
@@ -2504,7 +2504,7 @@ async fn d1_a_directory_with_both_roles_is_unwatched_once_both_are_released() {
 }
 
 #[tokio::test]
-async fn d2_the_tree_is_released_when_no_group_needs_it() {
+async fn the_tree_is_released_when_no_group_needs_it() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let mut t = tree_task(&fake);
@@ -2516,7 +2516,7 @@ async fn d2_the_tree_is_released_when_no_group_needs_it() {
 }
 
 #[tokio::test]
-async fn c2_overflows_walk_again_rate_limited() {
+async fn overflows_walk_again_rate_limited() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let mut t = tree_task(&fake);
@@ -2534,7 +2534,7 @@ async fn c2_overflows_walk_again_rate_limited() {
 }
 
 #[tokio::test]
-async fn c2_a_users_walk_is_bounded_and_resumed() {
+async fn a_users_walk_is_bounded_and_resumed() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     {
@@ -2559,7 +2559,7 @@ async fn c2_a_users_walk_is_bounded_and_resumed() {
 }
 
 #[tokio::test]
-async fn c2_units_count_in_a_users_walk() {
+async fn units_count_in_a_users_walk() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     {
@@ -2593,7 +2593,7 @@ fn app_keys(t: &Task<Fake>) -> BTreeMap<String, (bool, Number)> {
 }
 
 #[tokio::test]
-async fn d4_applications_are_attached_when_found_and_when_created() {
+async fn applications_are_attached_when_found_and_when_created() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     {
@@ -2643,7 +2643,7 @@ async fn d4_applications_are_attached_when_found_and_when_created() {
 }
 
 #[tokio::test]
-async fn d4_the_existing_attachment_stays_and_the_application_waits() {
+async fn the_existing_attachment_stays_and_the_application_waits() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let scope = format!("{APPS}/app-chromium-4242.scope");
@@ -2691,7 +2691,7 @@ async fn d4_the_existing_attachment_stays_and_the_application_waits() {
 }
 
 #[tokio::test]
-async fn d4_a_reload_adds_and_removes_application_groups() {
+async fn a_reload_adds_and_removes_application_groups() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let scope = format!("{APPS}/app-chromium-4242.scope");
@@ -2715,7 +2715,7 @@ async fn d4_a_reload_adds_and_removes_application_groups() {
 }
 
 #[tokio::test]
-async fn c2_a_users_application_attachments_are_bounded() {
+async fn a_users_application_attachments_are_bounded() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     {
@@ -2735,7 +2735,7 @@ async fn c2_a_users_application_attachments_are_bounded() {
 }
 
 #[tokio::test]
-async fn c7_application_pins_are_adopted_by_their_record_and_name() {
+async fn application_pins_are_adopted_by_their_record_and_name() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let good = format!("{APPS}/app-chromium-4242.scope");
@@ -2761,7 +2761,7 @@ async fn c7_application_pins_are_adopted_by_their_record_and_name() {
 // Launch records (FR-GRP-5).
 
 #[tokio::test]
-async fn d6_a_launch_is_recorded_with_its_process_before_its_pin() {
+async fn a_launch_is_recorded_with_its_process_before_its_pin() {
     let fake = Fake::default();
     let mut t = launch_task(&fake, vec![launcher(1, "web")]);
     t.pass().await;
@@ -2791,7 +2791,7 @@ async fn d6_a_launch_is_recorded_with_its_process_before_its_pin() {
 }
 
 #[tokio::test]
-async fn d6_an_unrecorded_launch_is_acknowledged_and_shown_until_a_write_succeeds() {
+async fn an_unrecorded_launch_is_acknowledged_and_shown_until_a_write_succeeds() {
     let fake = Fake::default();
     let mut t = launch_task(&fake, vec![launcher(1, "web")]);
     t.pass().await;
@@ -2827,7 +2827,7 @@ async fn d6_an_unrecorded_launch_is_acknowledged_and_shown_until_a_write_succeed
 }
 
 #[tokio::test]
-async fn d6_a_restart_keeps_a_launchs_data_only_where_it_fits() {
+async fn a_restart_keeps_a_launchs_data_only_where_it_fits() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let ok = format!("{APPS}/polywan-web-0a1b2c3d.scope");
@@ -2877,7 +2877,7 @@ async fn d6_a_restart_keeps_a_launchs_data_only_where_it_fits() {
 }
 
 #[tokio::test]
-async fn c2_structural_nodes_are_watched_whatever_slices_come_first() {
+async fn structural_nodes_are_watched_whatever_slices_come_first() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     {
@@ -2906,7 +2906,7 @@ async fn c2_structural_nodes_are_watched_whatever_slices_come_first() {
 }
 
 #[tokio::test]
-async fn c2_a_walk_below_created_directories_never_leaves_a_cursor() {
+async fn a_walk_below_created_directories_never_leaves_a_cursor() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let mut t = tree_task(&fake);
@@ -2932,7 +2932,7 @@ async fn c2_a_walk_below_created_directories_never_leaves_a_cursor() {
 }
 
 #[tokio::test]
-async fn c2_a_users_wanted_units_are_bounded_and_walked_again_when_places_free() {
+async fn a_users_wanted_units_are_bounded_and_walked_again_when_places_free() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let n = WANTS_PER_UID as u64 + 3;
@@ -2972,7 +2972,7 @@ async fn c2_a_users_wanted_units_are_bounded_and_walked_again_when_places_free()
 }
 
 #[tokio::test]
-async fn d4_without_application_groups_nothing_is_wanted() {
+async fn without_application_groups_nothing_is_wanted() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let scope = format!("{APPS}/app-chromium-4242.scope");
@@ -3011,7 +3011,7 @@ async fn d4_without_application_groups_nothing_is_wanted() {
 }
 
 #[tokio::test]
-async fn c7_an_application_pin_never_takes_a_launchs_data() {
+async fn an_application_pin_never_takes_a_launchs_data() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let scope = format!("{APPS}/app-chromium-4242.scope");
@@ -3123,7 +3123,7 @@ fn followed(t: &Task<Fake>, path: &str) -> Option<Origin> {
 }
 
 #[tokio::test]
-async fn d5_the_launched_process_moved_to_its_own_scope_is_followed() {
+async fn the_launched_process_moved_to_its_own_scope_is_followed() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     // Chromium's move: the launched process in `app-chromium-LP.scope`.
@@ -3169,7 +3169,7 @@ async fn d5_the_launched_process_moved_to_its_own_scope_is_followed() {
 }
 
 #[tokio::test]
-async fn d5_a_descendant_with_an_ancestor_in_the_launch_scope_is_followed() {
+async fn a_descendant_with_an_ancestor_in_the_launch_scope_is_followed() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     // A wrapper (LP) still in the launch scope; its child moved.
@@ -3188,7 +3188,7 @@ async fn d5_a_descendant_with_an_ancestor_in_the_launch_scope_is_followed() {
 }
 
 #[tokio::test]
-async fn c5_an_empty_scope_is_judged_when_its_process_arrives() {
+async fn an_empty_scope_is_judged_when_its_process_arrives() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     let name = format!("app-chromium-{LP}.scope");
@@ -3228,7 +3228,7 @@ async fn c5_an_empty_scope_is_judged_when_its_process_arrives() {
 const RECHECKS_N: usize = follow::RECHECKS.len();
 
 #[tokio::test]
-async fn d7_a_wrapper_gone_before_the_move_is_unmatched_never_guessed() {
+async fn a_wrapper_gone_before_the_move_is_unmatched_never_guessed() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     // The wrapper exited: its child reparented to the user manager.
@@ -3266,7 +3266,7 @@ async fn d7_a_wrapper_gone_before_the_move_is_unmatched_never_guessed() {
 }
 
 #[tokio::test]
-async fn d7_unmatched_only_in_the_minute_after_a_launch() {
+async fn unmatched_only_in_the_minute_after_a_launch() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     proc_(&fake, 900, 10, 1, 1000, &format!("{MGR}/init.scope"));
@@ -3314,7 +3314,7 @@ async fn d7_unmatched_only_in_the_minute_after_a_launch() {
 }
 
 #[tokio::test]
-async fn d7_c_a_proven_chain_that_cannot_be_followed_names_the_launch() {
+async fn a_proven_chain_that_cannot_be_followed_names_the_launch() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web"), application(2, "chromium")]).await;
     // The application group attaches the scope at its creation;
@@ -3382,7 +3382,7 @@ async fn d7_c_a_proven_chain_that_cannot_be_followed_names_the_launch() {
 }
 
 #[tokio::test]
-async fn c6_reused_pids_and_other_users_prove_nothing() {
+async fn reused_pids_and_other_users_prove_nothing() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     // The launched PID given again to another process (another start).
@@ -3412,7 +3412,7 @@ async fn c6_reused_pids_and_other_users_prove_nothing() {
 }
 
 #[tokio::test]
-async fn c6_a_chain_too_deep_or_unreadable_is_judged_again() {
+async fn a_chain_too_deep_or_unreadable_is_judged_again() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     // 70 ancestors outside the launch scope, all younger than the launch.
@@ -3447,7 +3447,7 @@ async fn c6_a_chain_too_deep_or_unreadable_is_judged_again() {
 }
 
 #[tokio::test]
-async fn d6_a_launch_adopted_at_a_restart_is_followed_on_a_later_move() {
+async fn a_launch_adopted_at_a_restart_is_followed_on_a_later_move() {
     let fake = Fake::default();
     let t = follow_task(&fake, vec![launcher(1, "web")]).await;
     // The record as the first daemon wrote it; a second daemon starts.
@@ -3468,7 +3468,7 @@ async fn d6_a_launch_adopted_at_a_restart_is_followed_on_a_later_move() {
 }
 
 #[tokio::test]
-async fn d6_retained_launches_are_bounded_and_pruned() {
+async fn retained_launches_are_bounded_and_pruned() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     // Over the bound: shown as not followable.
@@ -3509,7 +3509,7 @@ async fn d6_retained_launches_are_bounded_and_pruned() {
 }
 
 #[tokio::test]
-async fn c2_candidates_are_bounded_and_rotate() {
+async fn candidates_are_bounded_and_rotate() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     let n = follow::CANDIDATES_PER_UID as u64;
@@ -3554,7 +3554,7 @@ async fn fr_grp_5_flatpak_scopes_are_judged_by_their_processes() {
 }
 
 #[tokio::test]
-async fn c6_a_target_changed_after_the_attachment_is_rolled_back() {
+async fn a_target_changed_after_the_attachment_is_rolled_back() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     let path = format!("{APPS}/app-chromium-{LP}.scope");
@@ -3581,7 +3581,7 @@ async fn c6_a_target_changed_after_the_attachment_is_rolled_back() {
 }
 
 #[tokio::test]
-async fn c2_reports_are_bounded_per_user() {
+async fn reports_are_bounded_per_user() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     proc_(&fake, 900, 10, 1, 1000, &format!("{MGR}/init.scope"));
@@ -3597,7 +3597,7 @@ async fn c2_reports_are_bounded_per_user() {
 }
 
 #[tokio::test]
-async fn r2_5_a_scope_created_again_at_its_path_is_another_candidate() {
+async fn a_scope_created_again_at_its_path_is_another_candidate() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     let name = format!("app-chromium-{LP}.scope");
@@ -3628,7 +3628,7 @@ async fn r2_5_a_scope_created_again_at_its_path_is_another_candidate() {
 /// Only a waiting pin of the launch's own group around the scope defers
 /// it, until it is judged: never a second attachment of the group.
 #[tokio::test]
-async fn c4_only_its_own_groups_waiting_start_pin_defers_following() {
+async fn only_its_own_groups_waiting_start_pin_defers_following() {
     let waiting = |t: &mut Task<Fake>, group: u8| {
         let pin = pin_path(group, 105);
         t.waiting.insert(
@@ -3671,7 +3671,7 @@ async fn c4_only_its_own_groups_waiting_start_pin_defers_following() {
 }
 
 #[tokio::test]
-async fn d6_following_ends_with_its_launcher_group() {
+async fn following_ends_with_its_launcher_group() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web"), application(2, "x")]).await;
     created(&mut t, &fake, "app-e-7000.scope", 160).await;
@@ -3744,7 +3744,7 @@ fn group_of(t: &Task<Fake>, path: &str) -> Option<GroupKey> {
 }
 
 #[tokio::test]
-async fn f1_nested_launches_follow_the_nearest_launch_whatever_the_numbers() {
+async fn nested_launches_follow_the_nearest_launch_whatever_the_numbers() {
     for (outer, inner) in [(1, 2), (2, 1)] {
         let fake = Fake::default();
         let mut t = nested_task(&fake, outer, inner).await;
@@ -3779,7 +3779,7 @@ async fn f1_nested_launches_follow_the_nearest_launch_whatever_the_numbers() {
 }
 
 #[tokio::test]
-async fn c1_a_walk_admits_candidates_within_their_bound() {
+async fn a_walk_admits_candidates_within_their_bound() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     {
@@ -3800,7 +3800,7 @@ async fn c1_a_walk_admits_candidates_within_their_bound() {
 }
 
 #[tokio::test]
-async fn c4_an_application_unit_made_again_during_an_overflow_is_attached_again() {
+async fn an_application_unit_made_again_during_an_overflow_is_attached_again() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     let unit = format!("{APPS}/app-org.test.App.service");
@@ -3824,7 +3824,7 @@ async fn c4_an_application_unit_made_again_during_an_overflow_is_attached_again(
 }
 
 #[tokio::test]
-async fn c6_a_report_ends_when_the_scope_is_attached_by_hand() {
+async fn a_report_ends_when_the_scope_is_attached_by_hand() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web"), application(2, "chromium")]).await;
     let name = format!("app-chromium-{LP}.scope");
@@ -3856,7 +3856,7 @@ async fn c6_a_report_ends_when_the_scope_is_attached_by_hand() {
 }
 
 #[tokio::test]
-async fn c5_an_unmatched_scope_made_again_at_its_path_is_judged_again() {
+async fn an_unmatched_scope_made_again_at_its_path_is_judged_again() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     proc_(&fake, 900, 10, 1, 1000, &format!("{MGR}/init.scope"));
@@ -3888,7 +3888,7 @@ async fn c5_an_unmatched_scope_made_again_at_its_path_is_judged_again() {
 }
 
 #[tokio::test]
-async fn c7_a_named_process_not_in_its_scope_yet_is_awaited() {
+async fn a_named_process_not_in_its_scope_yet_is_awaited() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     let name = format!("app-chromium-{LP}.scope");
@@ -3908,7 +3908,7 @@ async fn c7_a_named_process_not_in_its_scope_yet_is_awaited() {
 }
 
 #[tokio::test]
-async fn f10_a_crowded_snap_scope_tests_the_launched_process_first() {
+async fn a_crowded_snap_scope_tests_the_launched_process_first() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     proc_(&fake, 900, 10, 1, 1000, &format!("{MGR}/init.scope"));
@@ -3924,7 +3924,7 @@ async fn f10_a_crowded_snap_scope_tests_the_launched_process_first() {
 }
 
 #[tokio::test]
-async fn c9_f8_retained_launches_go_only_when_proven_dead() {
+async fn retained_launches_go_only_when_proven_dead() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     // Unreadable process after its window, its scope gone: kept.
@@ -3981,7 +3981,7 @@ async fn c9_f8_retained_launches_go_only_when_proven_dead() {
 }
 
 #[tokio::test]
-async fn m2_a_users_application_failures_are_reported_once() {
+async fn a_users_application_failures_are_reported_once() {
     let fake = Fake::default();
     desktop(&fake, 1000, 100);
     {
@@ -4016,7 +4016,7 @@ async fn m2_a_users_application_failures_are_reported_once() {
 }
 
 #[tokio::test]
-async fn l2_a_users_launch_scopes_are_bounded() {
+async fn a_users_launch_scopes_are_bounded() {
     let fake = Fake::default();
     let mut t = launch_task(&fake, vec![launcher(1, "web")]);
     for i in 0..super::apps::LAUNCHES_PER_UID as u64 {
@@ -4046,7 +4046,7 @@ async fn l2_a_users_launch_scopes_are_bounded() {
 }
 
 #[tokio::test]
-async fn r2_1_launches_nested_by_exec_follow_the_latest() {
+async fn launches_nested_by_exec_follow_the_latest() {
     let fake = Fake::default();
     // `polywan launch web -- polywan launch vpn -- PROGRAM`: one process,
     // two launches; `web`'s scope emptied, `vpn`'s holds it.
@@ -4074,7 +4074,7 @@ async fn r2_1_launches_nested_by_exec_follow_the_latest() {
 }
 
 #[tokio::test]
-async fn r2_4_a_crowded_scope_is_judged_window_by_window() {
+async fn a_crowded_scope_is_judged_window_by_window() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     proc_(&fake, 900, 10, 1, 1000, &format!("{MGR}/init.scope"));
@@ -4098,7 +4098,7 @@ async fn r2_4_a_crowded_scope_is_judged_window_by_window() {
 }
 
 #[tokio::test]
-async fn r2_5_a_report_ends_when_its_group_holds_the_scope() {
+async fn a_report_ends_when_its_group_holds_the_scope() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web"), application(2, "chromium")]).await;
     let name = format!("app-chromium-{LP}.scope");
@@ -4130,7 +4130,7 @@ async fn r2_5_a_report_ends_when_its_group_holds_the_scope() {
 }
 
 #[tokio::test]
-async fn r3_1_an_unconcluded_window_is_never_forgotten() {
+async fn an_unconcluded_window_is_never_forgotten() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     proc_(&fake, 900, 10, 1, 1000, &format!("{MGR}/init.scope"));
@@ -4160,7 +4160,7 @@ async fn r3_1_an_unconcluded_window_is_never_forgotten() {
 }
 
 #[tokio::test]
-async fn r4_1_a_chain_cut_by_the_budget_is_tested_again_whole() {
+async fn a_chain_cut_by_the_budget_is_tested_again_whole() {
     let fake = Fake::default();
     let mut t = follow_task(&fake, vec![launcher(1, "web")]).await;
     let init = format!("{MGR}/init.scope");
