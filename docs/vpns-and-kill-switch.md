@@ -5,20 +5,32 @@ PolyWAN routes through VPNs in two ways. A WireGuard or Tailscale VPN declared a
 A new connection reaches the default stage when no specific route of the main table or of an overlay answers it first, and either no policy claims it or its policy falls through because its selection has no line. There it meets these stages in order. An overlay's own encrypted traffic is the exception: it skips the two VPN stages and leaves through the lines.
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 flowchart TD
-    new(["New connection at the default stage"])
-    new --> portal{{"A portal-login window open,<br/>its line ready in the family?"}}
+    new(["New connection at the default stage"]) --> portal
+    portal["Is a portal-login window open,<br/>its line ready in the family?"]
+    overlay["Is a declared overlay up<br/>for the destination?"]
+    vpn["Is the kill switch off, and has the VPN<br/>default a route for this destination?"]
+    bal["Is there a line in the active set?"]
     portal -- "yes" --> pline["Through the window's line"]
-    portal -- "no" --> overlay{{"A declared overlay up<br/>for the destination?"}}
+    portal -- "no" --> overlay
     overlay -- "yes" --> tunnel(["Into its tunnel"])
-    overlay -- "no" --> vpn{{"Kill switch off, and another VPN<br/>holds the default route?"}}
+    overlay -- "no" --> vpn
     vpn -- "yes" --> vpnout(["Through that VPN"])
-    vpn -- "no" --> bal{{"A line in the active set?"}}
-    bal -- "yes" --> bline["Balanced over the active set's lines"]
+    vpn -- "no" --> bal
+    bal -- "yes" --> bline["Balanced over the<br/>active set's lines"]
     bal -- "no" --> guard(["Rejected by the final guard"])
-    pline & bline --> ks{{"Kill switch on?"}}
+    pline & bline --> ks["Is the kill switch on?"]
     ks -- "no" --> out(["Leaves through the line"])
     ks -- "yes" --> rej(["Leaves only if an exception<br/>of the kill switch lets it"])
+    classDef pw fill:#dbeafe,stroke:#2563eb,color:#111827
+    classDef ok fill:#dcfce7,stroke:#16a34a,color:#111827
+    classDef wait fill:#fef3c7,stroke:#d97706,color:#111827
+    classDef no fill:#fee2e2,stroke:#dc2626,color:#111827
+    class portal,overlay,vpn,bal,ks pw
+    class tunnel,vpnout,out ok
+    class rej wait
+    class guard no
 ```
 
 ## Overlays
@@ -54,7 +66,7 @@ With `routing.overlay_kill_switch = true`, no traffic leaves directly through a 
 
 Two windows open for a limited time and let new traffic out directly. The first is an operator's [portal-login window](api.md#portal-login), lasting from 10 seconds to 30 minutes: during this window, new connections that no policy claims leave through the chosen line, and they may use that line only while the window lasts. The second, with `bootstrap_dns = true`, is an overlay's [DNS bootstrap window](#vpn-servers-and-control-servers-given-by-name), lasting at most 2 minutes: during this window, the router's own DNS queries (TCP and UDP ports 53 and 853) leave outside the VPN. While no overlay is usable, new connections that would leave directly are rejected; nothing falls back to the lines.
 
-What the kill switch lets leave directly through a line, and when, in outline (the conditions and limits of each exception are in the text above and in the sections below; a line in an [identity conflict](limits.md#identity_conflict) lets only the router's own neighbour discovery and DHCP through):
+The diagram below outlines what the kill switch lets leave directly through a line and when. The conditions and limits of each exception are in the text above and in the sections below; a device that remains guarded during an [identity conflict](limits.md#identity_conflict) lets only the router's own neighbour discovery and DHCP through.
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 340}}}%%
