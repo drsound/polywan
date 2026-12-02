@@ -4906,6 +4906,32 @@ fn resolver_log(m: &Machine, name: &str) -> Result<Vec<String>> {
     Ok(log.lines().map(str::to_owned).collect())
 }
 
+/// The queries for `name` the internet's resolver logged in a later whole
+/// second than `after` (Unix time). dnsmasq writes `Mon DD HH:MM:SS`
+/// without a year, in UTC (the fixture runs it with `TZ=UTC`); the year is
+/// the guest's, or the one before when that would put the query more than a
+/// day ahead (a log read across the new year).
+fn queries_after(m: &Machine, name: &str, after: u64) -> Result<Vec<String>> {
+    let mut late = Vec::new();
+    for l in resolver_log(m, name)?.into_iter().filter(|l| l.contains("query[")) {
+        let w: Vec<&str> = l.split_whitespace().take(3).collect();
+        ensure!(w.len() == 3, "the resolver's time in {l:?}");
+        let (mon, day, time) = (w[0], w[1], w[2]);
+        let at: u64 = m
+            .sh(&format!(
+                "y=$(date -u +%Y); t=$(date -u -d '{day} {mon} '$y' {time}' +%s) && \
+                 if [ $t -gt $(( $(date -u +%s) + 86400 )) ]; then t=$(date -u -d '{day} {mon} '$((y - 1))' {time}' +%s); fi && echo $t"
+            ))?
+            .trim()
+            .parse()
+            .with_context(|| format!("the resolver's time in {l:?}"))?;
+        if at > after {
+            late.push(l);
+        }
+    }
+    Ok(late)
+}
+
 /// The queries for `name` the internet's resolver logged.
 fn resolver_queries(m: &Machine, name: &str) -> Result<usize> {
     Ok(resolver_log(m, name)?.iter().filter(|l| l.contains("query[")).count())
@@ -5234,16 +5260,18 @@ fn as70_a_networkmanager_profile_outlasting_the_window_is_a_warning() {
             let expired = window_event(m, "wg0", cursor, "closed", bound)?;
             ensure!(expired["reason"] == "expired", "closed at its bound: {expired}");
             ensure!(!wg_endpoints_set(m, "wg0")?, "wg0 still without an endpoint");
-            // From the window's closure on, no lookup of the server's name
-            // reaches the resolver (NetworkManager's retry at 127 s, during
-            // the fresh name's lookup below included). The count is taken
-            // before that retry can come, or the case cannot tell.
-            let queries = resolver_queries(m, server)?;
-            ensure!(
-                activated.elapsed() < Duration::from_secs(125),
-                "the count after the window's closure taken {:?} after the activation, too close to NetworkManager's retry",
-                activated.elapsed()
-            );
+            // No lookup of the server's name reaches the resolver in a later
+            // whole second than the closure's (NetworkManager's retry at
+            // 127 s, about 7 s after it, during the fresh name's lookup below
+            // included), judged by the resolver's own times: a count taken at
+            // the closure raced that retry (a gate's run read it 6.5 s after
+            // the closure, past the retry's time). The resolver logs whole
+            // seconds, so a query within the closure's second is not ordered
+            // against it.
+            let closed_at = ::polywan::events::parse_rfc3339(expired["time"].as_str().unwrap_or_default())
+                .with_context(|| format!("the closure's time: {expired}"))?
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
             // The finding and the window's next opening from one status.
             let (warned, s) = m
                 .wait_for(
@@ -5289,11 +5317,8 @@ fn as70_a_networkmanager_profile_outlasting_the_window_is_a_warning() {
             // switch.
             m.op::<_, ()>("fixture.dns", &names(true))?;
             m.sleep(Duration::from_secs(140).saturating_sub(activated.elapsed()));
-            ensure!(
-                resolver_queries(m, server)? == queries,
-                "the name looked up after the window: {}",
-                server_queries(m, server)
-            );
+            let late = queries_after(m, server, closed_at)?;
+            ensure!(late.is_empty(), "the name looked up after the window: {late:?}");
             // The remedy: the profile taken down and up at the time named.
             let now = m
                 .sh("date -u +%s.%N")?
@@ -5311,10 +5336,10 @@ fn as70_a_networkmanager_profile_outlasting_the_window_is_a_warning() {
                 server_queries(m, server)
             );
             // Still none through the lines, up to the restart.
+            let late = queries_after(m, server, closed_at)?;
             ensure!(
-                resolver_queries(m, server)? == queries,
-                "the name looked up after the window, before the restart: {}",
-                server_queries(m, server)
+                late.is_empty(),
+                "the name looked up after the window, before the restart: {late:?}"
             );
             let (_, cursor) = guest_events(m, "bootstrap_window_changed", 0)?;
             m.sh("nmcli connection down wg0 && nmcli connection up wg0")?;
@@ -9588,9 +9613,10 @@ fn perf_identity(m: &Machine) -> Result<std::collections::BTreeMap<String, Strin
     id.insert("vm_cores".into(), text(vm.get("cores")));
     id.insert("vm_sockets".into(), text(vm.get("sockets")));
     id.insert("vm_memory_mib".into(), text(vm.get("memory")));
-    // The image restored: the VM and its clean snapshot's creation time
-    // (another snapshot of the same release and kernel is another image).
-    id.insert("vm_id".into(), p.vmid.to_string());
+    // The image restored: the clean snapshot's name and creation time
+    // (another snapshot of the same release and kernel is another image; a
+    // machine created again has another). The machine's id is the private
+    // inventory's and is not recorded: the baseline is public.
     let snapshots = api.get(&format!("/nodes/{}/qemu/{}/snapshot", pc.node, p.vmid))?;
     let taken = snapshots
         .as_array()

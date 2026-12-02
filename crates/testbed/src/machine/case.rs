@@ -576,6 +576,9 @@ pub fn dns(d: DnsNames) -> Result<()> {
         format!("--unit={DNS_UNIT}").as_str(),
         "--collect",
         "--quiet",
+        // Its log's times in UTC, whatever the guest's zone (the vm
+        // level's cases compare them with events' times).
+        "--setenv=TZ=UTC",
         super::GUEST_BIN,
         "exec",
         RUN_ID,

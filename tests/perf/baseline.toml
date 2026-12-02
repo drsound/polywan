@@ -11,3 +11,37 @@
 # until the environment has its own entry: run the case on the feature
 # release's own files with POLYWAN_PERF_RECORD naming the target, and
 # replace the entry.
+
+[targets.debian13-server]
+release = "2.1.0-rc.1"
+revision = "abab3dcb0150465abf8f54b6771aad1ed57a6390"
+
+[targets.debian13-server.identity]
+cpu_model = "Intel(R) Xeon(R) Gold 6138 CPU @ 2.00GHz"
+cpus = "4"
+host_cpu = "Intel(R) Xeon(R) Gold 6138 CPU @ 2.00GHz"
+host_cpus = "80"
+host_kernel = "Linux 6.17.13-2-pve #1 SMP PREEMPT_DYNAMIC PMX 6.17.13-2 (2026-03-13T08:06Z)"
+image = "Debian GNU/Linux 13 (trixie)"
+kernel = "6.12.113+deb13-amd64"
+vm_cores = "4"
+vm_cpu_type = "host"
+vm_memory_mib = "4096"
+vm_snapshot = "clean 1792927571"
+vm_sockets = "(none)"
+workloads = "impl9.sh 600 s; watchdog.sh UNIT_POLICIES=31, every phase"
+
+[targets.debian13-server.values]
+impl9_cpu_ms = 780
+impl9_hwm_kb = 25072
+impl9_rss_kb = 20836
+wd_cpu_ms = 142040
+wd_hwm_kb = 200704
+wd_offload_l_ns = 415024778
+wd_probers_l_ns = 477114681
+wd_ready_ns = 8450288157
+wd_reloads_l_ns = 473128868
+wd_rss_kb = 98516
+wd_saturate_l_ns = 910405566
+wd_start_l_ns = 388579248
+wd_steady_l_ns = 444834297
