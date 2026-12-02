@@ -436,11 +436,8 @@ pub(crate) mod tests {
     #[test]
     fn form_encodes_all_but_unreserved() {
         assert_eq!(
-            form(&[
-                ("net9", "virtio=BC:24:11:F8:0F:01,bridge=vmbr980,tag=15"),
-                ("a b", "x&y")
-            ]),
-            "net9=virtio%3DBC%3A24%3A11%3AF8%3A0F%3A01%2Cbridge%3Dvmbr980%2Ctag%3D15&a%20b=x%26y"
+            form(&[("net9", "virtio=BC:24:11:F8:0F:01,bridge=vmbr1,tag=15"), ("a b", "x&y")]),
+            "net9=virtio%3DBC%3A24%3A11%3AF8%3A0F%3A01%2Cbridge%3Dvmbr1%2Ctag%3D15&a%20b=x%26y"
         );
     }
 

@@ -39,7 +39,7 @@
 #   hotplug        NIC hot-plug through the hypervisor
 #   wifi           the simulated Wi-Fi: mac80211_hwsim, the fixture's
 #                  access points, the station in the machine's
-#                  NetworkManager (desktops only, by the owner's choice)
+#                  NetworkManager (desktops only)
 #   pppoe          the target's PPPoE configuration: nm (NetworkManager's
 #                  PPPoE connection), ifupdown (its ppp provider, pon/poff),
 #                  pppd (a pppd peer under a systemd unit, where netplan has
@@ -55,7 +55,7 @@
 #   flatpak        Flatpak
 #
 # Capabilities that the owning packages add with their checks when they
-# write their cases (pkg8-design.md PK8-D8, PK8-D15): an IPv6-capable PPP
+# write their cases: an IPv6-capable PPP
 # VPN (AS-65); NetworkManager's connectivity checks against a local
 # endpoint (AS-98); two users with session buses, relogin, manager restarts
 # and scope-moving fixtures (AS-90, AS-91); the Firefox snap's launch path

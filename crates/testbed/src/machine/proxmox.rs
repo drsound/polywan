@@ -544,10 +544,10 @@ mod tests {
             pubkey: server.pin.to_string(),
             token_file: "/nonexistent".into(),
             pool: "ftr".into(),
-            bridge: "vmbr980".into(),
+            bridge: "vmbr1".into(),
         };
         let t = Target {
-            vmid: 9211,
+            vmid: 101,
             snapshot: "clean".into(),
             hotplug_slots: vec!["net9".into()],
             ssh_rate_limited: false,
@@ -575,37 +575,37 @@ mod tests {
                 return (401, "{\"data\":null,\"message\":\"no ticket\"}".into());
             }
             match (s.method.as_str(), p) {
-                ("GET", "/nodes/pve/qemu/9211/status/current") => ok(serde_json::json!({ "status": h.status })),
+                ("GET", "/nodes/pve/qemu/101/status/current") => ok(serde_json::json!({ "status": h.status })),
                 ("GET", "/nodes/pve/qemu/9212/status/current") => ok(serde_json::json!({ "status": "running" })),
                 // The pool's cache says running, the machine is stopped.
                 ("GET", "/nodes/pve/qemu/9213/status/current") => ok(serde_json::json!({ "status": "stopped" })),
-                ("GET", "/nodes/pve/qemu/9211/config") => {
-                    let mut c = serde_json::json!({ "memory": "4096", "parent": "clean", "net0": "virtio=BC:24:11:F8:0A:02,bridge=vmbr980,tag=10" });
+                ("GET", "/nodes/pve/qemu/101/config") => {
+                    let mut c = serde_json::json!({ "memory": "4096", "parent": "clean", "net0": "virtio=BC:24:11:F8:0A:02,bridge=vmbr1,tag=10" });
                     if let Some(v) = &h.net9 {
                         c["net9"] = Value::String(v.clone());
                     }
                     ok(c)
                 }
-                ("GET", "/nodes/pve/qemu/9211/pending") => {
+                ("GET", "/nodes/pve/qemu/101/pending") => {
                     let mut v = vec![serde_json::json!({ "key": "memory", "value": "4096" })];
                     if h.pending {
                         v.push(serde_json::json!({ "key": "net9", "pending": "virtio=X" }));
                     }
                     ok(Value::Array(v))
                 }
-                ("GET", "/nodes/pve/qemu/9211/snapshot") => {
+                ("GET", "/nodes/pve/qemu/101/snapshot") => {
                     ok(serde_json::json!([{ "name": "clean" }, { "name": "current" }]))
                 }
-                ("POST", "/nodes/pve/qemu/9211/status/start") => {
+                ("POST", "/nodes/pve/qemu/101/status/start") => {
                     h.status = "running".into();
                     ok("UPID:pve:1:start".into())
                 }
-                ("POST", "/nodes/pve/qemu/9211/status/stop") => {
+                ("POST", "/nodes/pve/qemu/101/status/stop") => {
                     // The task ends, the state does not follow (a broken host).
                     ok("UPID:pve:1:stop".into())
                 }
-                ("POST", "/nodes/pve/qemu/9211/snapshot/clean/rollback") => ok("UPID:pve:1:rollback".into()),
-                ("POST", "/nodes/pve/qemu/9211/config") => {
+                ("POST", "/nodes/pve/qemu/101/snapshot/clean/rollback") => ok("UPID:pve:1:rollback".into()),
+                ("POST", "/nodes/pve/qemu/101/config") => {
                     if s.body.starts_with("net9=") {
                         let v = s
                             .body
@@ -642,7 +642,7 @@ mod tests {
                     ok(serde_json::json!([{ "n": 1, "t": "error on hot-unplugging device 'net9'" }]))
                 }
                 ("GET", "/pools?poolid=ftr") => ok(serde_json::json!([{ "members": [
-                    { "type": "qemu", "vmid": 9211, "name": "a", "status": h.status },
+                    { "type": "qemu", "vmid": 101, "name": "a", "status": h.status },
                     { "type": "qemu", "vmid": 9212, "name": "b", "status": "running" },
                     { "type": "qemu", "vmid": 9213, "name": "d", "status": "running" },
                     { "type": "lxc", "vmid": 300, "name": "c", "status": "running" },
@@ -744,7 +744,7 @@ mod tests {
             },
             Heartbeat::new(None),
         );
-        assert!(format!("{:#}", bad.status(9211).unwrap_err()).contains("401"));
+        assert!(format!("{:#}", bad.status(101).unwrap_err()).contains("401"));
     }
 
     #[test]
@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn nic_values_round_trip() {
-        let v = "virtio=bc:24:11:f8:0b:01,bridge=vmbr980,firewall=0,tag=11,link_down=1";
+        let v = "virtio=bc:24:11:f8:0b:01,bridge=vmbr1,firewall=0,tag=11,link_down=1";
         let n = NicValue::parse(v).unwrap();
         assert_eq!(
             (n.mac.as_str(), n.tag, n.link_down),
@@ -766,7 +766,7 @@ mod tests {
         );
         assert_eq!(
             n.to_value(),
-            "virtio=BC:24:11:F8:0B:01,bridge=vmbr980,tag=11,firewall=0,link_down=1"
+            "virtio=BC:24:11:F8:0B:01,bridge=vmbr1,tag=11,firewall=0,link_down=1"
         );
         assert!(NicValue::parse("bridge=vmbr0").is_err());
         assert!(is_test_slot("net10") && !is_test_slot("net0") && !is_test_slot("net") && !is_test_slot("scsi0"));

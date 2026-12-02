@@ -44,7 +44,7 @@ token_file = "/root/.config/polywan-vmlevel/token.json"
 pool = "polywan-vmlevel"
 # The bridge of the test networks: management on VLAN 10, the NIC pairs
 # on VLANs 11 to 14, spare VLANs 15 to 20 for hot-plug.
-bridge = "vmbr980"
+bridge = "vmbr1"
 
 [ssh]
 # Every target's management address (one runs at a time).
@@ -57,7 +57,7 @@ known_hosts_dir = "/root/.config/polywan-vmlevel"
 
 [targets.debian13-server]
 backend = "proxmox"
-vmid = 9211
+vmid = 101
 # The clean snapshot every acquisition restores.
 snapshot = "clean"
 # Optional: the slots setup preflighted for hot-plug (PCI bridge present,
@@ -67,7 +67,7 @@ hotplug_slots = ["net9", "net10"]
 
 [targets.omarchy]
 backend = "proxmox"
-vmid = 9216
+vmid = 106
 snapshot = "clean"
 hotplug_slots = ["net9", "net10"]
 # Optional: the target's firewall limits new SSH connections (Omarchy's
