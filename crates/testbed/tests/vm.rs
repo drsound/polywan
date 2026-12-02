@@ -6621,7 +6621,7 @@ fn vm_a_conflict_a_downlink_shares_is_degraded_under_the_kill_switch() {
     // wana; a reload that turns the kill switch off makes it a `warning`,
     // one that turns it on again `degraded` (the identification's devices
     // unchanged across both reloads). The control run (a
-    // build before 0251fa7) keeps the severity across the reloads.
+    // build without this refresh) keeps the severity across the reloads.
     each_where(
         "vm_a_conflict_a_downlink_shares_is_degraded_under_the_kill_switch",
         |c| c.mode == Mode::Router && c.lines == Manager::Ifupdown,
@@ -8138,7 +8138,7 @@ fn as89_a_forged_owner_loss_is_ignored() {
     // warning in the log) nor stops the groups: the attached service stays
     // attached and a service started afterwards is attached at its start.
     // An invariant of the daemon whatever the library's own filtering: the
-    // control run (54bc885's build) tells whether the match rule alone
+    // control run (a build without the daemon's own filter) tells whether the match rule alone
     // already kept the forged signal out.
     each_where(
         "as89_a_forged_owner_loss_is_ignored",

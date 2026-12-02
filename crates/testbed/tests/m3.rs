@@ -1528,7 +1528,7 @@ fn a_reload_signal_keeps_a_drain_being_written() -> Result<()> {
 /// The testbed's `reload_with` follows a `busy` answer (FR-API) to the
 /// reload's own `config_reloaded`: a 9 s table application (an `nft`
 /// wrapper, its first `-f` only) outlasts the daemon's 8 s command wait,
-/// as the gate's load on min did (AS-67, AS-88 at dbcd8e1).
+/// as the gate's load on min did (AS-67, AS-88 in a gate run of 2026-11-23).
 #[test]
 #[ignore = "needs root and network namespaces"]
 fn testbed_reload_with_follows_a_busy_answer() -> Result<()> {

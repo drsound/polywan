@@ -757,7 +757,7 @@ impl Tracker {
                         continue;
                     }
                     if self.record.report(k) {
-                        // What classified it (gate at dbcd8e1: a report for
+                        // What classified it (a gate run of 2026-11-23: a report for
                         // tailscaled's control port while its address was
                         // perhaps not known yet).
                         tracing::debug!(

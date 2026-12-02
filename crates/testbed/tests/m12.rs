@@ -1012,7 +1012,7 @@ fn as92_a_bridge_suspension_leaves_offload_active() -> Result<()> {
     // the flowtable and creates it again with the new list, two
     // transactions (FR-OFL-5), the status changing with the decision. The
     // flowtable may be absent in between (116 ms on min under the gate's
-    // load, the gate at 69b6dfe), or still the old one: wait for the new
+    // load, a gate run of 2026-11-21), or still the old one: wait for the new
     // list, without the suspended bridge and its ports, with lan2 and the
     // lines.
     let suspended: Vec<String> = std::iter::once("lan".to_owned())

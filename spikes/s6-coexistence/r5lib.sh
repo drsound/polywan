@@ -1,6 +1,6 @@
 # Round 5 (S6c gate tests before the 2.1 SPEC freezes) helpers, sourced
 # after s6lib.sh, r3lib.sh and r4lib.sh by t15 and t16. No PolyWAN daemon:
-# layout H of SPEC 2.1 (v2.1 8f22c3f, FR-ROUTE-3) and the mark lifecycle of
+# layout H of SPEC 2.1 (as of 2026-10-20, FR-ROUTE-3) and the mark lifecycle of
 # §4.7 with the kill switch's stages (§7.3) are installed by script, in one
 # table inet polywan, for the managed families only.
 #

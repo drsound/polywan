@@ -1295,7 +1295,7 @@ fn as17_third_party_deletions_are_repaired(fam: Family) -> Result<()> {
     // next start continues (no new round): under load, with its inspection
     // repeated, the round under way at the conflict ended only after the
     // next start, unclean, so the two clean ones ended about 30 s after the
-    // conflict (min, the gate at 69b6dfe: unclean at 31.8, clean at 40.7 and
+    // conflict (min, a gate run of 2026-11-21: unclean at 31.8, clean at 40.7 and
     // about 50.7, the conflict at 20.5).
     f.wait_log(&t, "ownership conflict cleared", 1, Duration::from_secs(40))
         // The conflict's trial, repairs and reconciliations since the
@@ -1516,7 +1516,7 @@ fn as18_crash_and_restart_keep_state_and_connections(fam: Family) -> Result<()> 
     let rules = all_rules()?;
     // The checkpoint is written at every transition (IMPL-5), by the
     // persistence lane: the kill comes once it records A down, so that the
-    // case is the one AS-18 describes (min, the gate of b8fac85: killed
+    // case is the one AS-18 describes (min, a gate run of 2026-11-21: killed
     // about a second after the transition, before the write). Its delay is
     // measured; beyond 10 s the write itself is late.
     let a_down = |text: &str| {
@@ -2169,7 +2169,7 @@ fn as11_ppp_reconnection_with_a_new_ifindex() -> Result<()> {
     let took = start.elapsed();
     // The daemon's log since the renumbering explains a late update (an
     // offload objects' change or a retirement before the route, load):
-    // gate at 5df5a01, 1.3 s on min under three masks, not reproduced in 30
+    // a gate run of 2026-11-07, 1.3 s on min under three masks, not reproduced in 30
     // runs under load before or after the takeover barrier.
     assert!(
         took <= Duration::from_secs(1),
@@ -2493,7 +2493,7 @@ fn as30_replies_with_an_empty_active_set(fam: Family) -> Result<()> {
     // first one's objects (IMPL-6).
     let mut f = t.prepare_polywan(&config(tcp))?;
     // Each probe round's outcome (reachable targets, loss, RTT) is in the
-    // log a failure prints (min, the gate of b8fac85: a TCP round failed at
+    // log a failure prints (min, a gate run of 2026-11-21: a TCP round failed at
     // startup); a timeout and a local socket error both count as lost
     // there, a refusal as a reply.
     f.set_env("POLYWAN_LOG", "debug");
@@ -2607,7 +2607,7 @@ fn as37_removed_uplink_connections_are_rejected_not_moved(fam: Family) -> Result
     t.wait_for("C's path route withdrawn", Duration::from_secs(5), || {
         Ok(path_route(&t, fam, 1001)?.is_empty())
     })
-    // Seen on min under three masks (gates at 5df5a01 and bd75a92: the
+    // Seen on min under three masks (gate runs of 2026-11-07: the
     // daemon silent for 5 s after the reload), not reproduced in 30 runs
     // under load: the table and the daemon's log from the reload on.
     .with_context(|| {

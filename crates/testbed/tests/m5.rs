@@ -1679,8 +1679,8 @@ fn as69_tailscaleds_port_443_fallback_leaves_as_its_transport() -> Result<()> {
     // A report gives the router's SYNs to port 443 with the transport's
     // exact value, its unmarked non-SYN packets there (a kernel reset for a
     // socket tailscaled closed carries no mark), PolyWAN's log lines about
-    // tailscaled and the record, and the kill switch's status (gate at
-    // dbcd8e1 on min: a `kill_switch_blocked` for port 443 with every SYN
+    // tailscaled and the record, and the kill switch's status (a gate run of
+    // 2026-11-23 on min: a `kill_switch_blocked` for port 443 with every SYN
     // marked; hypothesis: an unmarked packet classified before tailscaled's
     // control address was known).
     let lines: Vec<_> = f

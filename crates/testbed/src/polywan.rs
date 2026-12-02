@@ -739,7 +739,7 @@ impl Polywan {
     /// min a reload's application outlasted the daemon's 8 s command wait
     /// (the candidate's group checks waiting 3 s for a slow system manager,
     /// then two-phase offload changes of 1 to 2 s per nft transaction: AS-67
-    /// and AS-88 at dbcd8e1), and the CLI answered `busy` with the request
+    /// and AS-88 in a gate run of 2026-11-23), and the CLI answered `busy` with the request
     /// taken, as FR-API allows. That answer is followed to the reload's own
     /// outcome: among the events after a cursor taken
     /// before the call, read on the control socket (a reload can remove the

@@ -1,5 +1,5 @@
 //! The system manager connection (FR-GRP-1 as settled
-//! on 2026-11-12, SPEC 8d60caa): one connection to systemd through the
+//! on 2026-11-12): one connection to systemd through the
 //! system message bus, of its own (the read-only managers' reader keeps
 //! its own), subscribed to the manager's signals. It resolves the units
 //! the groups task watches (`LoadUnit`, then the unit's `Id`, `Names`,

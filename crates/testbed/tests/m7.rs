@@ -1496,7 +1496,7 @@ fn as72_a_vlan_filtering_bridge_is_accelerated_and_its_vlan_changes_retire() -> 
     // A link event since `from` (a log offset) retired: a retirement begun
     // after it completed. Not by its batch's cause, which is the batch's
     // first event's: a neighbour's just before makes it `neighbour` (seen
-    // under load, gate at 5df5a01).
+    // under load, a gate run of 2026-11-07).
     let link = || f.log().len();
     let retired_link = |from: usize| {
         let log = f.log();
@@ -1595,7 +1595,7 @@ fn as72_a_bridges_vlan_notifications_retire_and_move_its_pvid() -> Result<()> {
     // A link event since `from` (a log offset) retired: a retirement begun
     // after it completed. Not by its batch's cause, which is the batch's
     // first event's: a neighbour's just before makes it `neighbour` (seen
-    // under load, gate at 5df5a01).
+    // under load, a gate run of 2026-11-07).
     let link = || f.log().len();
     let retired_link = |from: usize| {
         let log = f.log();
@@ -3056,7 +3056,7 @@ fn as72_a_path_withdrawal_catches_connections_accelerated_without_their_flag() -
     t.wait_for("the path route withdrawn", Duration::from_secs(5), || {
         Ok(path_route(&t, fam, table)?.is_empty())
     })
-    // Seen once on min under three masks (gate at ca4492b), with the
+    // Seen once on min under three masks (a gate run of 2026-11-07), with the
     // shape of AS-37's withdrawal: the table and the daemon's log (at
     // debug level: every nft run and its duration).
     .with_context(|| {
