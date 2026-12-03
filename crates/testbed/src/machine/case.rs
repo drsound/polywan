@@ -691,8 +691,9 @@ pub fn ppp_vpn(_: ()) -> Result<()> {
         if !ss.trim().is_empty() {
             return Ok(());
         }
+        // The emulated armv7 target can take more than 10 s to start it.
         ensure!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < Duration::from_secs(30),
             "the PPP VPN server is not listening ({PPP_VPN_UNIT} {})",
             unit::active_state(PPP_VPN_UNIT).unwrap_or_default()
         );
