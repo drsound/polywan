@@ -2,7 +2,7 @@
 
 The notable changes of every PolyWAN release. Versions follow [Semantic Versioning](https://semver.org/): from 2.1 on, within a major version, the configuration, the command line, the `/v1` API and the metric names stay compatible; 2.1.0 is the one release of 2.x that changed them (see its entry). Fault Tolerant Router 1.x, the Ruby daemon, has no entries here; it is preserved on the `legacy/ruby` branch.
 
-## 2.1.0
+## 2.1.0 (2026-12-26)
 
 PolyWAN 2.1 extends 2.0 from the uplinks to the whole path of a connection. It adds VPNs that PolyWAN routes into, a kill switch that keeps their traffic inside them, policies for the machine's own services, programs and applications, accelerated forwarding, the recovery of UDP flows from a failed line, and routing on machines without downlinks. This is the one release of 2.x that breaks compatibility in the configuration, the command line, the API and a metric label, and it does not read 2.0 state. Read [Changes from 2.0](#changes-from-20) before upgrading.
 

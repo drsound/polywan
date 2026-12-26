@@ -6,7 +6,7 @@ members = ["crates/polywan", "crates/spectool", "crates/testbed", "crates/xtask"
 exclude = ["fuzz", "spikes"]
 
 [workspace.package]
-version = "2.1.0-rc.1"
+version = "2.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
