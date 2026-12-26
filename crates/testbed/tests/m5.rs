@@ -357,7 +357,7 @@ fn as19_reordered_overlays_keep_their_ids(fam: Family) -> Result<()> {
         Ok(())
     };
     expected("at the start")?;
-    let flows = start_flows(&t, fam, 20, 10)?;
+    let flows = start_flows(&t, fam, 20, 20)?;
     std::thread::sleep(Duration::from_millis(500));
     // The overlays' blocks first, wg1 before wg0.
     let config = overlay_config(&[fam], &[], "", "");
@@ -6234,8 +6234,12 @@ fn as106_a_non_root_users_tunnelled_traffic_passes_the_kill_switch() -> Result<(
     assert!(counted()? > 0, "its outer packets carry a non-root socket");
     // The control: the owner gate. The tunnelled UDP of the non-root user
     // meets it, every outer packet.
+    // The user's datagrams are counted before it whoever owns them, by the
+    // length of their outer packet (one byte of payload: 72 bytes of UDP; a
+    // keepalive has 40), so that a failure tells datagrams that left without
+    // an owner from datagrams that never left.
     r.sh(&format!(
-        "nft -f - <<'EOF'\nadd rule inet as106 post {transport} meta skuid != 0 counter drop\nEOF"
+        "nft -f - <<'EOF'\nadd chain inet as106 sent {{ type filter hook postrouting priority 99; }}\nadd rule inet as106 sent {transport} udp length 72 counter\nadd rule inet as106 post {transport} meta skuid != 0 counter drop\nEOF"
     ))?;
     let dropped = || -> Result<u64> {
         let out = r.sh("nft list chain inet as106 post")?;
@@ -6253,11 +6257,25 @@ fn as106_a_non_root_users_tunnelled_traffic_passes_the_kill_switch() -> Result<(
             .sum())
     };
     let sink = testbed::plan::UDP_SINK_PORT;
-    r.sh(&format!(
-        "setpriv --reuid=65534 --regid=65534 --clear-groups python3 -c \"import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'x', ('{dst}', {sink})) for _ in range(3)]\""
-    ))?;
-    t.wait_for("the owner gate's drops", Duration::from_secs(3), || Ok(dropped()? >= 3))
-        .with_context(|| r.sh("nft list table inet as106").unwrap_or_default())?;
+    // The sender keeps its socket open until its standard input ends:
+    // WireGuard sends the outer packets later, from a worker, and a packet
+    // whose socket was closed meanwhile has no owner for `meta skuid`.
+    let mut sender = r
+        .command("setpriv")
+        .args(["--reuid=65534", "--regid=65534", "--clear-groups", "python3", "-c"])
+        .arg(format!(
+            "import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); [s.sendto(b'x', ('{dst}', {sink})) for _ in range(3)]; sys.stdin.read()"
+        ))
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .context("spawning the non-root sender")?;
+    let drops = t
+        .wait_for("the owner gate's drops", Duration::from_secs(3), || Ok(dropped()? >= 3))
+        .with_context(|| r.sh("nft list table inet as106").unwrap_or_default());
+    drop(sender.stdin.take());
+    let status = sender.wait()?;
+    drops?;
+    assert!(status.success(), "the non-root sender: {status}");
     assert!(connect("0")?, "root's still passes");
     drop(f);
     Ok(())

@@ -73,6 +73,20 @@ fn start_prepared(t: &Topology, mut f: Polywan) -> Result<Polywan> {
     Ok(f)
 }
 
+/// The daemon prepared for a case that needs what SIGKILL leaves
+/// ([`kill_with_objects`]). Under the packaged unit, `ExecStopPost=` removes
+/// the offload objects after any exit (`as74_the_unit_removes_offload_after_sigkill`
+/// checks it), sometimes before the harness has ended the unit: here the unit
+/// has none.
+fn prepare_for_kill(t: &Topology, config: &str) -> Result<Polywan> {
+    let mut f = t.prepare_polywan(config)?;
+    f.set_unit_options(testbed::unit::UnitOptions {
+        extra: "ExecStopPost=\n".into(),
+        ..Default::default()
+    });
+    Ok(f)
+}
+
 /// The retirements begun and ended (completed or failed, a phased one
 /// after its removal too), from the log.
 fn retirement_counts(f: &Polywan) -> (usize, usize) {
@@ -127,11 +141,11 @@ fn observe_without_retirement(t: &Topology, f: &Polywan, meter: &Meter) -> Resul
     anyhow::bail!("a retirement during each of 10 observations\n{}", log_tail(f))
 }
 
-/// SIGKILL with the objects installed: outside a retirement, since between
-/// its two phases there is no flowtable (a kill there leaves only inert
-/// chains and sets, nothing accelerated). A kill that lands in one, which
-/// the log shows begun and not ended, is repeated after a restart, at most
-/// three times.
+/// SIGKILL with the objects installed (the daemon from [`prepare_for_kill`]):
+/// outside a retirement, since between its two phases there is no flowtable
+/// (a kill there leaves only inert chains and sets, nothing accelerated). A
+/// kill that lands in one, which the log shows begun and not ended, is
+/// repeated after a restart, at most three times.
 fn kill_with_objects(t: &Topology, mut f: Polywan) -> Result<Polywan> {
     for _ in 0..3 {
         wait_quiet(t, &f)?;
@@ -723,7 +737,8 @@ fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
     let t = build();
     let dst = plan::server(Family::V4, 1);
     let flows = lan_flows(&t, &[dst])?;
-    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let f = prepare_for_kill(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let f = start_prepared(&t, f)?;
     let _flow = t.start_flow(Node::Client, dst, Duration::from_millis(100))?;
     flows.wait(&t, dst, true, Duration::from_secs(5))?;
     let script = f.lock.parent().context("runtime directory")?.join("offload-remove.nft");
@@ -793,7 +808,7 @@ fn as74_removal_after_a_kill_and_at_a_stop() -> Result<()> {
 #[ignore = "needs root and network namespaces"]
 fn as74_a_start_that_cannot_remove_leftovers_waits_for_their_removal() -> Result<()> {
     let t = build();
-    let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let mut f = prepare_for_kill(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let faults = Faults::new(&mut f);
     let f = start_prepared(&t, f)?;
     let mut f = kill_with_objects(&t, f)?;
@@ -3579,7 +3594,7 @@ fn as73_router_advertisement_routes_and_a_burst_retire() -> Result<()> {
 #[ignore = "needs root and network namespaces"]
 fn as78_offload_objects_through_a_crash_and_a_failed_cleanup() -> Result<()> {
     let t = build();
-    let mut f = t.prepare_polywan(&polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let mut f = prepare_for_kill(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
     let faults = Faults::new(&mut f);
     f.set_env("POLYWAN_LOG", "debug");
     let with_objects = "apply the nftables table with the offload objects";

@@ -3398,6 +3398,25 @@ enum Change {
     ReconnectC,
 }
 
+/// The first test server from 76 on whose connections from the client leave
+/// through B now. A flow started to it before the active set changes leaves
+/// through B too: the default hash takes the address pair only (FR-SYS-4).
+fn server_on_b(t: &Topology, fam: Family) -> Result<u8> {
+    for first in (76..=236).step_by(8) {
+        let r = t.connect_to(
+            Node::Client,
+            &servers(fam, first, 8, TCP_PORT),
+            8,
+            false,
+            Duration::from_secs(2),
+        )?;
+        if let Some(i) = r.iter().position(|c| c.uplink() == Some(Uplink::B)) {
+            return Ok(first + u8::try_from(i)?);
+        }
+    }
+    anyhow::bail!("no connection to servers 76 to 243 left through B")
+}
+
 per_family!(as27_failure_after_each_step);
 
 /// AS-27: a failure injected after each step of the uplink addition and
@@ -3458,8 +3477,11 @@ fn as27_failure_after_each_step(fam: Family) -> Result<()> {
     // those of the uplink it affects.
     let a_addr: std::net::IpAddr = a.parse()?;
     let start_traffic = || -> Result<Vec<testbed::traffic::Flow>> {
-        // Servers 60 to 71: 64 and 65 are those of the policies.
+        // Servers 60 to 71: 64 and 65 are those of the policies. Balanced
+        // by one hash seed, the others may all miss B at every position
+        // (about once in a hundred runs): one more flow surely runs on it.
         let mut flows = start_flows(&t, fam, 60, 12)?;
+        flows.extend(start_flows(&t, fam, server_on_b(&t, fam)?, 1)?);
         flows.push(t.start_flow(Node::Router, testbed::plan::server(fam, 75), Duration::from_millis(50))?);
         flows.push(t.start_flow(Node::Inet, a_addr, Duration::from_millis(50))?);
         std::thread::sleep(Duration::from_secs(1));
