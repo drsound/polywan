@@ -86,7 +86,7 @@ impl Window {
         Stats {
             samples,
             lost,
-            loss: (samples > 0).then(|| lost as f64 / samples as f64),
+            loss: (samples > 0).then_some(lost as f64 / samples as f64),
             replies: rtts.len(),
             rtt: median(&mut rtts),
             differences: differences.len(),

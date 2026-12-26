@@ -258,6 +258,46 @@ pub struct StateDirRecord {
     pub pid: u32,
 }
 
+/// The runtime directory's clock record (FR-OFL-3): the smallest and largest offsets between the
+/// wall clock and the boot clock (milliseconds) PolyWAN's runs of this boot have seen, so
+/// that a restart after the clock was set still compares a PPP line's pid
+/// file with its pppd's start under the offset in force when it was
+/// written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClockRecord {
+    pub boot_id: String,
+    pub min: i64,
+    pub max: i64,
+}
+
+/// The runtime directory's portal record (FR-KS-4): the path ids of the
+/// uplinks whose portal-login window may have authorised connections (W)
+/// that are not yet swept, written before the table step that opens a
+/// window's gate; an id leaves it once its sweep completed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortalRecord {
+    pub boot_id: String,
+    pub ids: std::collections::BTreeSet<u8>,
+}
+
+/// The runtime directory's holders record (FR-DISC-2): each local address
+/// with the uplink that holds it, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HoldersRecord {
+    pub boot_id: String,
+    pub holders: Vec<Holder>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Holder {
+    pub address: std::net::IpAddr,
+    pub uplink: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,44 +416,4 @@ mod tests {
         let v = serde_json::to_value(connected).unwrap();
         assert_eq!(v["connected"]["prefix"]["len"], 24);
     }
-}
-
-/// The runtime directory's clock record (FR-OFL-3): the smallest and largest offsets between the
-/// wall clock and the boot clock (milliseconds) PolyWAN's runs of this boot have seen, so
-/// that a restart after the clock was set still compares a PPP line's pid
-/// file with its pppd's start under the offset in force when it was
-/// written.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClockRecord {
-    pub boot_id: String,
-    pub min: i64,
-    pub max: i64,
-}
-
-/// The runtime directory's portal record (FR-KS-4): the path ids of the
-/// uplinks whose portal-login window may have authorised connections (W)
-/// that are not yet swept, written before the table step that opens a
-/// window's gate; an id leaves it once its sweep completed.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PortalRecord {
-    pub boot_id: String,
-    pub ids: std::collections::BTreeSet<u8>,
-}
-
-/// The runtime directory's holders record (FR-DISC-2): each local address
-/// with the uplink that holds it, by name.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HoldersRecord {
-    pub boot_id: String,
-    pub holders: Vec<Holder>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Holder {
-    pub address: std::net::IpAddr,
-    pub uplink: String,
 }
