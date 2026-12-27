@@ -5237,6 +5237,16 @@ struct TransportCase {
     dsts: Vec<String>,
 }
 
+/// The state of a `TransportCase` from which its transport must not move.
+struct Watch {
+    /// The transport's packets through the other line.
+    sent: u64,
+    /// The handshake initiations, through both lines.
+    initiations: u64,
+    /// The latest event.
+    cursor: u64,
+}
+
 impl TransportCase {
     fn start(fam: Family, routing: &str) -> Result<TransportCase> {
         let t = build();
@@ -5253,7 +5263,16 @@ impl TransportCase {
                 &format!("transport_{u}"),
                 &format!("oifname \"{}\" udp dport 51820", u.carrier_iface()),
             )?;
+            counter(
+                &t,
+                &format!("initiations_{u}"),
+                &format!(
+                    "oifname \"{}\" udp dport 51820 udp length {WG_INITIATION}",
+                    u.carrier_iface()
+                ),
+            )?;
         }
+        wait_no_retry(&t, &dsts)?;
         // The transport's line: the one whose counter a successful exchange
         // moves (conntrack may already hold entries through both).
         let sent = |u: Uplink| counter_value(&t, &format!("transport_{u}"));
@@ -5284,10 +5303,32 @@ impl TransportCase {
         counter_value(&self.t, &format!("transport_{u}"))
     }
 
+    /// The handshake initiations through `u` since the start.
+    fn initiations(&self, u: Uplink) -> Result<u64> {
+        counter_value(&self.t, &format!("initiations_{u}"))
+    }
+
+    /// What `expect_kept` compares with, taken before the change it watches.
+    fn watch(&self) -> Result<Watch> {
+        Ok(Watch {
+            sent: self.sent(self.other)?,
+            initiations: self.initiations(self.line)? + self.initiations(self.other)?,
+            cursor: self.f.latest_event()?,
+        })
+    }
+
+    /// Drains `u` (`force` for the last line of the active set).
+    fn drain(&self, u: Uplink, force: bool) -> Result<()> {
+        polywan::succeeded(self.f.drain(&u.to_string().to_ascii_lowercase(), true, force)?)?;
+        Ok(())
+    }
+
     /// The transport's line fails as `how` says; the tunnel carries traffic
-    /// again within `limit`, its transport through the other line.
+    /// again within `limit`, its transport through the other line. After a
+    /// silent failure WireGuard itself moves it, with a new handshake.
     fn expect_moved(&self, how: Failure, limit: Duration) -> Result<()> {
         let before = self.sent(self.other)?;
+        let initiations = self.initiations(self.other)?;
         let failed = Instant::now();
         match how {
             Failure::ZeroRouterLifetime => self.t.set_router_lifetime(self.line, 0)?,
@@ -5333,6 +5374,13 @@ impl TransportCase {
         } else {
             Instant::now()
         };
+        let route = format!(
+            "{} route get {} from {} mark {:#x}",
+            self.fam.flag(),
+            testbed::plan::wg_endpoint(1, self.fam),
+            address(&self.t, self.fam, self.line)?,
+            transport_mark()
+        );
         let wait = (limit + Duration::from_secs(5)).saturating_sub(started.elapsed());
         self.t
             .wait_for("traffic through the tunnel after the move", wait, || {
@@ -5347,7 +5395,27 @@ impl TransportCase {
                             .t
                             .connect_to(Node::Client, &self.dsts, 1, false, Duration::from_secs(1))?,
                     );
-                Ok(tunnel && self.sent(self.other)? > before)
+                let moved = self.sent(self.other)? > before;
+                if silent {
+                    // The path is down but keeps its routes: a transport
+                    // that keeps its source address stays on it.
+                    let route = self.t.router().ip(&route)?;
+                    anyhow::ensure!(
+                        route.contains(&format!("dev {} ", self.line.carrier_iface())),
+                        "{how:?}: the transport's route from its line's address: {route}"
+                    );
+                }
+                if silent && moved && self.initiations(self.other)? == initiations {
+                    // WireGuard's timer forgets the source address and queues
+                    // an initiation; a data packet can leave just before it.
+                    std::thread::sleep(Duration::from_secs(2));
+                    anyhow::ensure!(
+                        self.initiations(self.other)? > initiations,
+                        "{how:?}: the transport moved after {:?} without a new handshake: not by WireGuard",
+                        failed.elapsed()
+                    );
+                }
+                Ok(tunnel && moved)
             })
             .with_context(|| {
                 format!(
@@ -5366,20 +5434,12 @@ impl TransportCase {
             transport_entries(&self.t, self.fam)?
         );
         anyhow::ensure!(back <= limit, "{how:?}: back after {back:?}, more than {limit:?}");
-        // WireGuard's new-handshake timer needs 15 s of unanswered data:
-        // earlier, something else moved the transport.
-        anyhow::ensure!(
-            !silent || back >= Duration::from_secs(10),
-            "{how:?}: back after {back:?}, before WireGuard's timer"
-        );
         Ok(())
     }
 
-    /// For `hold`, the tunnel keeps working and no transport packet leaves
-    /// through the other line.
-    fn expect_kept(&self, what: &str, hold: Duration) -> Result<()> {
-        let before = self.sent(self.other)?;
-        let cursor = self.f.latest_event()?;
+    /// For `hold`, the tunnel keeps working, and since `from` no transport
+    /// packet has left through the other line.
+    fn expect_kept(&self, what: &str, from: &Watch, hold: Duration) -> Result<()> {
         let started = Instant::now();
         while started.elapsed() < hold {
             let r = self
@@ -5388,14 +5448,14 @@ impl TransportCase {
             anyhow::ensure!(through_tunnel(&r), "{what}: the tunnel failed: {r:?}");
             std::thread::sleep(Duration::from_secs(1));
         }
-        let moved = self.sent(self.other)? - before;
+        let moved = self.sent(self.other)? - from.sent;
         if moved > 0 {
             // What the daemon changed meanwhile, to tell a line that left
             // the active set (a lost probe under load) from a transport
             // that moved while nothing changed.
             let changes: Vec<String> = self
                 .f
-                .events_json(cursor)?
+                .events_json(from.cursor)?
                 .iter()
                 .filter(|e| {
                     ["path_state_changed", "path_link_changed", "active_set_changed"]
@@ -5405,8 +5465,9 @@ impl TransportCase {
                 .map(|e| format!("{} {} {}", e["time"], e["type"], e["message"]))
                 .collect();
             anyhow::bail!(
-                "{what}: {moved} transport packets through {:?}: {}\nevents since the hold began: {changes:#?}\nthe daemon's log, last lines:\n{}",
+                "{what}: {moved} transport packets through {:?}, {} handshake initiations meanwhile: {}\nevents since the hold began: {changes:#?}\nthe daemon's log, last lines:\n{}",
                 self.other,
+                self.initiations(self.line)? + self.initiations(self.other)? - from.initiations,
                 transport_entries(&self.t, self.fam)?,
                 self.f
                     .log()
@@ -5422,6 +5483,53 @@ impl TransportCase {
         }
         Ok(())
     }
+}
+
+/// The UDP length of WireGuard's handshake initiation: 148 bytes and the UDP
+/// header. The transport's other packets here have other lengths: 100 bytes a
+/// handshake response, 8 and a multiple of 16 a data packet.
+const WG_INITIATION: u32 = 156;
+
+/// Waits for 7 s of working inner traffic without a handshake initiation on
+/// the lines, so that WireGuard has, in all likelihood, no retry of a finished
+/// handshake ahead.
+///
+/// The kernel (read in Linux 6.1, 6.12 and 7.1, `drivers/net/wireguard/send.c`)
+/// arms the timer that retries a handshake, 5 s and up to a third of a
+/// second, after it has sent the initiation. In the testbed the response can
+/// arrive in under a millisecond, before the sender arms the timer: the
+/// response finds no timer to stop, and the timer then runs for a handshake
+/// that has succeeded. When it expires, WireGuard forgets its source address
+/// and sends another initiation, and the transport may take the other line
+/// although both are healthy.
+///
+/// The 7 s, from the `initiations_` counters, start again at each initiation
+/// seen.
+fn wait_no_retry(t: &Topology, dsts: &[String]) -> Result<()> {
+    let initiations = || -> Result<u64> {
+        Ok(counter_value(t, &format!("initiations_{}", Uplink::A))?
+            + counter_value(t, &format!("initiations_{}", Uplink::B))?)
+    };
+    let start = Instant::now();
+    let mut seen = initiations()?;
+    let mut since = start;
+    while since.elapsed() < Duration::from_secs(7) {
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(60),
+            "WireGuard's handshakes never settled: {seen} initiations in 60 s"
+        );
+        let r = t.connect_to(Node::Client, dsts, 1, false, Duration::from_secs(3))?;
+        anyhow::ensure!(
+            through_tunnel(&r),
+            "through the tunnel, waiting for it to settle: {r:?}"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        let now = initiations()?;
+        if now != seen {
+            (seen, since) = (now, Instant::now());
+        }
+    }
+    Ok(())
 }
 
 /// The router's conntrack entries of the WireGuard transport in `fam`.
@@ -5555,30 +5663,108 @@ fn as102_a_lost_carrier_moves_the_transport_at_once(fam: Family) -> Result<()> {
 
 per_family!(as102_a_lost_carrier_moves_the_transport_at_once);
 
-/// AS-102, negative controls: healthy lines, the transport's line drained,
-/// every line drained (an empty active set): the transport stays on its
-/// line, whose path keeps its routes (INV-2, FR-SEL-3).
-#[test]
-#[ignore = "needs root and network namespaces"]
-fn as102_drain_and_health_alone_keep_the_transport() -> Result<()> {
-    let c = TransportCase::start(Family::V4, "")?;
-    let hold = Duration::from_secs(30);
-    c.expect_kept("healthy lines", hold)?;
-    let name = |u: Uplink| u.to_string().to_ascii_lowercase();
-    polywan::succeeded(c.f.drain(&name(c.line), true, false)?)?;
-    c.expect_kept("its line drained", hold)?;
-    polywan::succeeded(c.f.drain(&name(c.other), true, true)?)?;
-    c.expect_kept("every line drained", hold)?;
+/// How long AS-102's negative controls watch the transport stay on its line,
+/// each in a topology of its own: one after another in the same one, they
+/// could reach WireGuard's key renewal (120 s), whose handshake could be
+/// retried too (`wait_no_retry`).
+const KEPT: Duration = Duration::from_secs(30);
+
+per_family!(as102_healthy_lines_keep_the_transport);
+
+/// AS-102, negative control: with healthy lines the transport stays on its
+/// line (INV-2).
+fn as102_healthy_lines_keep_the_transport(fam: Family) -> Result<()> {
+    let c = TransportCase::start(fam, "")?;
+    c.expect_kept("healthy lines", &c.watch()?, KEPT)
+}
+
+per_family!(as102_a_drained_line_keeps_the_transport);
+
+/// AS-102, negative control: the transport's line drained: the transport
+/// stays on it, whose path keeps its routes (INV-2, FR-SEL-3).
+fn as102_a_drained_line_keeps_the_transport(fam: Family) -> Result<()> {
+    let c = TransportCase::start(fam, "")?;
+    let from = c.watch()?;
+    c.drain(c.line, false)?;
+    wait_members(&c.t, fam, &[c.other.carrier_iface()], Duration::from_secs(10))?;
+    c.expect_kept("its line drained", &from, KEPT)
+}
+
+per_family!(as102_an_empty_active_set_keeps_the_transport);
+
+/// AS-102, negative control: every line drained (an empty active set): the
+/// transport stays on its line (INV-2, FR-SEL-3).
+fn as102_an_empty_active_set_keeps_the_transport(fam: Family) -> Result<()> {
+    let c = TransportCase::start(fam, "")?;
+    let from = c.watch()?;
+    c.drain(c.line, false)?;
+    c.drain(c.other, true)?;
+    wait_members(&c.t, fam, &[], Duration::from_secs(10))?;
+    c.expect_kept("every line drained", &from, KEPT)
+}
+
+per_family!(as102_connections_survive_wireguards_own_change_of_line);
+
+/// AS-102: WireGuard forgets its source address while the tunnel works, as
+/// when it retries a handshake (here, its mark set again to the same value):
+/// the transport takes the line that the balancing gives, the one left in
+/// the active set, and the connections inside the tunnel go on. Under the
+/// kill switch, no traffic to the test servers leaves outside the tunnel
+/// meanwhile, and the drain alone does not move the transport.
+fn as102_connections_survive_wireguards_own_change_of_line(fam: Family) -> Result<()> {
+    let c = TransportCase::start(fam, "overlay_kill_switch = true\n")?;
+    let flow =
+        c.t.start_flow(Node::Client, testbed::plan::server(c.fam, 2), Duration::from_millis(50))?;
+    let mut egress = c.t.capture_uplinks()?;
+    let mark = egress.mark()?;
+    let before = c.sent(c.other)?;
+    c.drain(c.line, false)?;
+    wait_members(&c.t, fam, &[c.other.carrier_iface()], Duration::from_secs(10))?;
+    std::thread::sleep(Duration::from_secs(1));
+    let early = c.sent(c.other)? - before;
+    anyhow::ensure!(
+        early == 0,
+        "{early} transport packets through {:?} at the drain",
+        c.other
+    );
+    // Again until the transport stays there: WireGuard takes its source
+    // address from the authenticated packets it receives too, so that a reply
+    // under way on the first line can undo one change.
+    let mut changes = 0;
+    c.t.wait_for("the transport on the other line alone", Duration::from_secs(15), || {
+        c.t.router_wg(&format!("set wg0 fwmark {:#x}", transport_mark()))?;
+        changes += 1;
+        std::thread::sleep(Duration::from_millis(200));
+        let (line, other) = (c.sent(c.line)?, c.sent(c.other)?);
+        std::thread::sleep(Duration::from_millis(500));
+        Ok(c.sent(c.line)? == line && c.sent(c.other)? > other)
+    })?;
+    eprintln!("MEASURE the transport on the other line after {changes} changes");
+    let left = c.sent(c.line)?;
+    std::thread::sleep(Duration::from_secs(3));
+    let after = c.sent(c.line)? - left;
+    anyhow::ensure!(after == 0, "{after} transport packets still through {:?}", c.line);
+    let r =
+        c.t.connect_to(Node::Client, &c.dsts, 1, false, Duration::from_secs(2))?;
+    anyhow::ensure!(through_tunnel(&r), "a new connection after the change: {r:?}");
+    let r = flow.stop()?;
+    anyhow::ensure!(
+        r.error.is_none()
+            && r.max_gap_ms < 3000
+            && r.observed.map(|o| tunnel_of(o.ip())) == Some(Some(Tunnel::Wireguard(1))),
+        "the connection opened before the change: {r:?}"
+    );
+    no_server_traffic(&egress.since(&mark)?, "WireGuard's change of line");
     Ok(())
 }
+
+per_family!(as102_a_silent_failure_moves_the_transport_by_wireguards_timer);
 
 /// AS-102, negative control: a silent upstream failure leaves the path its
 /// routes, so the transport moves by WireGuard's own timer, as before the
 /// transport escapes (16.7 s measured).
-#[test]
-#[ignore = "needs root and network namespaces"]
-fn as102_a_silent_failure_moves_the_transport_by_wireguards_timer() -> Result<()> {
-    let c = TransportCase::start(Family::V4, "")?;
+fn as102_a_silent_failure_moves_the_transport_by_wireguards_timer(fam: Family) -> Result<()> {
+    let c = TransportCase::start(fam, "")?;
     c.expect_moved(Failure::Silent, Duration::from_secs(20))
 }
 
