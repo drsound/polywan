@@ -277,6 +277,44 @@ fn finish(mut r: ConnResult, res: io::Result<String>, start: Instant) -> ConnRes
     r
 }
 
+/// Connects the TCP socket `s` to `dst`, failing as soon as an ICMP error for
+/// it arrives.
+///
+/// A rejection can come back while `connect` still holds the socket: the
+/// kernel then only notes the error, and the connection fails at its next
+/// SYN, a second later, as if nobody had rejected it at once. With
+/// `IP_RECVERR` it also puts the error in the socket's own queue, held or
+/// not. Only while connecting: on an established connection the option makes
+/// every ICMP error fatal.
+fn connect_tcp(s: &socket2::Socket, dst: SocketAddr, timeout: Duration) -> io::Result<()> {
+    let queue_errors = |on: bool| match dst {
+        SocketAddr::V4(_) => setsockopt(s, sockopt::Ipv4RecvErr, &on),
+        SocketAddr::V6(_) => setsockopt(s, sockopt::Ipv6RecvErr, &on),
+    };
+    queue_errors(true)?;
+    s.connect_timeout(&dst.into(), timeout).map_err(|e| match e.kind() {
+        // An error that comes after the limit is too late.
+        io::ErrorKind::TimedOut => e,
+        _ => queued_error(s).unwrap_or(e),
+    })?;
+    queue_errors(false)?;
+    Ok(())
+}
+
+/// The first ICMP error in the error queue of `s`.
+fn queued_error(s: &socket2::Socket) -> Option<io::Error> {
+    let mut control = nix::cmsg_space!(libc::sock_extended_err, libc::sockaddr_in6);
+    let mut data = [0u8; 256];
+    let mut iov = [IoSliceMut::new(&mut data)];
+    let m = recvmsg::<SockaddrStorage>(s.as_raw_fd(), &mut iov, Some(&mut control), MsgFlags::MSG_ERRQUEUE).ok()?;
+    m.cmsgs().ok()?.find_map(|c| match c {
+        ControlMessageOwned::Ipv4RecvErr(e, _) | ControlMessageOwned::Ipv6RecvErr(e, _) => {
+            Some(io::Error::from_raw_os_error(e.ee_errno as i32))
+        }
+        _ => None,
+    })
+}
+
 /// Connects the socket `s` (created earlier) to `dst` and exchanges as
 /// [`one`] does.
 fn exchange(
@@ -296,7 +334,7 @@ fn exchange(
         let n = s.recv(&mut buf)?;
         Ok(String::from_utf8_lossy(&buf[..n]).into_owned())
     } else {
-        s.connect_timeout(&dst.into(), timeout)?;
+        connect_tcp(&s, dst, timeout)?;
         let s: TcpStream = s.into();
         r.local = s.local_addr().ok();
         s.set_read_timeout(Some(timeout))?;
