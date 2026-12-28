@@ -1379,6 +1379,15 @@ fn bursts(frames: &[(Uplink, testbed::capture::Packet)], uplink: Uplink, fam: Fa
     starts
 }
 
+/// How much closer than their period two rounds' first frames may be. The
+/// daemon counts a period from a round's start; the first frame leaves a
+/// little later: usually by less than 0.5 ms, by up to 15 ms on a saturated
+/// CPU. When the first of two rounds is the later to leave, their frames
+/// are closer than their starts, which were never less than the period
+/// apart in 18 runs measured. The exact period is a unit test's
+/// (`schedule::tests`).
+const FIRST_FRAME_LAG_MS: u64 = 50;
+
 /// AS-80 with the default timers: B (priority 2) is standby and probed
 /// every `standby_interval` (60 s) while A (priority 1) is probed every
 /// `interval` (5 s); when A fails silently, A's first failed round probes
@@ -1418,10 +1427,16 @@ fn as80_standby_cadence_suspicion_and_failover() -> Result<()> {
     let (a, b) = (bursts(&frames, Uplink::A, fam), bursts(&frames, Uplink::B, fam));
     anyhow::ensure!(b.len() == 2, "B's standby rounds {b:?}");
     let gap = b[1] - b[0];
-    anyhow::ensure!((60_000..=60_150).contains(&gap), "B's rounds {gap} ms apart: {b:?}");
+    anyhow::ensure!(
+        (60_000 - FIRST_FRAME_LAG_MS..=60_150).contains(&gap),
+        "B's rounds {gap} ms apart: {b:?}"
+    );
     for w in a.windows(2).skip(1) {
         let gap = w[1] - w[0];
-        anyhow::ensure!((5_000..=5_150).contains(&gap), "A's rounds {gap} ms apart: {a:?}");
+        anyhow::ensure!(
+            (5_000 - FIRST_FRAME_LAG_MS..=5_150).contains(&gap),
+            "A's rounds {gap} ms apart: {a:?}"
+        );
     }
     let s = f.status()?;
     let probing = &polywan::path(&s, "b", fam)["probing"];
@@ -1455,7 +1470,9 @@ fn as80_standby_cadence_suspicion_and_failover() -> Result<()> {
     // apart from there.
     let normal: Vec<u64> = b.windows(2).map(|w| w[1] - w[0]).collect();
     anyhow::ensure!(
-        normal.last().is_some_and(|g| (5_000..=5_150).contains(g)),
+        normal
+            .last()
+            .is_some_and(|g| (5_000 - FIRST_FRAME_LAG_MS..=5_150).contains(g)),
         "B's rounds after the failure {b:?}"
     );
     let s = f.status()?;
