@@ -1380,12 +1380,11 @@ fn bursts(frames: &[(Uplink, testbed::capture::Packet)], uplink: Uplink, fam: Fa
 }
 
 /// How much closer than their period two rounds' first frames may be. The
-/// daemon counts a period from a round's start; the first frame leaves a
-/// little later: usually by less than 0.5 ms, by up to 15 ms on a saturated
-/// CPU. When the first of two rounds is the later to leave, their frames
-/// are closer than their starts, which were never less than the period
-/// apart in 18 runs measured. The exact period is a unit test's
-/// (`schedule::tests`).
+/// daemon counts a period from a round's start, and the first frame leaves
+/// a little later: usually by less than 0.5 ms, by 9 ms at most where it was
+/// measured. A longer delay in the earlier round makes the frames closer
+/// than the starts: 15 ms closer than the period, once, on a saturated CPU.
+/// `schedule::tests` checks the exact deadlines.
 const FIRST_FRAME_LAG_MS: u64 = 50;
 
 /// AS-80 with the default timers: B (priority 2) is standby and probed

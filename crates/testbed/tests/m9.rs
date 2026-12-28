@@ -638,9 +638,10 @@ fn as71_the_window_under_the_kill_switch() -> Result<()> {
         Ok(!from_port(&conntrack(&t)?, window_port).is_some_and(has_w))
     })?;
     all_through(&t, Node::Client, fam, None, "after the window")?;
-    let report = flow.stop()?;
+    let report = flow
+        .wait_reset(Duration::from_secs(2))
+        .context("the flow after the window")?;
     assert_eq!(report.uplink(), Some(Uplink::B), "{report:?}");
-    assert!(report.error.is_some(), "reset after the window: {report:?}");
     let kept = |what: &str| -> Result<()> {
         let e = conntrack(&t)?;
         let id = from_port(&e, policy_port)

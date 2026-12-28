@@ -121,6 +121,29 @@ impl Flow {
         anyhow::ensure!(reports.len() == 1, "flow agent output: {reports:?}");
         Ok(reports.remove(0))
     }
+
+    /// Waits for the flow to be reset, and fails if it still runs after
+    /// `within` (its packets pass, or are dropped without an answer) or ends
+    /// otherwise. A flow meets a reset only at its next message: one stopped
+    /// before it reports no error.
+    pub fn wait_reset(mut self, within: Duration) -> Result<FlowReport> {
+        let deadline = Instant::now() + within;
+        while let Some(a) = self.agent.as_mut()
+            && a.child.try_wait()?.is_none()
+        {
+            if Instant::now() >= deadline {
+                let report = self.stop()?;
+                anyhow::bail!("not reset within {within:?}: {report:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let report = self.stop()?;
+        anyhow::ensure!(
+            report.errno == Some(nix::libc::ECONNRESET),
+            "ended, but not by a reset: {report:?}"
+        );
+        Ok(report)
+    }
 }
 
 impl Drop for Flow {
