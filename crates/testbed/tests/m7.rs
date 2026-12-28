@@ -1347,7 +1347,9 @@ fn kernel_vlan_filtering_bridge(shape: Shape, protocol: &str) -> Result<()> {
     for (i, report) in reports.iter().enumerate().take(if dropped { 1 } else { 2 }) {
         let report = report.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
         assert!(report.continuous(Duration::from_secs(1)), "flow {i} stalled: {seen}");
-        assert!(report.received >= 40, "flow {i} echoed too little: {seen}");
+        // Enough messages for the forward chain's 4 packets at most to tell
+        // (about 40 on an idle host; each waits for the previous one's echo).
+        assert!(report.received >= 20, "flow {i} echoed too little: {seen}");
         // Both directions: to the server, and back (counted apart).
         for c in [i, 4 + i] {
             assert!(

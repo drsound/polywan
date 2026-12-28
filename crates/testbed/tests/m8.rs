@@ -550,7 +550,8 @@ fn as83_route_steps_within_and_beyond_the_settling_period(fam: Family) -> Result
     let gap = Duration::from_secs(2);
     let [host, del, vpn] = steps.replace();
     // At the period's end, and within FR-DISC-5's 1 s of the change that
-    // began it, for the status and for A's route in table T + 1.
+    // began it, for the status and for A's route in table T + 1. The change
+    // is timed by the kernel's notification: its command can return late.
     let within = |what: &str, from: Instant, at: Instant| {
         let after = at.saturating_duration_since(from);
         eprintln!("{fam}: {what} after {after:?}");
@@ -561,7 +562,7 @@ fn as83_route_steps_within_and_beyond_the_settling_period(fam: Family) -> Result
     };
     let mon = t.router().monitor_routing()?;
     steps.run(&t, &[host, del], Duration::from_millis(300))?;
-    let deleted = Instant::now();
+    let deleted = mon.wait_first(&["Deleted default", "dev wana"], Duration::from_secs(2))?;
     wait_not_ready(&t, &f, fam, "gateway_lost", Duration::from_secs(2))?;
     within("not ready", deleted, Instant::now());
     within(
@@ -585,7 +586,7 @@ fn as83_route_steps_within_and_beyond_the_settling_period(fam: Family) -> Result
     let [vpn, back, host] = steps.restore();
     let mon = t.router().monitor_routing()?;
     steps.run(&t, &[vpn], Duration::ZERO)?;
-    let gone = Instant::now();
+    let gone = mon.wait_first(&["Deleted default", VPN], Duration::from_secs(2))?;
     wait_not_ready(&t, &f, fam, "gateway_lost", Duration::from_secs(2))?;
     within("not ready after the VPN's default went", gone, Instant::now());
     within(
@@ -730,8 +731,9 @@ fn as83_retention_across_carrier_loss_rotation_and_restart(fam: Family) -> Resul
     let cursor = f.latest_event()?;
     steps.ip(&t, &format!("route del default via {} dev wana", steps.gw))?;
     wait_ready(&t, &f, fam, "retained", Duration::from_secs(1))?;
+    let mon = t.router().monitor_routing()?;
     steps.ip(&t, &vpn)?;
-    let gone = Instant::now();
+    let gone = mon.wait_first(&["Deleted default", VPN], Duration::from_secs(2))?;
     wait_not_ready(&t, &f, fam, "gateway_lost", Duration::from_secs(2))?;
     assert!(
         gone.elapsed() >= SETTLING - Duration::from_millis(100),
@@ -1509,8 +1511,12 @@ fn as80_injected_resume_cancels_the_running_round_and_probes_every_path() -> Res
     // During one of A's rounds, started at `round` (the captures' times).
     let mark = egress.mark()?;
     let mut round = 0;
+    // The dropped target's request is sent again 1 s into the round: without
+    // it, every burst is a round's start.
     t.wait_for("one of A's rounds", Duration::from_secs(6), || {
-        let a = bursts(&egress.since(&mark)?, Uplink::A, fam);
+        let mut frames = egress.since(&mark)?;
+        frames.retain(|(_, p)| p.dst != Some(target.into()));
+        let a = bursts(&frames, Uplink::A, fam);
         round = a.first().copied().unwrap_or_default();
         Ok(!a.is_empty())
     })?;

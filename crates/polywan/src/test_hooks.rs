@@ -291,12 +291,20 @@ fn stalled(task: &str) -> bool {
             return;
         };
         let read = move || {
-            let names = std::fs::read_to_string(&path).unwrap_or_default();
-            *NAMES.lock().unwrap_or_else(|e| e.into_inner()) = names
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let names: Vec<String> = text
                 .lines()
                 .map(|l| l.trim().to_owned())
                 .filter(|l| !l.is_empty())
                 .collect();
+            let mut current = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+            if *current != names {
+                let line = names.join(" ");
+                *current = names;
+                drop(current);
+                // A scenario waits for it before it goes on.
+                tracing::info!("stall file in effect: {line:?}");
+            }
         };
         // Read once before the first gate: a stall armed
         // before the start is not missed.

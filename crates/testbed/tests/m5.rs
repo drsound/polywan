@@ -4171,8 +4171,9 @@ fn as68_flows_in_place_and_dns_through_the_router() -> Result<()> {
             "udp-send".into(),
             "--src-port".into(),
             old_port.to_string(),
+            // Longer than every wait below: stopped after the capture.
             "--count".into(),
-            "150".into(),
+            "900".into(),
             "--interval-ms".into(),
             "100".into(),
             format!("{sink}:{sink_port}"),
@@ -4187,11 +4188,22 @@ fn as68_flows_in_place_and_dns_through_the_router() -> Result<()> {
     let out = f.reload_cli()?;
     assert!(out.status.success(), "{}", polywan::output_text(&out));
     t.wait_for("the stages", Duration::from_secs(5), || Ok(stages_installed(&t)))?;
+    let mut lan = t.capture(Node::Router, &["lan"], testbed::capture::Direction::In)?;
     let mark = egress.mark()?;
     std::thread::sleep(Duration::from_millis(1500));
     t.udp_send(Node::Client, sink, 41501, 3, Duration::from_millis(5))?;
     std::thread::sleep(Duration::from_millis(300));
     let seen = egress.since(&mark)?;
+    // What the assertion on the old flow is about: it still sends.
+    let offered = lan
+        .since(0)?
+        .iter()
+        .filter(|p| p.dst == Some(sink) && p.sport == Some(old_port))
+        .count();
+    anyhow::ensure!(
+        offered >= 5,
+        "the one-way UDP flow sent {offered} datagrams meanwhile: nothing tested"
+    );
     let report = tcp.stop()?;
     assert!(
         report.error.is_some(),

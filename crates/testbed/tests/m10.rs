@@ -74,6 +74,18 @@ impl Recorder {
             .collect()
     }
 
+    /// Returns once everything sent so far is recorded (the recorder reads
+    /// on a thread of its own, in the order of sending).
+    fn drain(&self, t: &Topology) -> Result<()> {
+        const END: &str = "polywan-testbed: end";
+        let before = self.times(END).len();
+        UnixDatagram::unbound()?.send_to(END.as_bytes(), &self.path)?;
+        t.wait_for("the recorder's last line", Duration::from_secs(10), || {
+            Ok(self.times(END).len() > before)
+        })
+        .map(drop)
+    }
+
     fn keepalives(&self) -> Vec<Instant> {
         self.times("WATCHDOG=1")
     }
@@ -169,6 +181,7 @@ fn as86_each_stalled_task_stops_the_keepalives() -> Result<()> {
         .with_context(|| format!("{task} resumed: {}", f.log()))?;
     }
     f.stop()?;
+    r.drain(&t)?;
     let stopping = *r.times("STOPPING=1").first().context("STOPPING=1")?;
     assert!(
         r.keepalives().iter().all(|k| *k < stopping),
@@ -188,8 +201,7 @@ fn as86_an_overdue_reconciler_wait_stops_the_keepalives() -> Result<()> {
     let (mut f, r, stall) = heartbeat_daemon(&t, &config, Some(USEC))?;
     f.start(&t)?;
     wait_running(&t, &f, &r)?;
-    stall.set("reconciler-op")?;
-    std::thread::sleep(Duration::from_millis(200));
+    stall.set_running(&t, &f, "reconciler-op")?;
     // A drain needs route changes: the Reconciler's next operation.
     let began = Instant::now();
     let socket = f.control_socket().display().to_string();

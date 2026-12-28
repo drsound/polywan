@@ -1439,8 +1439,7 @@ fn as93_a_reload_committed_before_any_pass_is_superseded() -> Result<()> {
     let committed = "the reloaded configuration is committed";
     // The first reload changes the multipath route's weights: its
     // operation stalls in flight (well within its 5 s deadline).
-    stall.set("reconciler-op")?;
-    std::thread::sleep(Duration::from_millis(200));
+    stall.set_running(&t, &f, "reconciler-op")?;
     f.write_config(&config(2, ""))?;
     f.reload()?;
     f.wait_log(&t, "stalled by the test hook", 1, Duration::from_secs(5))

@@ -868,8 +868,9 @@ fn as98_the_configuration_file_changed_but_not_applied() -> Result<()> {
     f.wait_installed(&t)?;
     let running = std::fs::read_to_string(&f.config)?;
     let has = |code: Code| move |s: &serde_json::Value| finding(s, code).is_some();
-    std::fs::write(&f.config, format!("{running}# edited\n"))?;
+    // Before the write: the daemon can see the edit as soon as it is made.
     let edited = Instant::now();
+    std::fs::write(&f.config, format!("{running}# edited\n"))?;
     f.wait_status(
         &t,
         Code::ConfigNotReloaded.as_str(),

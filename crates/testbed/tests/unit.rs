@@ -832,8 +832,7 @@ fn as86_startup_and_stop_stalls_are_bounded_by_their_timeouts() -> Result<()> {
     f.wait_installed(&t)?;
     let unit = f.unit()?;
     keepalive(&t, unit)?;
-    stall.set("stop")?;
-    std::thread::sleep(Duration::from_millis(200));
+    stall.set_running(&t, &f, "stop")?;
     // A stop the daemon begins itself (a SIGTERM not from systemd): its
     // STOPPING=1 disarms the watchdog (3 s), so the stall ends at the stop
     // timeout (5 s), not by the watchdog.

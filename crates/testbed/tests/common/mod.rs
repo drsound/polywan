@@ -567,6 +567,15 @@ impl Stall {
         self.write(&format!("{task}\n"))
     }
 
+    /// [`Stall::set`] while the daemon runs, returning once it has read the
+    /// file: what the scenario does next meets the stall.
+    pub fn set_running(&self, t: &Topology, f: &polywan::Polywan, task: &str) -> Result<()> {
+        let line = format!("stall file in effect: {task:?}");
+        let before = f.log().matches(&line).count();
+        self.set(task)?;
+        f.wait_log(t, &line, before + 1, Duration::from_secs(10)).map(drop)
+    }
+
     pub fn clear(&self) -> Result<()> {
         self.write("")
     }
