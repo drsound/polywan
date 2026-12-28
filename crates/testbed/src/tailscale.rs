@@ -224,11 +224,14 @@ impl Topology {
             &log,
         )?;
         let daemon = Daemon { child, log };
-        // A timeout gives tailscaled's log (seen under load on min: no
-        // socket within 15 s, its log stopped after "logpolicy"), with the
-        // stacks of its goroutines, which Go writes to standard error on
-        // SIGQUIT, to show where its start-up waits.
-        self.wait_for("tailscaled's socket", Duration::from_secs(15), || {
+        // Before it opens its socket, tailscaled runs 20 iptables commands,
+        // one after the other, to remove what an earlier run left: 0.4 s in
+        // all on an idle host, over 15 s when each takes 0.75 s, as nftables
+        // changes can on a loaded one. A timeout gives tailscaled's log,
+        // with the stacks of its goroutines, which Go writes to standard
+        // error on SIGQUIT, to show where its start-up waits.
+        let began = std::time::Instant::now();
+        self.wait_for("tailscaled's socket", Duration::from_secs(60), || {
             during()?;
             Ok(socket.exists())
         })
@@ -249,6 +252,9 @@ impl Topology {
             };
             tail().unwrap_or_else(|e| format!("tailscaled's log unreadable: {e}"))
         })?;
+        if began.elapsed() > Duration::from_secs(15) {
+            eprintln!("MEASURE tailscaled's socket after {:?}", began.elapsed());
+        }
         Ok(Tailscaled { daemon, socket, node })
     }
 

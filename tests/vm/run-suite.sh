@@ -142,6 +142,7 @@ m8 as83_router_advertisements_refresh_shorten_revoke_and_expire
 m8 as83_route_steps_within_and_beyond_the_settling_period
 m10 as85_a_line_back_retries_at_once
 m10 as85_failures_are_retried_until_accepted_as_one_backlog
+m11 as88_31_group_numbers
 "
 # Left out in the virtme-ng guest only, BINARY TEST as above; they run on
 # hosts (the runner's job, the minimum platform's booted Debian 12): AS-72's
