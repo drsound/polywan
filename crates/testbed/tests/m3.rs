@@ -3710,15 +3710,24 @@ fn ks_core_withdrawn_state_passes_only_the_exceptions() -> Result<()> {
 
         // Neighbour discovery (IPv6) or address resolution after a flush,
         // for an authorised flow.
-        let mark = egress.mark()?;
-        r.ip(&format!("{} neigh flush dev wana", fam.flag()))?;
-        let c = t.connect_to(Node::Client, &web[..1], 1, false, timeout)?;
-        assert_eq!(c[0].outcome, Outcome::Ok, "{fam}: after the flush {c:?}");
-        let seen = egress.since(&mark)?;
         let resolution = |p: &testbed::capture::Packet| match fam {
             Family::V4 => p.kind == testbed::capture::Kind::Arp,
             Family::V6 => p.icmp_type == Some(135),
         };
+        // What the provider sends right after a flush (a solicitation, a
+        // Router Advertisement) tells the router the gateway's address,
+        // which it then has no reason to ask for: flushed again.
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            let mark = egress.mark()?;
+            r.ip(&format!("{} neigh flush dev wana", fam.flag()))?;
+            let c = t.connect_to(Node::Client, &web[..1], 1, false, timeout)?;
+            assert_eq!(c[0].outcome, Outcome::Ok, "{fam}: after the flush {c:?}");
+            seen = egress.since(&mark)?;
+            if seen.iter().any(|(u, p)| *u == Uplink::A && resolution(p)) {
+                break;
+            }
+        }
         assert!(
             seen.iter().any(|(u, p)| *u == Uplink::A && resolution(p)),
             "{fam}: {}",
