@@ -1067,6 +1067,13 @@ fn as70_a_bootstrap_window_lets_wireguard_resolve_its_endpoint() -> Result<()> {
     t.router().nft(
         "table inet wgnat {\n  chain post {\n    type nat hook postrouting priority 100; policy accept;\n    oifname \"wg0\" masquerade\n  }\n}\n",
     )?;
+    // The overlay's rules come after the nftables change that lets the
+    // handshake out (FR-REC-2), with a listing of the table in between (up
+    // to 0.9 s on a loaded host); until then the kill switch rejects the
+    // LAN's traffic.
+    t.wait_for("the overlay default", Duration::from_secs(10), || {
+        Ok(polywan_rules(&t, fam)?.iter().any(|r| r.starts_with("1584:")))
+    })?;
     let dsts = servers(fam, 1, 3, TCP_PORT);
     let r = t.connect_to(Node::Client, &dsts, 3, false, Duration::from_secs(3))?;
     assert!(through_tunnel(&r), "through the tunnel under the kill switch: {r:?}");
@@ -1993,7 +2000,9 @@ fn a_change_of_the_offload_objects_alone_keeps_the_kill_switch_record() -> Resul
     };
     let state = |want: &'static str| move |s: &serde_json::Value| s["offload"]["state"] == want;
     f.wait_status(&t, "offload active", Duration::from_secs(10), state("active"))?;
-    assert!(flowtable()?);
+    // The status may say so while a change of the objects is being applied,
+    // the old flowtable removed first.
+    t.wait_for("the objects present", Duration::from_secs(5), flowtable)?;
     let before = core_handles(&t)?;
     let server = testbed::plan::server(fam, 1);
     assert_eq!(router_tcp(&t, &format!("{server}:8080"))?, Outcome::Refused);

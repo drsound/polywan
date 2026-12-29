@@ -31,6 +31,20 @@ impl Daemon {
     }
 }
 
+/// The last 64 KiB of the log at `path`, for a failure's report.
+fn log_tail(path: &std::path::Path) -> String {
+    use std::io::{Read as _, Seek as _};
+    let tail = || -> std::io::Result<String> {
+        let mut f = fs::File::open(path)?;
+        let len = f.metadata()?.len();
+        f.seek(std::io::SeekFrom::Start(len.saturating_sub(64 * 1024)))?;
+        let mut b = Vec::new();
+        f.take(64 * 1024).read_to_end(&mut b)?;
+        Ok(String::from_utf8_lossy(&b).into_owned())
+    };
+    tail().unwrap_or_else(|e| format!("{} unreadable: {e}", path.display()))
+}
+
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -138,7 +152,10 @@ impl Topology {
             .spawn("headscale", ["-c", config.to_str().context("path")?, "serve"], &log)?;
         let daemon = Daemon { child, log };
         let socket = dir.join("headscale.sock");
-        self.wait_for("headscale's socket", Duration::from_secs(15), || Ok(socket.exists()))?;
+        // 60 s as for tailscaled's: a test host stood still for 18 s once
+        // (2026-12-28).
+        self.wait_for("headscale's socket", Duration::from_secs(60), || Ok(socket.exists()))
+            .with_context(|| log_tail(&daemon.log))?;
         self.headscale_cli(&config, &["users", "create", "tb"])?;
         let users: serde_json::Value =
             serde_json::from_str(&self.headscale_cli(&config, &["users", "list", "-o", "json"])?)?;
@@ -240,17 +257,8 @@ impl Topology {
             if pid.is_some_and(|p| nix::sys::signal::kill(p, nix::sys::signal::Signal::SIGQUIT).is_ok()) {
                 std::thread::sleep(Duration::from_secs(1));
             }
-            // The log's last 64 KiB, where the stacks are.
-            let tail = || -> std::io::Result<String> {
-                use std::io::{Read as _, Seek as _};
-                let mut f = fs::File::open(&daemon.log)?;
-                let len = f.metadata()?.len();
-                f.seek(std::io::SeekFrom::Start(len.saturating_sub(64 * 1024)))?;
-                let mut b = Vec::new();
-                f.take(64 * 1024).read_to_end(&mut b)?;
-                Ok(String::from_utf8_lossy(&b).into_owned())
-            };
-            tail().unwrap_or_else(|e| format!("tailscaled's log unreadable: {e}"))
+            // The stacks are at the log's end.
+            log_tail(&daemon.log)
         })?;
         if began.elapsed() > Duration::from_secs(15) {
             eprintln!("MEASURE tailscaled's socket after {:?}", began.elapsed());
@@ -310,7 +318,16 @@ impl Topology {
         self.tailscale(
             &exit,
             &up_args(&hs.address_url, hs, "exit", &["--advertise-exit-node"], 60),
-        )?;
+        )
+        // Over 60 s several times on a loaded host (2026-12-28 and 29),
+        // before PolyWAN's start: the logs say which of the two waited.
+        .with_context(|| {
+            format!(
+                "== the exit node's tailscaled\n{}\n== headscale\n{}",
+                log_tail(&exit.daemon.log),
+                log_tail(&hs._daemon.log)
+            )
+        })?;
         eprintln!("MEASURE the exit node logged in after {:?}", began.elapsed());
         let nodes: serde_json::Value =
             serde_json::from_str(&self.headscale_cli(&hs.config, &["nodes", "list", "-o", "json"])?)?;
