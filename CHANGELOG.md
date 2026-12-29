@@ -2,6 +2,19 @@
 
 The notable changes of every PolyWAN release. Versions follow [Semantic Versioning](https://semver.org/): from 2.1 on, within a major version, the configuration, the command line, the `/v1` API and the metric names stay compatible; 2.1.0 is the one release of 2.x that changed them (see its entry). Fault Tolerant Router 1.x, the Ruby daemon, has no entries here; it is preserved on the `legacy/ruby` branch.
 
+## 2.1.1 (2026-12-30)
+
+A corrective release: a security update of the D-Bus library. Nothing changes in the configuration, the command line, the API or the state files, so upgrade from 2.1.0 by installing the new package ([upgrades](docs/installation.md#upgrades-and-downgrades)).
+
+### Fixed
+
+- The D-Bus library (zbus) is updated from 6.3.0 to 6.9.0 for the security advisory [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724). On systems with dbus-broker, or with dbus-daemon before 1.13, any local user could interrupt one of PolyWAN's D-Bus connections with a single message. The daemon reconnects on its own, but repeated messages could keep interrupting it. PolyWAN uses D-Bus to read the state of NetworkManager and systemd-resolved and, for local policies on services, slices and launched programs, to talk to systemd. It checks the lines, switches between them and enforces the kill switch without D-Bus.
+
+### Documentation
+
+- An overlay's WireGuard tunnel can move to another active line on its own when WireGuard retries a handshake, even with every line healthy; the connections inside it continue ([VPNs and the kill switch](docs/vpns-and-kill-switch.md)).
+- If the log goes to a file and its disk stops responding, the daemon stops working until the disk responds again. The packaged unit uses the systemd journal, which buffers thousands of lines ([installation](docs/installation.md#without-systemd)).
+
 ## 2.1.0 (2026-12-27)
 
 PolyWAN 2.1 extends 2.0 from the uplinks to the whole path of a connection. It adds VPNs that PolyWAN routes into, a kill switch that keeps their traffic inside them, policies for the machine's own services, programs and applications, accelerated forwarding, the recovery of UDP flows from a failed line, and routing on machines without downlinks. This is the one release of 2.x that breaks compatibility in the configuration, the command line, the API and a metric label, and it does not read 2.0 state. Read [Changes from 2.0](#changes-from-20) before upgrading.

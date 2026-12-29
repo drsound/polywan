@@ -1,6 +1,6 @@
 # PolyWAN configuration: two uplinks and a LAN. Every key and its default is
 # in the configuration reference,
-# https://github.com/drsound/polywan/blob/v2.1.0/docs/configuration.md, and
+# https://github.com/drsound/polywan/blob/v2.1.1/docs/configuration.md, and
 # the recipes in docs/recipes show more uplinks, several downlinks, VPNs and
 # policies. Durations are written like "5s" or "500ms". Check a change with
 # `polywan check-config`.

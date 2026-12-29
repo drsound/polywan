@@ -69,7 +69,7 @@ The details are in [How PolyWAN works](docs/how-it-works.md).
 On Debian or Ubuntu, download the package for your architecture from the releases page, then:
 
 ```sh
-apt install ./polywan_2.1.0-1_amd64.deb
+apt install ./polywan_2.1.1-1_amd64.deb
 install -D -m 0600 /usr/share/doc/polywan/examples/config.toml /etc/polywan/config.toml
 # edit /etc/polywan/config.toml: your uplinks, and on a router your downlinks
 polywan check-config
