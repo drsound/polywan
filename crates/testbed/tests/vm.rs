@@ -3096,8 +3096,11 @@ fn vm_as85_delayed_email_survives_a_restart_and_a_reboot() {
     // startup by FR-MAIL-5, that outage's summary, which carries the
     // delayed changes) holding the changes since the first drain, oldest
     // first (both drain/undrain pairs, the restart's and the reboot's
-    // daemon_stopping and daemon_started), and nothing else separately;
-    // then nothing is delayed and `email_failing` is gone.
+    // daemon_stopping and daemon_started), and none of them separately;
+    // after an outage's summary only, an ordinary notification of later
+    // changes may follow (a line back after the batch that carries
+    // `outage_ended` closed, FR-MAIL-5); then nothing is delayed and
+    // `email_failing` is gone.
     each_where(
         "vm_as85_delayed_email_survives_a_restart_and_a_reboot",
         |c| c.mode == Mode::Router,
@@ -3128,24 +3131,16 @@ fn vm_as85_delayed_email_survives_a_restart_and_a_reboot() {
             );
 
             m.sh(&format!("rm -f {MAIL_FAIL}"))?;
-            let mails = m.wait_for(
+            m.wait_for(
                 "the delayed message accepted",
                 Duration::from_secs(20 * 60),
                 Duration::from_secs(5),
-                || {
-                    let v = accepted_mail(m)?;
-                    Ok((!v.is_empty()).then_some(v))
-                },
+                || Ok((!accepted_mail(m)?.is_empty()).then_some(())),
             )?;
-            // Nothing else follows separately.
+            // What follows within 30 s is judged with it.
             m.sleep(Duration::from_secs(30));
-            let mails2 = accepted_mail(m)?;
-            ensure!(
-                mails2.len() == 1 && mails.len() == 1,
-                "accepted: {:?}",
-                mails2.iter().map(|x| x.subject.as_str()).collect::<Vec<_>>()
-            );
-            let mail = &mails2[0];
+            let mails = accepted_mail(m)?;
+            let (mail, later) = mails.split_first().context("no accepted message")?;
             // An outage during the reboot (no path up when PolyWAN starts)
             // turns the delayed message into the outage's summary, which
             // carries the delayed changes (docs/email.md, "Outages").
@@ -3175,6 +3170,31 @@ fn vm_as85_delayed_email_survives_a_restart_and_a_reboot() {
             ];
             let seen: Vec<&str> = changes.iter().map(|(_, t)| *t).filter(|t| wanted.contains(t)).collect();
             ensure!(seen == wanted, "changes {seen:?}, wanted {wanted:?}:\n{}", mail.body);
+            // Only after a summary, and only later changes: none of the
+            // delayed ones, of the outage's or of the summary's (a change
+            // line starts with its time, so an equal line is the same event).
+            ensure!(
+                later.is_empty() || mail.subject.starts_with("PolyWAN outage summary"),
+                "accepted: {:?}",
+                mails.iter().map(|x| x.subject.as_str()).collect::<Vec<_>>()
+            );
+            for x in later {
+                ensure!(
+                    x.subject.starts_with("PolyWAN notification")
+                        && !change_types(&x.body)
+                            .iter()
+                            .any(|(_, t)| wanted.contains(t) || t.starts_with("outage_"))
+                        && !x
+                            .body
+                            .lines()
+                            .any(|l| l.starts_with(|c: char| c.is_ascii_digit()) && mail.body.lines().any(|s| s == l)),
+                    "after the summary, {:?}:\n{}\nthe summary:\n{}",
+                    x.subject,
+                    x.body,
+                    mail.body
+                );
+                eprintln!("{}: later changes, after the summary:\n{}", m.name(), x.body);
+            }
             eprintln!("{}: the delayed message:\n{}", m.name(), mail.body);
             m.wait_for(
                 "nothing delayed and no email_failing",
