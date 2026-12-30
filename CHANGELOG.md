@@ -2,6 +2,18 @@
 
 The notable changes of every PolyWAN release. Versions follow [Semantic Versioning](https://semver.org/): from 2.1 on, within a major version, the configuration, the command line, the `/v1` API and the metric names stay compatible; 2.1.0 is the one release of 2.x that changed them (see its entry). Fault Tolerant Router 1.x, the Ruby daemon, has no entries here; it is preserved on the `legacy/ruby` branch.
 
+## 2.1.2 (2026-12-30)
+
+A corrective release: a second security update of the D-Bus library, for an advisory published on the eve of 2.1.1. Nothing changes in the configuration, the command line, the API or the state files, so upgrade from 2.1.0 or 2.1.1 by installing the new package ([upgrades](docs/installation.md#upgrades-and-downgrades)).
+
+### Fixed
+
+- The D-Bus library (zbus) is updated from 6.9.0 to 6.10.0 for the security advisory [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740). A local user allowed to send messages to PolyWAN on the system bus could interrupt one of its D-Bus connections with a single invalid message, if the bus passes it on; dbus-daemon, which Debian and Ubuntu use, passes on some. The daemon reconnects on its own, but repeated messages could keep interrupting it. The advisory also describes messages that use up memory in programs that offer a service on D-Bus; PolyWAN offers none, but an effect on it was not ruled out. PolyWAN checks the lines, switches between them and enforces the kill switch without D-Bus.
+
+### Documentation
+
+- After an outage, changes that happen shortly after its end, such as another path recovering a few seconds later, can follow the outage summary in an ordinary notification ([email](docs/email.md#outages)).
+
 ## 2.1.1 (2026-12-30)
 
 A corrective release: a security update of the D-Bus library. Nothing changes in the configuration, the command line, the API or the state files, so upgrade from 2.1.0 by installing the new package ([upgrades](docs/installation.md#upgrades-and-downgrades)).

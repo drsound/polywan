@@ -13,7 +13,7 @@ body:
     attributes:
       label: Version
       description: The output of `polywan --version`.
-      placeholder: polywan 2.1.1
+      placeholder: polywan 2.1.2
     validations:
       required: true
   - type: dropdown
