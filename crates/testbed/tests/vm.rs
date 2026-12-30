@@ -423,7 +423,9 @@ fn balancing(m: &Machine, devices: &[&str], when: &str) -> Result<ServiceStatus>
 /// there `nft` runs exceed their 10 s deadline for a minute or two after a
 /// start (`apply_failed`, retried), and the balancing routes are in place
 /// before the ruleset that lets the traffic through, so a traffic check
-/// right after [`balancing`] can time out. Elsewhere nothing to wait for.
+/// right after [`balancing`] can time out. The daemon can also leave a
+/// status request without an answer there: printed, and asked again within
+/// the same bound. Elsewhere nothing to wait for.
 fn applied_if_slow(m: &Machine, when: &str) -> Result<()> {
     if m.scaled(Duration::from_secs(1)) <= Duration::from_secs(1) {
         return Ok(());
@@ -435,7 +437,12 @@ fn applied_if_slow(m: &Machine, when: &str) -> Result<()> {
         Duration::from_secs(45),
         Duration::from_secs(2),
         || {
-            let s = guest_status(m)?;
+            let answer: ServiceStatus = m.op("installed.status", &())?;
+            let Some(s) = answer.status else {
+                last = serde_json::json!({ "no status": answer.error, "unit": answer.active });
+                eprintln!("{}: {when}, asked again: {last}", m.name());
+                return Ok(None);
+            };
             let g = &s["daemon"]["generation"];
             last = serde_json::json!({ "status": s["status"]["state"], "reasons": s["status"]["reasons"], "generation": g });
             Ok((g["applied"].as_u64().is_some() && g["applied"] == g["desired"]).then_some(()))
