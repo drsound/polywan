@@ -3369,15 +3369,16 @@ fn wrong_uplink_counter(t: &Topology) -> Result<()> {
 }
 
 /// State for an AS-27 failure message.
-fn diagnose(t: &Topology, f: &polywan::Polywan, faults: &Faults, k: usize) -> String {
+fn diagnose(t: &Topology, f: &polywan::Polywan, faults: &Faults, fam: Family, k: usize) -> String {
     let log = f.log();
-    let tail: Vec<&str> = log.lines().rev().take(40).collect();
+    let tail: Vec<&str> = log.lines().rev().take(200).collect();
     format!(
-        "after {k} steps\nsteps: {:#?}\nmembers: {:?}\nC's path route: {:?}\nrules:\n{}\ndaemon log (tail):\n{}",
+        "after {k} steps\nsteps: {:#?}\nmembers: {:?}\nC's path route: {:?}\nrules:\n{}\nstatus: {}\ndaemon log (tail):\n{}",
         faults.steps(),
-        balancing_members(t, Family::V4),
-        path_route(t, Family::V4, 1003),
-        polywan_rules(t, Family::V4).map(|r| r.join("\n")).unwrap_or_default(),
+        balancing_members(t, fam),
+        path_route(t, fam, 1003),
+        polywan_rules(t, fam).map(|r| r.join("\n")).unwrap_or_default(),
+        f.status().unwrap_or_default(),
         tail.into_iter().rev().collect::<Vec<_>>().join("\n")
     )
 }
@@ -3564,7 +3565,7 @@ fn as27_failure_after_each_step(fam: Family) -> Result<()> {
                 timeout,
                 || Ok(faults.injected() || done()?),
             )
-            .with_context(|| diagnose(&t, &f, &faults, k))?;
+            .with_context(|| diagnose(&t, &f, &faults, fam, k))?;
             let injected = faults.injected();
             if injected {
                 // Hold the partial generation under new connections (with A
@@ -3588,7 +3589,7 @@ fn as27_failure_after_each_step(fam: Family) -> Result<()> {
                     t.leaks(Family::V4)?,
                     t.leaks(Family::V6)?,
                     t.router().ip("-6 route show table main").unwrap_or_default(),
-                    diagnose(&t, &f, &faults, k)
+                    diagnose(&t, &f, &faults, fam, k)
                 );
                 assert_eq!(counter_value(&t, "wrong")?, 0, "INV-2, {change:?} after {k} steps");
                 // A failure injected only into an application of the
@@ -3609,14 +3610,14 @@ fn as27_failure_after_each_step(fam: Family) -> Result<()> {
                         recovered + 1,
                         Duration::from_secs(70),
                     )
-                    .with_context(|| diagnose(&t, &f, &faults, k))?;
+                    .with_context(|| diagnose(&t, &f, &faults, fam, k))?;
                 }
                 t.wait_for(
                     &format!("{change:?} applied after the retry"),
                     Duration::from_secs(30),
                     &done,
                 )
-                .with_context(|| diagnose(&t, &f, &faults, k))?;
+                .with_context(|| diagnose(&t, &f, &faults, fam, k))?;
             }
             faults.disarm()?;
             assert_eq!(leaks()?, 0, "INV-3, {change:?} after {k} steps");
@@ -3633,7 +3634,14 @@ fn as27_failure_after_each_step(fam: Family) -> Result<()> {
                 }
                 Change::ReconnectC => {}
             }
-            wait_members(&t, fam, &all, timeout)?;
+            // Seen to time out once in the public CI, IPv6, probably with C
+            // added back after RemoveC (2 to 3 s otherwise), 2026-12-30.
+            wait_members(&t, fam, &all, timeout).with_context(|| {
+                format!(
+                    "back to the base state, {change:?} {}",
+                    diagnose(&t, &f, &faults, fam, k)
+                )
+            })?;
             // Every kind of traffic was exchanging data at this position.
             let reports: Vec<_> = flows.into_iter().map(|f| f.stop()).collect::<Result<_>>()?;
             for r in &reports {
