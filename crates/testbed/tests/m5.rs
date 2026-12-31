@@ -2576,6 +2576,65 @@ fn window_left(t: &Topology) -> Result<Option<u64>> {
         .map(|s| s * 1000))
 }
 
+/// wg0's open bootstrap window listed once, in [`testbed::capture::now_ms`]'s
+/// milliseconds: the times around the listing, the element's remaining time
+/// (whole seconds, rounded down) and the daemon's deadline from the status.
+struct Listed {
+    from: i64,
+    to: i64,
+    left: i64,
+    until: i64,
+}
+
+impl Listed {
+    /// How far two readings of the same deadline may disagree on a loaded
+    /// host: the status gives it on the wall clock.
+    const SLACK: i64 = 1000;
+
+    /// How late the kernel may end the element. The daemon computes the
+    /// remaining time before `nft` runs, the kernel counts it from the
+    /// element's creation, so each application ends it late by what it
+    /// took, and the next one puts it back: two listings can differ by
+    /// seconds more than the time between them (a reload's nft slowed to
+    /// 2.5 s, 2026-12-31: 5 s in 2.1 s).
+    const LATE: i64 = 5000;
+
+    fn of(t: &Topology, f: &polywan::Polywan, what: &str) -> Result<Listed> {
+        let now = || i64::try_from(testbed::capture::now_ms());
+        let from = now()?;
+        let left = window_left(t)?.with_context(|| format!("the window {what}"))?;
+        let to = now()?;
+        let s = f.status()?;
+        let until = window_of(&s, "wg0")["until"]
+            .as_str()
+            .and_then(::polywan::events::parse_rfc3339)
+            .with_context(|| format!("the window open in the status {what}: {s}"))?;
+        let ahead = until.duration_since(std::time::SystemTime::now())?;
+        Ok(Listed {
+            from,
+            to,
+            left: i64::try_from(left)?,
+            until: now()? + i64::try_from(ahead.as_millis())?,
+        })
+    }
+
+    /// The window ends at `until`, in the daemon and in the kernel.
+    fn assert_ends_at(&self, until: i64, what: &str) {
+        let moved = self.until - until;
+        assert!(
+            moved.abs() <= Listed::SLACK,
+            "{what}: the daemon's deadline moved by {moved} ms"
+        );
+        let earliest = self.from + self.left - self.until;
+        let latest = self.to + self.left + 1000 - self.until;
+        assert!(
+            latest >= -Listed::SLACK && earliest <= Listed::LATE,
+            "{what}: the element ends {earliest} to {latest} ms after the daemon's deadline, with {} ms left",
+            self.left
+        );
+    }
+}
+
 /// The status's bootstrap window of `overlay`.
 fn window_of<'a>(s: &'a serde_json::Value, overlay: &str) -> &'a serde_json::Value {
     s["kill_switch"]["bootstrap"]
@@ -2641,22 +2700,21 @@ fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
     )?;
     // The event comes with the decision, the element with the next
     // application: under the gate's load an nft run takes 1 to 2 s
-    // (measured on min, 2026-11-08), more than the 2 s this waited.
-    t.wait_for("the window's element", Duration::from_secs(5), || {
+    // (measured on min, 2026-11-08), and one of offload's can come first.
+    t.wait_for("the window's element", Duration::from_secs(20), || {
         Ok(window_left(&t)?.is_some())
     })?;
-    let first = window_left(&t)?.context("the window's element")?;
-    assert!((100_000..=120_000).contains(&first), "{first}");
+    let first = Listed::of(&t, &f, "at its opening")?;
+    assert!((100_000..=120_000).contains(&first.left), "{}", first.left);
+    let until = first.until;
+    first.assert_ends_at(until, "at its opening");
+    // A timeout started again would end this much late: more than LATE.
+    std::thread::sleep(Duration::from_secs(10));
     // A table replacement keeps its remaining time.
     let policy = "[[policy]]\nname = \"web\"\nuplink = \"a\"\nprotocol = \"tcp\"\ndestination_port = 8443\n";
-    f.write_config(&config(policy))?;
-    let out = f.reload_cli()?;
-    assert!(out.status.success(), "{}", polywan::output_text(&out));
-    let again = window_left(&t)?.context("the window after the replacement")?;
-    assert!(again <= first && again + 10_000 >= first, "{first} then {again}");
+    f.reload_with(&config(policy))?;
+    Listed::of(&t, &f, "after the replacement")?.assert_ends_at(until, "after the replacement");
     // Readiness lost and regained: the same window.
-    let before = window_left(&t)?.context("the window before the outage")?;
-    let outage = Instant::now();
     for u in [Uplink::A, Uplink::B] {
         t.carrier_down(u)?;
     }
@@ -2667,12 +2725,7 @@ fn as70_the_bootstrap_window_lifecycle() -> Result<()> {
     wait_members(&t, fam, &["wana", "wanb"], Duration::from_secs(20))?;
     let s = f.status()?;
     assert_eq!(window_of(&s, "wg0")["state"], "open", "{s}");
-    let left = window_left(&t)?.context("the window after the outage")?;
-    let spent = u64::try_from(outage.elapsed().as_millis())?;
-    assert!(
-        left <= before && before - left <= spent + 2000,
-        "{before} then {left} after {spent} ms"
-    );
+    Listed::of(&t, &f, "after the outage")?.assert_ends_at(until, "after the outage");
     // An open TCP DNS connection loses the exception at the closing.
     let flag = t.dir().join("dns-flag");
     let log = t.dir().join("dns-tcp.log");
@@ -6226,9 +6279,16 @@ fn as70_the_window_serves_a_tunnel_whose_routes_come_first() -> Result<()> {
     };
     routes_first(&t)?;
     t.wait_for("the window", Duration::from_secs(10), || Ok(window_left(&t)?.is_some()))?;
-    f.wait_status(&t, "waiting for its endpoint", Duration::from_secs(5), |s| {
-        overlay(s)["waiting"] == "waiting_for_endpoint"
-    })?;
+    // Shown once the transport's element is applied: with the tunnel's
+    // routes late, in an nft run of its own after the window's (injected,
+    // 2026-12-31: 5.2 s with runs of 5 s).
+    let waits = |f: &polywan::Polywan, what: &str| {
+        f.wait_status(&t, what, Duration::from_secs(20), |s| {
+            overlay(s)["waiting"] == "waiting_for_endpoint"
+        })
+        .with_context(|| format!("overlays: {}\n{}", f.status().unwrap_or_default()["overlays"], f.log()))
+    };
+    waits(&f, "waiting for its endpoint")?;
     let server = testbed::plan::dns_server(fam).to_string();
     let lookup = |t: &Topology| {
         t.router()
@@ -6254,14 +6314,10 @@ fn as70_the_window_serves_a_tunnel_whose_routes_come_first() -> Result<()> {
     )?;
 
     // Strict mode: the same order blocks the DNS; the wait is info.
-    f.write_config(&config(false))?;
-    let out = f.reload_cli()?;
-    assert!(out.status.success(), "{}", polywan::output_text(&out));
+    f.reload_with(&config(false))?;
     t.router().ip("link del wg0")?;
     routes_first(&t)?;
-    f.wait_status(&t, "waiting for its endpoint again", Duration::from_secs(5), |s| {
-        overlay(s)["waiting"] == "waiting_for_endpoint"
-    })?;
+    waits(&f, "waiting for its endpoint again")?;
     // A protected state (AS-68): nothing of the router's or the downlink's
     // ordinary traffic leaves through the lines while the overlay waits.
     let mut egress = t.capture_uplinks()?;

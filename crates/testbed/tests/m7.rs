@@ -446,11 +446,11 @@ fn as73_a_forwarding_move_after_ageing_retires() -> Result<()> {
     // 3 s: the bridge removes an entry within a few seconds more.
     let t = bridge_downlink(Some(300))?;
     let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
-    let completed = "offload retirement completed: cause neighbour";
     let mac = "02:00:00:00:00:51";
     // The entry named by the daemon's log when it retires; other
     // neighbours may retire meanwhile.
-    let named = || f.log().matches("mac: [2, 0, 0, 0, 0, 81]").count();
+    let entry = "mac: [2, 0, 0, 0, 0, 81]";
+    let named = || f.log().matches(entry).count();
     let learn = |port: &str| {
         t.router()
             .sh(&format!("bridge fdb replace {mac} dev {port} master dynamic"))
@@ -460,12 +460,36 @@ fn as73_a_forwarding_move_after_ageing_retires() -> Result<()> {
             Ok(!fdb_holds(&t, mac)?)
         })
     };
-    let before = f.log().matches(completed).count();
+    // The start's late events first: a completed retirement is logged with
+    // the cause of its batch's first event (injected, 2026-12-31: a route
+    // change just before the entry). One may still come with the entry, so
+    // what counts is a retirement begun after the entry's own event.
+    wait_quiet(&t, &f)?;
+    let quiet = f.log().len();
     // Without VLAN filtering the bridge adds an entry for VLAN 0 and one
     // for the port's VLAN 1: one batch or two.
     learn("lan-client")?;
-    f.wait_log(&t, completed, before + 1, Duration::from_secs(2))
-        .context("an unknown entry")?;
+    let retired = || {
+        let log = f.log();
+        let mut rest = log.get(quiet..).unwrap_or_default();
+        [
+            entry,
+            "offload retirement event: cause neighbour",
+            "offload retirement begins",
+            "offload retirement completed",
+        ]
+        .iter()
+        .all(|step| {
+            let at = rest.find(step);
+            rest = &rest[at.unwrap_or_default()..];
+            at.is_some()
+        })
+    };
+    // Up to two retirements in a row, each of two or three nft runs.
+    t.wait_for("an unknown entry's retirement", Duration::from_secs(20), || {
+        Ok(retired())
+    })
+    .with_context(|| log_tail(&f))?;
     wait_quiet(&t, &f)?;
     let learnt = named();
     assert!(learnt >= 1, "{}", f.log());
