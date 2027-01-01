@@ -5133,6 +5133,11 @@ impl Daemon {
                     }
                 }
             }
+            Neighbours::Unresolved(gone) => {
+                if let Some(r) = &rt.resolver {
+                    r.ask(gone.into_iter().map(|a| (a, self.system.is_gateway(&a))));
+                }
+            }
         }
         if retires {
             self.offload_event(Cause::Neighbour);
@@ -5210,6 +5215,11 @@ impl Daemon {
                 rt.neigh = crate::offload::neigh::Cache::default();
                 rt.neigh_synced = false;
                 rt.neigh_watched = watched.clone();
+                rt.resolver = rt
+                    .kernel
+                    .as_ref()
+                    .is_none_or(crate::offload::kernel::Release::flowtable_skips_resolution)
+                    .then(|| crate::offload::resolve::Resolver::spawn(&runtime));
                 rt.neigh_task = Some(crate::netlink::neigh::Handle::spawn(
                     &runtime,
                     RECEIVE_BUFFER,
@@ -5223,6 +5233,7 @@ impl Daemon {
             }
             (Some(_), false) => {
                 rt.neigh_task = None;
+                rt.resolver = None;
                 rt.neigh.reset();
                 rt.neigh_synced = false;
                 rt.neigh_watched.clear();

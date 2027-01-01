@@ -106,6 +106,15 @@ impl Release {
         (major, minor) < (6, 19)
     }
 
+    /// Whether the flowtable sends to its next hop without resolving the
+    /// neighbour or marking it used ([`super::resolve`]): since 6.19 it
+    /// copies the entry's address instead of calling `neigh_xmit`.
+    /// Measured: 6.12.111 resolves, 7.1.13 and 7.2.6 do not.
+    pub fn flowtable_skips_resolution(&self) -> bool {
+        let (major, minor, _) = self.version;
+        (major, minor) >= (6, 19)
+    }
+
     /// The release to reach within this series' stable releases: `None`
     /// when no release of the series qualifies (6.2 to 6.4) or the series
     /// is 6.6 or later.

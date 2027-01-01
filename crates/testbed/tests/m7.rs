@@ -416,6 +416,150 @@ fn as73_a_neighbours_new_address_retires() -> Result<()> {
     Ok(())
 }
 
+/// AS-73 (part, FR-OFL-12, both families): accelerated connections go on
+/// when the client's neighbour entry goes, which from Linux 6.19 the
+/// flowtable does not resolve again: PolyWAN asks the kernel to. Removed
+/// by hand here, as the kernel's collection removes it on a network with
+/// many neighbours; then with the client silent for 4 s, past the
+/// kernel's own attempts.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_a_neighbour_that_goes_is_resolved_again() -> Result<()> {
+    let t = build();
+    let dsts = [Family::V4, Family::V6].map(|f| plan::server(f, 2));
+    let flows = lan_flows(&t, &dsts)?;
+    let both = [Family::V4, Family::V6];
+    let f = start(&t, &polywan::config(&ab(), &both, &HealthSpec::fast(), "", ""))?;
+    let forget = || {
+        both.iter().try_for_each(|family| {
+            let client = lan_client(*family);
+            t.router().sh(&format!("ip neigh del {client} dev lan")).map(|_| ())
+        })
+    };
+    for (silence, gap) in [(0, 1500), (4, 8500)] {
+        let mut running = Vec::new();
+        for d in dsts {
+            running.push((d, t.start_flow(Node::Client, d, Duration::from_millis(50))?));
+            flows.wait(&t, d, true, Duration::from_secs(10))?;
+        }
+        wait_quiet(&t, &f)?;
+        if silence > 0 {
+            t.ns(Node::Client).sh("nft 'table netdev silent { \
+                 chain in { type filter hook ingress device lan priority 0; policy drop; }; }'")?;
+        }
+        forget()?;
+        std::thread::sleep(Duration::from_secs(silence));
+        if silence > 0 {
+            t.ns(Node::Client).sh("nft delete table netdev silent")?;
+        }
+        std::thread::sleep(Duration::from_secs(5));
+        for (d, flow) in running {
+            let r = flow.stop()?;
+            assert!(
+                r.continuous(Duration::from_millis(gap)),
+                "{d}, the client silent for {silence} s: {r:?}\n{}",
+                log_tail(&f)
+            );
+        }
+    }
+    Ok(())
+}
+
+/// AS-73 (part, FR-OFL-12): a client behind a downstream router, whose
+/// route the view does not keep (private, of `main`, through a downlink):
+/// the neighbour that goes is the router, at neither end of the
+/// connection. Then a static entry made right after the deletion stays
+/// permanent: resolving it again would make it dynamic.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_a_downstream_router_is_resolved_again_and_a_static_entry_kept() -> Result<()> {
+    let t = build();
+    let (client, routed) = (lan_client(Family::V4), "10.20.0.5");
+    t.ns(Node::Client).sh(&format!(
+        "ip addr add {routed}/32 dev lo && ip route change default via {} dev lan src {routed}",
+        plan::LAN_ROUTER_V4
+    ))?;
+    t.router()
+        .sh(&format!("ip route add 10.20.0.0/16 via {client} dev lan"))?;
+    let d = plan::server(Family::V4, 2);
+    let point = tcp_point("lan", "lan", routed.parse()?, d);
+    let flows = Flows::new(&t, vec![(d, vec![point])])?;
+    let f = start(&t, &polywan::config(&ab(), &[Family::V4], &HealthSpec::fast(), "", ""))?;
+    let flow = t.start_flow(Node::Client, d, Duration::from_millis(50))?;
+    flows.wait(&t, d, true, Duration::from_secs(10))?;
+    wait_quiet(&t, &f)?;
+    t.router().sh(&format!("ip neigh del {client} dev lan"))?;
+    std::thread::sleep(Duration::from_secs(4));
+    let link: serde_json::Value = serde_json::from_str(&t.ns(Node::Client).sh("ip -j link show lan")?)?;
+    let mac = link[0]["address"].as_str().context("the client's address")?;
+    t.router().sh(&format!(
+        "ip neigh del {client} dev lan; ip neigh replace {client} lladdr {mac} nud permanent dev lan"
+    ))?;
+    std::thread::sleep(Duration::from_secs(2));
+    let entry = t.router().sh(&format!("ip neigh show {client} dev lan"))?;
+    assert!(entry.contains("PERMANENT"), "{entry}\n{}", log_tail(&f));
+    let r = flow.stop()?;
+    let went_on = r.continuous(Duration::from_millis(1500));
+    assert!(went_on, "{r:?}\n{}", log_tail(&f));
+    Ok(())
+}
+
+/// AS-73 (part, FR-OFL-12, both families): accelerated connections go on
+/// when the kernel itself collects the client's neighbour entry. The
+/// collection begins at 128 neighbours and removes an entry 60 s after its
+/// last use: an idle neighbour goes and is not asked for, the client of
+/// accelerated connections comes back. Only where the flowtable does not
+/// resolve: elsewhere the client's entry is never collected.
+#[test]
+#[ignore = "needs root and network namespaces"]
+fn as73_a_collected_neighbour_is_resolved_again() -> Result<()> {
+    if !::polywan::offload::kernel::Release::running().is_some_and(|k| k.flowtable_skips_resolution()) {
+        eprintln!("skipped: this kernel's flowtable resolves its neighbours");
+        return Ok(());
+    }
+    let t = build();
+    let both = [Family::V4, Family::V6];
+    let dsts = both.map(|f| plan::server(f, 2));
+    let flows = lan_flows(&t, &dsts)?;
+    t.router().sh("for i in $(seq 101 250); do \
+         echo neigh add 198.51.100.$i lladdr 02:00:00:00:01:01 dev lan nud permanent; \
+         echo neigh add 2001:db8:77::$i lladdr 02:00:00:00:01:01 dev lan nud permanent; \
+         done | ip -b - \
+         && ip neigh add 198.51.100.99 lladdr 02:00:00:00:01:02 dev lan nud stale")?;
+    let f = start(&t, &polywan::config(&ab(), &both, &HealthSpec::fast(), "", ""))?;
+    let mut running = Vec::new();
+    for d in dsts {
+        running.push((d, t.start_flow(Node::Client, d, Duration::from_millis(50))?));
+        flows.wait(&t, d, true, Duration::from_secs(10))?;
+    }
+    let asked = || -> Vec<String> {
+        let log = f.log();
+        log.lines()
+            .filter(|l| l.contains("asked for again"))
+            .map(str::to_owned)
+            .collect()
+    };
+    t.wait_for("the client's entries collected", Duration::from_secs(150), || {
+        let asked = asked();
+        Ok(both.iter().all(|family| {
+            let client = lan_client(*family).to_string();
+            asked.iter().any(|l| l.contains(&client))
+        }))
+    })
+    .with_context(|| log_tail(&f))?;
+    std::thread::sleep(Duration::from_secs(3));
+    for (d, flow) in running {
+        let r = flow.stop()?;
+        let went_on = r.continuous(Duration::from_millis(1500));
+        assert!(went_on, "{d}: {r:?}\n{}", log_tail(&f));
+    }
+    let asked = asked();
+    assert!(!asked.iter().any(|l| l.contains("198.51.100.99")), "{asked:#?}");
+    let idle = t.router().sh("ip neigh show 198.51.100.99 dev lan")?;
+    assert_eq!(idle.trim(), "", "the idle neighbour was not collected");
+    Ok(())
+}
+
 /// The router's bridge downlink, with the bridge's ageing time `ageing`
 /// (centiseconds) set before the daemon starts: a later change is a link
 /// change of a listed stack, which retires.

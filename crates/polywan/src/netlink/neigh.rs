@@ -14,6 +14,7 @@
 //! can be active, supervised by [`supervised`].
 
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +24,7 @@ use netlink_packet_route::{AddressFamily, RouteNetlinkMessage};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
-use super::{Message, Notification, Subscription, dump_each, groups};
+use super::{KernelError, Message, Notification, Subscription, dump_each, groups};
 use crate::offload::neigh::{CAPACITY, Entry};
 
 /// What the subscription forwards.
@@ -39,6 +40,9 @@ pub enum Neighbours {
     Synced { watched: BTreeSet<u32>, complete: bool },
     /// Entries notified, each with whether it is a deletion.
     Notifications(Vec<(Entry, bool)>),
+    /// Neighbours deleted or failed, by device and address: no link-layer
+    /// address to send to.
+    Unresolved(Vec<(u32, IpAddr)>),
     /// Notifications were lost, or the subscription failed (FR-OFL-9): a
     /// dump follows once it works again.
     Lost(String),
@@ -123,6 +127,24 @@ async fn dump(watched: &BTreeSet<u32>) -> Result<(Vec<Entry>, bool), String> {
     Ok((out, complete))
 }
 
+/// Those of `wanted`, by device and address, that have a link-layer address
+/// now.
+pub async fn resolved(wanted: &BTreeSet<(u32, IpAddr)>) -> Result<BTreeSet<(u32, IpAddr)>, KernelError> {
+    let mut out = BTreeSet::new();
+    let filter = Message::Route(RouteNetlinkMessage::GetNeighbour(NeighbourMessage::default()));
+    dump_each(filter, IDLE, |m| {
+        if let Message::Route(m) = m
+            && let Some((Entry::Neighbour { ifindex, address, .. }, false)) = Entry::parse(&m)
+            && wanted.contains(&(ifindex, address))
+        {
+            out.insert((ifindex, address));
+        }
+        ControlFlow::Continue(())
+    })
+    .await?;
+    Ok(out)
+}
+
 /// Runs the subscription, forwarding through `send`; returns when `send`
 /// fails (the State is gone) or the State drops `control`'s sender.
 async fn run<F, Fut>(receive_buffer: usize, mut control: Control, send: F)
@@ -190,6 +212,7 @@ where
             .map_err(|e| End::Lost(format!("neighbour subscription: {e}")))?;
         pending.extend(more);
         let mut batch = Vec::new();
+        let mut unresolved = Vec::new();
         let mut overrun = false;
         {
             let watched = watched.borrow();
@@ -198,7 +221,10 @@ where
                     Notification::Message {
                         message: Message::Route(m),
                         ..
-                    } => batch.extend(Entry::parse(&m).filter(|(e, _)| watched.contains(&e.device()))),
+                    } => {
+                        batch.extend(Entry::parse(&m).filter(|(e, _)| watched.contains(&e.device())));
+                        unresolved.extend(Entry::unresolved(&m).filter(|(d, _)| watched.contains(d)));
+                    }
                     // A strict subscription fails on undecodable messages.
                     Notification::Message { .. } | Notification::Undecodable(_) => {}
                     Notification::Overrun => overrun = true,
@@ -206,6 +232,9 @@ where
             }
         }
         if !batch.is_empty() && !send(Neighbours::Notifications(batch)).await {
+            return Err(End::Gone);
+        }
+        if !unresolved.is_empty() && !send(Neighbours::Unresolved(unresolved)).await {
             return Err(End::Gone);
         }
         if overrun {

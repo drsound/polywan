@@ -153,6 +153,10 @@ pub struct System {
     /// Keyed by (ifindex, address).
     pub addresses: BTreeMap<(u32, IpAddr), ObservedAddress>,
     pub routes: BTreeMap<RouteKey, ObservedRoute>,
+    /// The gateways of every route read or notified, those of the routes
+    /// the view does not keep included ([`Scope::keeps`]), by device. A
+    /// deleted route's stays until the next full reading.
+    pub gateways: BTreeSet<(u32, IpAddr)>,
     /// The keys of the routes with a TOS, kept with `routes` by the
     /// methods that change it: FR-OFL-7's check at every pass reads these
     /// instead of every route (a full table in another table holds 100 000).
@@ -339,6 +343,9 @@ impl System {
     /// Applies a parsed route, dumped or notified: an addition, or a
     /// deletion when `deleted`.
     pub fn apply_route(&mut self, scope: &Scope, mut r: ObservedRoute, deleted: bool) -> Change {
+        if !deleted {
+            self.note_gateways(&r);
+        }
         if !scope.keeps(&r) {
             return Change::None;
         }
@@ -375,7 +382,10 @@ impl System {
                 && let Some(mut r) = ObservedRoute::parse(r)
                 && r.family == family
                 && r.table == table
-                && scope.keeps(&r)
+                && {
+                    self.note_gateways(&r);
+                    scope.keeps(&r)
+                }
             {
                 let key = route_key(scope, &r);
                 keep_expiry(expiries.get(&key).copied(), &mut r);
@@ -397,6 +407,24 @@ impl System {
     pub fn insert_route(&mut self, scope: &Scope, r: ObservedRoute) {
         let key = route_key(scope, &r);
         self.put_route(key, r);
+    }
+
+    fn note_gateways(&mut self, r: &ObservedRoute) {
+        for h in &r.nexthops {
+            if let Some(g) = h.gateway {
+                self.gateways.insert((h.ifindex, g));
+            }
+        }
+    }
+
+    /// Whether a route uses `neighbour`, a device and address, as its
+    /// gateway: its own, or its nexthop object's, which the kernel does not
+    /// always repeat on the route.
+    pub fn is_gateway(&self, neighbour: &(u32, IpAddr)) -> bool {
+        self.gateways.contains(neighbour)
+            || self.nexthops.values().any(|n| {
+                n.ifindex == Some(neighbour.0) && n.gateway == Some(neighbour.1) && !self.nexthop_users(n.id).is_empty()
+            })
     }
 
     /// Stores a route, with the `tos_routes` index.
@@ -951,6 +979,15 @@ mod tests {
             keeps(&all, route4(main, Some("198.51.100.0/24"), 5, Some("192.0.2.1"))),
             "check-config's view"
         );
+        // The gateways of the routes it does not keep are remembered
+        // (FR-OFL-12), until the next full reading.
+        let mut view = System::default();
+        let private = route4(main, Some("10.20.0.0/16"), 7, Some("192.168.1.2"));
+        let gateway = (7, "192.168.1.2".parse().unwrap());
+        view.apply(&scope, &RouteNetlinkMessage::NewRoute(private.clone()));
+        assert!(view.routes.is_empty() && view.is_gateway(&gateway));
+        view.apply(&scope, &RouteNetlinkMessage::DelRoute(private));
+        assert!(view.is_gateway(&gateway) && !view.is_gateway(&(8, gateway.1)));
         // The uplink renamed away: its gateway routes are now kept.
         let renamed: BTreeMap<u32, ObservedLink> = links
             .into_iter()

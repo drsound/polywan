@@ -318,8 +318,9 @@ pub enum Notification {
 /// `MSG_DONTWAIT` (Linux).
 const MSG_DONTWAIT: i32 = 0x40;
 
-/// `ENOBUFS`: the socket's receive buffer overflowed.
-const ENOBUFS: i32 = 105;
+/// `ENOBUFS`: the socket's receive buffer overflowed, or the neighbour
+/// table is full.
+pub const ENOBUFS: i32 = 105;
 
 /// Sets a subscribed socket's receive buffer: past `net.core.rmem_max`
 /// with `SO_RCVBUFFORCE` (the daemon has `CAP_NET_ADMIN`), otherwise within

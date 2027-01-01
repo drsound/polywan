@@ -511,6 +511,20 @@ fn kernel_floor_reads_the_upstream_release() {
     ] {
         assert_eq!(pppoe(v), broken, "{v:?}");
     }
+    // The flowtable's transmission without resolution (FR-OFL-12).
+    for (v, skips) in [
+        ((6, 1, 190), false),
+        ((6, 18, 99), false),
+        ((6, 19, 0), true),
+        ((7, 0, 14), true),
+        ((7, 2, 6), true),
+    ] {
+        let release = Release {
+            version: v,
+            name: String::new(),
+        };
+        assert_eq!(release.flowtable_skips_resolution(), skips, "{v:?}");
+    }
     let resolute = r(
         Some("Ubuntu 7.0.0-38.38-generic 7.0.14\n"),
         "#38-Ubuntu SMP PREEMPT_DYNAMIC Fri Sep  4 09:10:14 UTC 2026",

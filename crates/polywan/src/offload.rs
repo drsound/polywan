@@ -13,6 +13,7 @@ pub mod neigh;
 pub mod ppp;
 pub mod pppd;
 pub mod remove;
+pub mod resolve;
 pub mod retire;
 pub mod scan;
 pub mod state;
@@ -309,6 +310,9 @@ pub struct Runtime {
     pub neigh_watched: BTreeSet<u32>,
     pub neigh_task: Option<crate::netlink::neigh::Handle>,
     pub neigh_generation: u64,
+    /// Asks for the neighbours of accelerated connections again, beside the
+    /// subscription, on the kernels whose flowtable does not.
+    pub resolver: Option<resolve::Resolver>,
     /// The device `offload_neighbour_overflow` names, while reported.
     pub neigh_overflow: Option<String>,
     /// The traffic-control subscription (FR-OFL-7), running with

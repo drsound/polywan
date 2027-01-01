@@ -18,7 +18,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use netlink_packet_route::RouteNetlinkMessage;
-use netlink_packet_route::neighbour::{NeighbourAddress, NeighbourAttribute, NeighbourFlags, NeighbourMessage};
+use netlink_packet_route::neighbour::{
+    NeighbourAddress, NeighbourAttribute, NeighbourFlags, NeighbourMessage, NeighbourState,
+};
 
 /// The most entries kept per kind (neighbours, forwarding database).
 pub const CAPACITY: usize = 16_384;
@@ -67,6 +69,24 @@ impl Entry {
             _ => return None,
         };
         Entry::of(n).map(|e| (e, deleted))
+    }
+
+    /// The neighbour a message says has no usable link-layer address any
+    /// more: deleted (collected with its address, or removed by hand
+    /// without it), or failed to resolve.
+    pub fn unresolved(m: &RouteNetlinkMessage) -> Option<(u32, IpAddr)> {
+        let n = match m {
+            RouteNetlinkMessage::NewNeighbour(n) if n.header.state == NeighbourState::Failed => n,
+            RouteNetlinkMessage::DelNeighbour(n) => n,
+            _ => return None,
+        };
+        let address = n.attributes.iter().find_map(|a| match a {
+            NeighbourAttribute::Destination(NeighbourAddress::Inet(a)) => Some(IpAddr::V4(*a)),
+            NeighbourAttribute::Destination(NeighbourAddress::Inet6(a)) => Some(IpAddr::V6(*a)),
+            _ => None,
+        })?;
+        // A forwarding-database entry's destination is a tunnel's peer.
+        (n.header.family != netlink_packet_route::AddressFamily::Bridge).then_some((n.header.ifindex, address))
     }
 
     fn of(n: &NeighbourMessage) -> Option<Entry> {
@@ -411,6 +431,37 @@ mod tests {
             mac: vec![2, 0, 0, 0, 0, mac],
             vlan: 0,
         }
+    }
+
+    /// A neighbour is unresolved once deleted, with its link-layer address
+    /// (collected) or without it, or failed; not in any other state, and
+    /// never a forwarding-database entry.
+    #[test]
+    fn a_deleted_or_failed_neighbour_is_unresolved() {
+        use netlink_packet_route::AddressFamily;
+        let address = IpAddr::from([192, 168, 1, 10]);
+        let message = |family, state| {
+            let mut m = NeighbourMessage::default();
+            m.header.family = family;
+            m.header.ifindex = 3;
+            m.header.state = state;
+            m.attributes = vec![
+                NeighbourAttribute::Destination(NeighbourAddress::Inet([192, 168, 1, 10].into())),
+                NeighbourAttribute::LinkLayerAddress(vec![2, 0, 0, 0, 0, 1]),
+            ];
+            m
+        };
+        let new = |state| Entry::unresolved(&RouteNetlinkMessage::NewNeighbour(message(AddressFamily::Inet, state)));
+        let del = |family, state| Entry::unresolved(&RouteNetlinkMessage::DelNeighbour(message(family, state)));
+        assert_eq!(new(NeighbourState::Failed), Some((3, address)));
+        assert_eq!(new(NeighbourState::Stale), None);
+        assert_eq!(del(AddressFamily::Inet, NeighbourState::Stale), Some((3, address)));
+        assert_eq!(del(AddressFamily::Inet, NeighbourState::Failed), Some((3, address)));
+        assert_eq!(del(AddressFamily::Bridge, NeighbourState::Stale), None);
+        let mut bare = message(AddressFamily::Inet, NeighbourState::Failed);
+        bare.attributes.pop();
+        let bare = Entry::unresolved(&RouteNetlinkMessage::DelNeighbour(bare));
+        assert_eq!(bare, Some((3, address)));
     }
 
     fn many(bridge: u32, n: u32) -> impl Iterator<Item = Entry> {
