@@ -2,6 +2,15 @@
 
 The notable changes of every PolyWAN release. Versions follow [Semantic Versioning](https://semver.org/): from 2.1 on, within a major version, the configuration, the command line, the `/v1` API and the metric names stay compatible; 2.1.0 is the one release of 2.x that changed them (see its entry). Fault Tolerant Router 1.x, the Ruby daemon, has no entries here; it is preserved on the `legacy/ruby` branch.
 
+## 2.1.3 (2027-01-02)
+
+A corrective release: on Linux 6.19 or later, accelerated connections could stop on larger networks. Nothing changes in the configuration, the command line, the API or the state files, so upgrade from any earlier 2.1 release by installing the new package ([upgrades](docs/installation.md#upgrades-and-downgrades)).
+
+### Fixed
+
+- Accelerated connections no longer stop when the kernel forgets a client's hardware address. From Linux 6.19, accelerated traffic does not keep that address in the kernel's neighbour table. When the table holds about 128 entries or more, the kernel removes the address of a client whose only traffic is accelerated after about a minute, and the client then receives nothing until something else makes the kernel look for the address again; in our tests the stalls lasted more than 90 seconds. PolyWAN now asks the kernel to find the address again at once, so the connection continues after a short loss ([what offload changes for you](docs/flow-offload.md#what-offload-changes-for-you)). The earlier 2.1 releases are affected on these kernels, with flow offload active, which is the default on a router. If you cannot upgrade yet, set `flow_offload = "off"` in `[routing]`.
+- The D-Bus library (zbus) is updated from 6.10.0 to 6.12.0 for the security advisory [RUSTSEC-2026-0752](https://rustsec.org/advisories/RUSTSEC-2026-0752). The advisory concerns programs that offer a service on D-Bus; PolyWAN offers none, so it is not affected as far as we can tell from the code.
+
 ## 2.1.2 (2026-12-30)
 
 A corrective release: a second security update of the D-Bus library, for an advisory published on the eve of 2.1.1. Nothing changes in the configuration, the command line, the API or the state files, so upgrade from 2.1.0 or 2.1.1 by installing the new package ([upgrades](docs/installation.md#upgrades-and-downgrades)).

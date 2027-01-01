@@ -19,9 +19,9 @@ Every release on the [releases page](https://github.com/drsound/polywan/releases
 
 | File | What |
 |---|---|
-| `polywan_2.1.2-1_amd64.deb`, `_arm64.deb`, `_armhf.deb` | packages for Debian, Ubuntu and Raspberry Pi OS |
-| `polywan-2.1.2-1.x86_64.rpm`, `polywan-2.1.2-1.aarch64.rpm` | packages for Fedora, and for RHEL 10 and its derivatives (AlmaLinux, Rocky Linux) |
-| `polywan-bin-2.1.2.aur.tar.gz` | the files of the AUR package `polywan-bin` for Arch Linux (its `PKGBUILD`, its install script and its `.SRCINFO`), to [build the package from](#from-the-aur-package) |
+| `polywan_2.1.3-1_amd64.deb`, `_arm64.deb`, `_armhf.deb` | packages for Debian, Ubuntu and Raspberry Pi OS |
+| `polywan-2.1.3-1.x86_64.rpm`, `polywan-2.1.3-1.aarch64.rpm` | packages for Fedora, and for RHEL 10 and its derivatives (AlmaLinux, Rocky Linux) |
+| `polywan-bin-2.1.3.aur.tar.gz` | the files of the AUR package `polywan-bin` for Arch Linux (its `PKGBUILD`, its install script and its `.SRCINFO`), to [build the package from](#from-the-aur-package) |
 | `polywan-x86_64-unknown-linux-musl`, `polywan-aarch64-unknown-linux-musl`, `polywan-armv7-unknown-linux-musleabihf` | static binaries, for any distribution; the packages contain these same files |
 | `polywan-x86_64-unknown-linux-musl.debug` and the same for each binary | its debugging symbols, for reading a core dump (see [debugging a crash or a hang](#debugging-a-crash-or-a-hang)) |
 | `polywan.service`, `polywan.sysusers.conf` | the systemd unit and the `sysusers.d` file that creates the `polywan` group, for an installation from the static binary; the packages contain these same files |
@@ -29,17 +29,17 @@ Every release on the [releases page](https://github.com/drsound/polywan/releases
 | `THIRD-PARTY-LICENSES`, `rust-std-copyright.html` | the licenses of the code linked into the binaries |
 | `PROVENANCE.txt` | the source commit and the toolchain of the build |
 
-A release candidate (`2.1.2-rc.1`) uses a dot in its version in file names (`polywan_2.1.2.rc.1-1_amd64.deb`). Release candidates are for testing, not for production, and are not published to the AUR or crates.io.
+A release candidate (`2.1.3-rc.1`) uses a dot in its version in file names (`polywan_2.1.3.rc.1-1_amd64.deb`). Release candidates are for testing, not for production, and are not published to the AUR or crates.io.
 
 ## Verifying a download
 
 Every release file is signed with a GitHub artifact attestation proving that this repository's release workflow built it from the release tag. In the directory containing the downloaded files, verify the attestation of `SHA256SUMS` once with the [GitHub CLI](https://cli.github.com/), then check the downloaded files against it:
 
 ```sh
-# SHA256SUMS was built by the release workflow, from the tag v2.1.2.
+# SHA256SUMS was built by the release workflow, from the tag v2.1.3.
 gh attestation verify SHA256SUMS --repo drsound/polywan \
   --signer-workflow drsound/polywan/.github/workflows/release.yml \
-  --source-ref refs/tags/v2.1.2
+  --source-ref refs/tags/v2.1.3
 # Every downloaded file must be listed with "OK". --ignore-missing skips
 # the release's files you did not download, so check that none of yours
 # is missing from the output.
@@ -53,7 +53,7 @@ If a file does not match, the command prints `FAILED` and exits with status 1; d
 For Debian 12 or later, Ubuntu 24.04 or later, and Raspberry Pi OS based on Debian 12 or later:
 
 ```sh
-apt install ./polywan_2.1.2-1_amd64.deb
+apt install ./polywan_2.1.3-1_amd64.deb
 ```
 
 The package installs:
@@ -65,7 +65,7 @@ The package installs:
 
 The package depends on `nftables` and `netbase`, recommends the system and user message buses and `libpam-systemd` (for local policies on services, the launcher and applications), and suggests `msmtp` for [email](email.md). Next, [configure and start it](#configuring-and-starting).
 
-**Upgrade** by installing the newer package in the same way: `apt install ./polywan_2.1.2-1_amd64.deb`. A running daemon is restarted, while a stopped one stays stopped (see [upgrades and downgrades](#upgrades-and-downgrades)).
+**Upgrade** by installing the newer package in the same way: `apt install ./polywan_2.1.3-1_amd64.deb`. A running daemon is restarted, while a stopped one stays stopped (see [upgrades and downgrades](#upgrades-and-downgrades)).
 
 **Remove** with `apt remove polywan`, or run `apt purge polywan` to delete the state directory as well (see [removing PolyWAN](#removing-polywan)).
 
@@ -74,7 +74,7 @@ The package depends on `nftables` and `netbase`, recommends the system and user 
 For Fedora, and for RHEL 10 and its derivatives (AlmaLinux 10, Rocky Linux 10), on x86_64 and aarch64 (RHEL 9 and earlier have kernels older than 6.1), install the package with:
 
 ```sh
-dnf install ./polywan-2.1.2-1.x86_64.rpm
+dnf install ./polywan-2.1.3-1.x86_64.rpm
 ```
 
 It installs the same files as the Debian package, placing the zsh completion and the licences at Fedora's usual paths. It depends on `nftables` and `systemd`, and suggests `msmtp`. The package is tested with SELinux enforcing under the default policy of Fedora 44 and AlmaLinux 10, and needs no policy module. Next, [configure and start it](#configuring-and-starting).
@@ -82,23 +82,23 @@ It installs the same files as the Debian package, placing the zsh completion and
 The `.rpm` package is not signed with an OpenPGP key; its checksum and attestation (see [verifying a download](#verifying-a-download)) serve that role. By default, dnf does not check signatures on local package files; it does so only if `localpkg_gpgcheck` is enabled. If your system enables it, dnf refuses the package as unsigned; in that case, after verifying the download, disable that check for this single command, leaving signature checks for repository packages in place:
 
 ```sh
-dnf --setopt=localpkg_gpgcheck=0 install ./polywan-2.1.2-1.x86_64.rpm
+dnf --setopt=localpkg_gpgcheck=0 install ./polywan-2.1.3-1.x86_64.rpm
 ```
 
 A system whose rpm policy itself requires signed packages still refuses the package; use the static binary there.
 
-**Upgrade** with `dnf upgrade ./polywan-2.1.2-1.x86_64.rpm`. As with the Debian package, a running daemon is restarted (see [upgrades and downgrades](#upgrades-and-downgrades)).
+**Upgrade** with `dnf upgrade ./polywan-2.1.3-1.x86_64.rpm`. As with the Debian package, a running daemon is restarted (see [upgrades and downgrades](#upgrades-and-downgrades)).
 
 **Remove** with `dnf remove polywan`, which also runs `polywan cleanup` (see [removing PolyWAN](#removing-polywan)). There is no purge; once cleanup has succeeded, delete `/var/lib/polywan` yourself if you no longer need it.
 
 ## From the AUR package
 
-For Arch Linux and its derivatives, on x86_64, aarch64 and armv7. The `polywan-bin` package checks the checksum of the release's Debian package for your architecture and installs it at Arch Linux paths, providing the same files as the other packages. Every release includes the AUR package files (`PKGBUILD`, the install script and `.SRCINFO`) in `polywan-bin-2.1.2.aur.tar.gz`. Download the archive along with `SHA256SUMS`, [verify it](#verifying-a-download), then build and install the package:
+For Arch Linux and its derivatives, on x86_64, aarch64 and armv7. The `polywan-bin` package checks the checksum of the release's Debian package for your architecture and installs it at Arch Linux paths, providing the same files as the other packages. Every release includes the AUR package files (`PKGBUILD`, the install script and `.SRCINFO`) in `polywan-bin-2.1.3.aur.tar.gz`. Download the archive along with `SHA256SUMS`, [verify it](#verifying-a-download), then build and install the package:
 
 ```sh
 # The archive holds the three files without a directory of their own.
 mkdir polywan-bin
-tar -xzf polywan-bin-2.1.2.aur.tar.gz -C polywan-bin
+tar -xzf polywan-bin-2.1.3.aur.tar.gz -C polywan-bin
 cd polywan-bin
 # Read the PKGBUILD first: it downloads the release's .deb from GitHub and
 # checks it against the checksum it carries. Run makepkg as your own user:

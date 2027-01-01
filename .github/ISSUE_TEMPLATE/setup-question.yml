@@ -23,7 +23,7 @@ body:
     id: version
     attributes:
       label: Version and distribution
-      placeholder: polywan 2.1.2 on Debian 13
+      placeholder: polywan 2.1.3 on Debian 13
     validations:
       required: true
   - type: textarea
