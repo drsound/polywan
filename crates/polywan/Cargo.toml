@@ -68,7 +68,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "=0.11.1"
 socket2 = { version = "=0.6.5", features = ["all"] }
 tokio = { version = "1.53", features = ["rt", "rt-multi-thread", "macros", "time", "sync", "net", "process", "signal", "io-util"] }
-zbus = { version = "6.10", default-features = false, features = ["tokio", "proxy"] }
+zbus = { version = "6.12", default-features = false, features = ["tokio", "proxy"] }
 toml.workspace = true
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
